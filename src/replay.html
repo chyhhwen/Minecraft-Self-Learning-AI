@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 生存重播</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#1b1f1a;color:#e8eadf;font:15px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+main{max-width:1000px;margin:auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:20px}
+canvas{width:100%;display:block;border-radius:4px;image-rendering:pixelated}
+.bar{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
+input[type=range]{flex:1;min-width:140px;accent-color:#8fc46a}
+button,select{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:6px 14px}
+h1{font-size:18px;margin:0 0 8px}h2{font-size:14px;margin:18px 0 6px;color:#b4bba6}
+ol,ul{list-style:none;margin:0;padding:0}li{display:flex;justify-content:space-between}
+#goals li{color:#7d8474}#goals li.ok{color:#b5e08f}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:10px;font-size:13px;color:#b4bba6}
+.key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
+@media(max-width:720px){main{grid-template-columns:1fr}}
+</style></head><body><main>
+<section><canvas id="c" width="768" height="768"></canvas>
+<div class="bar"><button id="play">暫停</button><input id="t" type="range" min="0" value="0" aria-label="步數">
+<select id="sp" aria-label="速度"><option value="8">慢</option><option value="25" selected>正常</option><option value="100">快</option></select></div>
+<div class="key" id="key"></div></section>
+<aside><h1 id="title"></h1><div id="stat"></div><h2>里程碑（第幾步達成）</h2><ol id="goals"></ol><h2>背包</h2><ul id="inv"></ul></aside>
+</main><script>
+const D=/*DATA*/null,$=i=>document.getElementById(i),S=D.size,P=768/S,F=D.frames;
+const COL=['#6f9f4a','#2f5a2a','#3d78b5','#85878a','#2b2c30','#d9a679','#5fe0e0','#a8692f','#4b4038','#5d5f60'];
+const KEY=['草地','樹','水／邊界','石頭','煤','鐵礦','鑽石','工作台','熔爐','挖開的路'];
+$('key').innerHTML=KEY.map((k,i)=>`<span><i style="background:${COL[i]}"></i>${k}</span>`).join('')+'<span><i style="background:#f3efe6"></i>牛</span><span><i style="background:#ff4d3d"></i>AI（白框＝看得到的範圍）</span>';
+const first=D.goals.map((_,g)=>F.findIndex(f=>f[7][g]));
+$('title').textContent=`世界 ${D.seed}`;$('t').max=F.length-1;
+const x=$('c').getContext('2d');let i=0,on=true,acc=0,last=0,map,at=-1;
+function build(n){if(at<0||n<at){map=[...D.map].map(Number);at=0}while(at<n)for(const[k,b]of F[++at][9])map[k]=b}
+function draw(){build(i);const f=F[i];
+ for(let k=0;k<map.length;k++){x.fillStyle=COL[map[k]];x.fillRect(k%S*P,(k/S|0)*P,P,P)}
+ x.fillStyle='#f3efe6';for(const[a,b]of f[8])x.fillRect(a*P+3,b*P+3,P-6,P-6);
+ x.strokeStyle='#ffffffcc';x.lineWidth=2;x.strokeRect((f[0]-4)*P,(f[1]-4)*P,9*P,9*P);
+ x.fillStyle='#ff4d3d';x.fillRect(f[0]*P+1,f[1]*P+1,P-2,P-2);
+ const d=[[0,-1],[0,1],[-1,0],[1,0]][f[2]];x.fillStyle='#fff';x.fillRect(f[0]*P+P/2-2+d[0]*5,f[1]*P+P/2-2+d[1]*5,4,4);
+ $('stat').innerHTML=`第 ${i} / ${F.length-1} 步<br>血量 ${f[4]} / 20　飽食 ${f[5]} / 20<br>動作：${f[3]<0?'—':D.actions[f[3]]}`;
+ $('goals').innerHTML=D.goals.map((g,k)=>`<li class="${f[7][k]?'ok':''}"><span>${g}</span><span>${f[7][k]?first[k]:'—'}</span></li>`).join('');
+ $('inv').innerHTML=D.items.map((n,k)=>f[6][k]?`<li><span>${n}</span><span>${f[6][k]}</span></li>`:'').join('')||'空的';
+ $('t').value=i}
+function set(v){on=v;$('play').textContent=v?'暫停':'播放'}
+$('play').onclick=()=>{if(!on&&i>=F.length-1)i=0;set(!on);draw()};
+$('t').oninput=e=>{i=+e.target.value;set(false);draw()};
+function loop(t){const dt=Math.min(t-last,100);last=t;if(on){acc+=dt/1000*+$('sp').value;const n=acc|0;if(n){acc-=n;i=Math.min(i+n,F.length-1);if(i>=F.length-1)set(false);draw()}}requestAnimationFrame(loop)}
+draw();requestAnimationFrame(loop);
+</script></body></html>
