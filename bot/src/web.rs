@@ -2,7 +2,7 @@
 use crate::{State, bag, online, see};
 use azalea::ecs::query::Without;
 use azalea::{BlockPos, block::BlockState, entity::LocalEntity, prelude::*};
-use mc_self_learn::world::{KINDS, VIEW};
+use mc_self_learn::world::{GOAL_NAMES, KINDS, VIEW};
 use serde_json::json;
 use std::{io, path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -53,9 +53,13 @@ async fn live(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
 
 fn now(bot: &Client, log: &State) -> azalea::Result<String> {
     let (p, look) = (bot.position()?, bot.direction()?);
+    let (time, doing, steps, goals, fence) = {
+        let log = log.0.lock().unwrap();
+        (online(&log), log.doing.clone(), log.steps, log.goals, log.fence.clone())
+    };
     // 直接拿 AI 的輸入來畫，每格一個十六進位數字，所以網頁顯示的就是 AI 看到的
     let mut o = vec![];
-    see::look(bot)?.observe(&mut o);
+    see::look(bot, &fence)?.observe(&mut o);
     let view: String = o[..VIEW * VIEW].iter().map(|&(i, _)| format!("{:x}", i as usize % KINDS)).collect();
     let mut mobs = vec![];
     for e in bot.nearest_entities::<Without<LocalEntity>>()?.iter().take(40) {
@@ -65,8 +69,8 @@ fn now(bot: &Client, log: &State) -> azalea::Result<String> {
     }
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food,
-        "bag": bag(bot)?, "view": view, "mobs": mobs, "time": online(&log.0.lock().unwrap()),
-        "doing": "站著（第 3 階段才會動）",
+        "bag": bag(bot)?, "view": view, "mobs": mobs, "time": time, "doing": doing, "steps": steps,
+        "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
 }
 

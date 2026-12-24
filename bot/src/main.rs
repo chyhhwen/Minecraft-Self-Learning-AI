@@ -1,4 +1,7 @@
-//! 連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周。斷線就結束，不自動重連。
+//! 連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周。加上 play 就讓 AI 玩一場。
+//! 斷線就結束，不自動重連。
+mod act;
+mod play;
 #[cfg(test)]
 mod scenes;
 mod see;
@@ -7,6 +10,7 @@ mod web;
 use azalea::prelude::*;
 use azalea::protocol::address::{ResolvedAddr, ServerAddr};
 use azalea::{DefaultPlugins, app::PluginGroup, bot::DefaultBotPlugins, logging::LogPlugin};
+use mc_self_learn::world::GOALS;
 use std::collections::BTreeMap;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
@@ -19,7 +23,11 @@ const LOCAL: &str = "127.0.0.1";
 struct State(Arc<Mutex<Log>>);
 
 #[derive(Default)]
-struct Log { since: Option<Instant>, ticks: u32, last: String, map: String }
+struct Log {
+    since: Option<Instant>, ticks: u32, last: String, map: String,
+    /// 這幾個是 AI 在玩的時候才有
+    doing: String, steps: u32, goals: [bool; GOALS], fence: see::Fence, dead: bool,
+}
 
 #[tokio::main]
 async fn main() {
@@ -64,14 +72,16 @@ async fn handle(bot: Client, event: Event, state: State) {
         Event::Spawn => {
             if log.since.is_none() {
                 log.since = Some(Instant::now());
-                tokio::spawn(web::serve(bot, state.clone()));
+                log.doing = "站著".into();
+                tokio::spawn(web::serve(bot.clone(), state.clone()));
+                if playing() { tokio::spawn(play::play(bot, state.clone())); }
             }
             println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，擋是過不去的地方（水、懸崖、牆）", online(&log));
         }
         Event::Tick => {
             // 每秒看一次：有變就印，沒變也至少每 10 秒印一次
             log.ticks += 1;
-            if log.ticks % 20 != 0 { return; }
+            if log.ticks % 20 != 0 || playing() { return; } // AI 在玩的時候改成每一步印一行
             // Azalea 會丟掉 handler 回傳的錯誤，所以在這裡印出來
             let now = status(&bot).unwrap_or_else(|e| format!("讀不到狀態：{e}"));
             if now != log.last || log.ticks % 200 == 0 {
@@ -79,13 +89,16 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.last = now;
             }
             // 四周有變才印
-            let map = see::look(&bot).map_or_else(|e| format!("看不到四周：{e}\n"), |w| see::draw(&w));
+            let map = see::look(&bot, &log.fence).map_or_else(|e| format!("看不到四周：{e}\n"), |w| see::draw(&w));
             if map != log.map {
                 print!("{map}");
                 log.map = map;
             }
         }
-        Event::Death(_) => println!("[{}] 死了", online(&log)),
+        Event::Death(_) => {
+            println!("[{}] 死了", online(&log));
+            log.dead = true;
+        }
         Event::Disconnect(why) => {
             println!("[{}] 斷線：{}", online(&log), why.map_or("沒有說明原因".into(), |w| w.to_string()));
             bot.exit();
@@ -97,6 +110,8 @@ async fn handle(bot: Client, event: Event, state: State) {
         _ => {}
     }
 }
+
+fn playing() -> bool { std::env::args().nth(1).as_deref() == Some("play") }
 
 /// 從第一次進入世界算起的在線時間，分:秒
 fn online(log: &Log) -> String {

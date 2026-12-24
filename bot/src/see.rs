@@ -8,16 +8,33 @@ use azalea::prelude::*;
 use azalea::registry::{holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
 use azalea::{BlockPos, Vec3};
 use mc_self_learn::world::*;
+use std::collections::HashMap;
+
+/// bot 不能去的地方，AI 會看成過不去
+#[derive(Clone, Default)]
+pub struct Fence {
+    /// 活動範圍的中心，範圍跟迷你世界一樣大。沒設就不限制
+    pub home: Option<BlockPos>,
+    /// 剛剛試過不行的格子，還要避開幾步
+    pub shut: HashMap<(i32, i32), u32>,
+}
+impl Fence {
+    pub fn out(&self, p: BlockPos) -> bool {
+        let c = SIZE as i32 / 2;
+        self.shut.contains_key(&(p.x, p.z))
+            || self.home.is_some_and(|h| [p.x - h.x, p.z - h.z].iter().any(|d| !(-c..c).contains(d)))
+    }
+}
 
 /// bot 周圍現在的樣子。上是北，右是東。里程碑和步數要玩的時候才知道，這裡不填
-pub fn look(bot: &Client) -> azalea::Result<World> {
+pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
     let mut w = World::blank();
     let me = block_at(bot.position()?);
     {
         let world = bot.world()?;
         let world = world.read();
-        // 還沒載入的地方當成過不去
-        terrain(&mut w, |p| world.get_block_state(me + p).unwrap_or(BlockKind::Water.into()));
+        // 還沒載入的、不能去的地方都當成過不去
+        terrain(&mut w, |p| world.get_block_state(me + p).filter(|_| !fence.out(me + p)).unwrap_or(BlockKind::Water.into()));
     }
     for cow in bot.nearest_entities::<With<Cow>>()? {
         let d = block_at(cow.position()?) - me;
@@ -26,11 +43,18 @@ pub fn look(bot: &Client) -> azalea::Result<World> {
     w.dir = facing(bot.direction()?.y_rot());
     w.hp = bot.health()?.ceil() as i32;
     w.food = bot.hunger()?.food as i32;
-    let menu = bot.menu()?;
-    for i in &menu.slots()[menu.player_slots_range()] {
-        if let Some(k) = item(i.kind()) { w.inv[k] += i.count() as u32; }
-    }
+    w.inv = bag(bot)?;
     Ok(w)
+}
+
+/// 背包裡迷你世界認得的東西各有幾個
+pub fn bag(bot: &Client) -> azalea::Result<[u32; ITEMS]> {
+    let menu = bot.menu()?;
+    let mut n = [0; ITEMS];
+    for i in &menu.slots()[menu.player_slots_range()] {
+        if let Some(k) = item(i.kind()) { n[k] += i.count() as u32; }
+    }
+    Ok(n)
 }
 
 /// 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡
@@ -45,9 +69,16 @@ fn facing(yaw: f32) -> usize {
 
 /// 填周圍 9×9 的地形。at 的座標以腳站的那格為準：東、上、南
 fn terrain(w: &mut World, at: impl Fn(BlockPos) -> BlockState) {
+    let roof = !space(at(BlockPos::new(0, 2, 0))); // 頭頂有東西就跳不起來
     for z in -RADIUS..=RADIUS {
         for x in -RADIUS..=RADIUS {
-            w.set(w.x + x, w.y + z, cell(|y| at(BlockPos::new(x, y, z))));
+            let column = |y| at(BlockPos::new(x, y, z));
+            let stuck = roof && x.abs() + z.abs() == 1 && ground(&column) == Some(0);
+            let b = match cell(&column) {
+                Block::Grass | Block::Path if stuck => Block::Water,
+                b => b,
+            };
+            w.set(w.x + x, w.y + z, b);
         }
     }
 }
@@ -58,22 +89,26 @@ fn cell(at: impl Fn(i32) -> BlockState) -> Block {
     let front = [known(at(0)), known(at(1))];
     let order = [Block::Diamond, Block::Iron, Block::Coal, Block::Table, Block::Furnace, Block::Tree, Block::Stone];
     if let Some(b) = order.into_iter().find(|&b| front.contains(&Some(b))) { return b; }
-    // 平走、往下走一格、往上跳一格，有一種走得過去就算地面
-    let floor = if space(at(0)) && space(at(1)) {
+    match ground(&at) {
+        Some(y) => if tagged(at(y), tag::BASE_STONE_OVERWORLD) { Block::Path } else { Block::Grass },
+        None => Block::Water, // 不認得又擋路的也算在這裡，AI 才不會去挖別人蓋的東西
+    }
+}
+
+/// 走進這根柱子會踩在哪個高度：平走 -1、往下走一格 -2、往上跳一格 0。走不進去就沒有
+pub fn ground(at: impl Fn(i32) -> BlockState) -> Option<i32> {
+    let y = if space(at(0)) && space(at(1)) {
         [-1, -2].into_iter().find(|&y| !space(at(y)))
     } else {
         Some(0).filter(|_| space(at(1)) && space(at(2)))
     };
-    match floor.map(at) {
-        Some(s) if stand(s) => if tagged(s, tag::BASE_STONE_OVERWORLD) { Block::Path } else { Block::Grass },
-        _ => Block::Water, // 不認得又擋路的也算在這裡，AI 才不會去挖別人蓋的東西
-    }
+    y.filter(|&y| stand(at(y)))
 }
 
 fn tagged(s: BlockState, t: &TagKey<BlockKind>) -> bool { VANILLA_TAGS[t].contains(&s.into()) }
 
 /// 迷你世界認得的方塊
-fn known(s: BlockState) -> Option<Block> {
+pub fn known(s: BlockState) -> Option<Block> {
     Some(match BlockKind::from(s) {
         BlockKind::Stone | BlockKind::Deepslate => Block::Stone,
         BlockKind::CraftingTable => Block::Table,
@@ -101,7 +136,7 @@ fn stand(s: BlockState) -> bool {
 }
 
 /// 背包裡的東西算迷你世界的哪一種
-fn item(k: ItemKind) -> Option<usize> {
+pub fn item(k: ItemKind) -> Option<usize> {
     Some(match k {
         ItemKind::Stick => STICK,
         ItemKind::RawIron => ORE,
@@ -236,6 +271,25 @@ mod tests {
             if FluidState::from(s).kind != FluidKind::Empty { assert_eq!((foot, floor), (Block::Water, Block::Water), "{s:?}"); }
         }
         assert!(all > 20000 && logs >= 100, "{all} 種狀態，{logs} 種木頭");
+    }
+
+    /// 範圍外面和剛試過不行的格子要看成過不去；頭頂有東西就跳不上去
+    #[test]
+    fn fence_and_roof() {
+        let mut f = Fence { home: Some(BlockPos::new(100, 64, -50)), ..Default::default() };
+        for (x, z, out) in [(100, -50, false), (76, -74, false), (123, -27, false), (75, -50, true), (124, -50, true), (100, -75, true), (100, -26, true)] {
+            assert_eq!(f.out(BlockPos::new(x, 64, z)), out, "{x} {z}");
+        }
+        f.shut.insert((101, -50), 3);
+        assert!(f.out(BlockPos::new(101, 70, -50)) && !Fence::default().out(BlockPos::new(9999, 0, 9999)));
+
+        // 北邊高一格、東邊平的、西邊低一格
+        let hill = vec![(0, 0, -1, BlockKind::Dirt), (-1, -1, 0, BlockKind::Air)];
+        for (roof, north) in [(BlockKind::Air, Block::Grass), (BlockKind::OakLeaves, Block::Water)] {
+            let mut w = World::blank();
+            terrain(&mut w, world(hill.iter().copied().chain([(0, 2, 0, roof)]).collect()));
+            assert_eq!([w.at(w.x, w.y - 1), w.at(w.x + 1, w.y), w.at(w.x - 1, w.y)], [north, Block::Grass, Block::Grass], "頭頂是 {roof:?}");
+        }
     }
 
     #[test]

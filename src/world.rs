@@ -19,7 +19,8 @@ pub const ACTION_NAMES: [&str; ACTIONS] = [
     "往上", "往下", "往左", "往右", "挖／攻擊", "合成木板", "合成木棒", "放工作台",
     "合成木鎬", "合成石鎬", "放熔爐", "燒鐵錠", "合成鐵鎬",
 ];
-const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+/// 上下左右各走一步的位移
+pub const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
 
 pub const GOALS: usize = 14;
 pub const GOAL_NAMES: [&str; GOALS] = [
@@ -119,10 +120,11 @@ impl World {
         self.map[y as usize * SIZE + x as usize]
     }
     pub fn set(&mut self, x: i32, y: i32, b: Block) { self.map[y as usize * SIZE + x as usize] = b; }
-    fn free(&self, x: i32, y: i32) -> bool {
+    /// 走得進去，也放得下東西
+    pub fn free(&self, x: i32, y: i32) -> bool {
         matches!(self.at(x, y), Block::Grass | Block::Path) && !self.cows.contains(&(x, y))
     }
-    fn front(&self) -> (i32, i32) { (self.x + DIRS[self.dir].0, self.y + DIRS[self.dir].1) }
+    pub fn front(&self) -> (i32, i32) { (self.x + DIRS[self.dir].0, self.y + DIRS[self.dir].1) }
     fn near(&self, b: Block) -> bool {
         (-RADIUS..=RADIUS).any(|dy| (-RADIUS..=RADIUS).any(|dx| self.at(self.x + dx, self.y + dy) == b))
     }
