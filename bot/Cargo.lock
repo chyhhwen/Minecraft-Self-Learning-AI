@@ -2010,6 +2010,7 @@ dependencies = [
  "azalea",
  "mc-self-learn",
  "rustls",
+ "serde_json",
  "tokio",
 ]
 

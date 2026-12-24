@@ -34,7 +34,7 @@ pub fn look(bot: &Client) -> azalea::Result<World> {
 }
 
 /// 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡
-fn block_at(p: Vec3) -> BlockPos {
+pub fn block_at(p: Vec3) -> BlockPos {
     BlockPos::new(p.x.floor() as i32, (p.y + 0.5).floor() as i32, p.z.floor() as i32)
 }
 

@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>bot 的畫面</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+#gl,#tags{position:fixed;inset:0;width:100%;height:100%}
+#gl{cursor:grab;touch-action:none}#gl.eyes{cursor:default}#tags{pointer-events:none}
+.box{position:fixed;background:#1b1f1ae0;border-radius:6px;padding:10px 14px}
+#info{top:12px;left:12px}#info p{margin:0}#info .tip{font-size:13px;color:#b4bba6}
+#ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:180px;margin:6px 0}
+#key{display:flex;flex-wrap:wrap;gap:2px 12px;width:180px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
+#hud{bottom:12px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px)}
+#life{display:flex;gap:24px;justify-content:center;white-space:nowrap}
+#life i{display:inline-block;width:18px;height:18px;margin-right:1px;vertical-align:-3px;background-size:100%;image-rendering:pixelated}
+#bag{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;margin-top:6px}
+#bag img{width:32px;height:32px;margin-right:4px;vertical-align:middle;image-rendering:pixelated}
+#msg{top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px}#msg:empty{display:none}
+button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:3px 12px;margin:6px 4px 4px 0;cursor:pointer}
+button.on{background:#4f6f3a;border-color:#8fc46a}
+</style></head><body>
+<canvas id="gl"></canvas><canvas id="tags"></canvas>
+<div class="box" id="info"><div id="stat"></div>
+ <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
+ <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><p class="tip" id="note"></p></div>
+<div class="box" id="ai">AI 看到的（上是北）<canvas id="grid" width="180" height="180"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p></div>
+<div class="box" id="hud"><div id="life"></div><div id="bag"></div></div>
+<div class="box" id="msg">讀取遊戲材質…</div>
+<script>
+const $ = id => document.getElementById(id), RAD = Math.PI / 180;
+const memo = f => { const m = new Map(); return k => { if (!m.has(k)) m.set(k, f(k)); return m.get(k); }; };
+const rgb = h => [h >> 16, h >> 8 & 255, h & 255].map(v => v / 255);
+const short = s => s.replace('minecraft:', '');
+
+// ---------- 遊戲檔（jar 就是 zip）：從你裝的 Minecraft 拿方塊的外形和材質
+let find = () => null; // 檔名 → Response，沒有就是 null
+async function openGame() {
+  const b = await (await fetch('/game.jar')).arrayBuffer(), v = new DataView(b), files = new Map(), text = new TextDecoder();
+  if (!b.byteLength) { $('note').textContent = '找不到你裝的 Minecraft，方塊只有單色'; return; }
+  const u16 = p => v.getUint16(p, true), u32 = p => v.getUint32(p, true);
+  let end = b.byteLength - 22;
+  while (u32(end) !== 0x06054b50) end--;
+  for (let n = u16(end + 10), p = u32(end + 16); n--;) {
+    files.set(text.decode(new Uint8Array(b, p + 46, u16(p + 28))), p);
+    p += 46 + u16(p + 28) + u16(p + 30) + u16(p + 32);
+  }
+  find = name => {
+    const p = files.get('assets/minecraft/' + name);
+    if (p === undefined) return null;
+    const at = u32(p + 42), raw = new Blob([new Uint8Array(b, at + 30 + u16(at + 26) + u16(at + 28), u32(p + 20))]);
+    return new Response(u16(p + 10) ? raw.stream().pipeThrough(new DecompressionStream('deflate-raw')) : raw);
+  };
+}
+const json = async name => (await find(name + '.json')?.json()) ?? null;
+const picture = memo(async name => { const r = find(`textures/${name}.png`); return r && URL.createObjectURL(await r.blob()); });
+
+// ---------- 畫圖：全部是四邊形，每個頂點 9 個數字（位置 3、材質 2、第幾張材質 1、顏色 3）
+const gl = $('gl').getContext('webgl2');
+if (!gl) $('msg').textContent = '這個瀏覽器不支援 WebGL2，換 Edge 或 Chrome 開';
+const program = gl.createProgram();
+for (const [type, code] of [[gl.VERTEX_SHADER, `
+  layout(location=0) in vec3 pos; layout(location=1) in vec3 uv; layout(location=2) in vec3 rgb;
+  uniform mat4 cam; out vec3 at; out vec3 tint; out float dist;
+  void main() { gl_Position = cam * vec4(pos, 1); at = uv; tint = rgb; dist = gl_Position.w; }`],
+[gl.FRAGMENT_SHADER, `
+  precision highp float; precision highp sampler2DArray;
+  uniform sampler2DArray tiles; uniform vec3 sky; uniform float far; uniform bool glass;
+  in vec3 at; in vec3 tint; in float dist; out vec4 color;
+  void main() {
+    vec4 c = texture(tiles, at);
+    if (!glass && c.a < .5) discard;
+    color = vec4(mix(c.rgb * tint, sky, smoothstep(far * .6, far, dist)), glass ? c.a : 1.);
+  }`]]) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, '#version 300 es' + code); gl.compileShader(s); gl.attachShader(program, s);
+}
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+const uniform = memo(n => gl.getUniformLocation(program, n));
+const SKY = rgb(0x8fb8e8), FAR = 40;
+gl.uniform3fv(uniform('sky'), SKY); gl.uniform1f(uniform('far'), FAR);
+gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+const corners = gl.createBuffer(); let room = 0; // 四個頂點 → 兩個三角形
+class Mesh {
+  constructor() {
+    this.d = new Float32Array(36 * 1024); this.n = 0; this.vao = gl.createVertexArray(); this.buf = gl.createBuffer();
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
+    for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12); }
+  }
+  add(f, x, y, z) {
+    if ((this.n + 1) * 36 > this.d.length) { const d = new Float32Array(this.d.length * 2); d.set(this.d); this.d = d; }
+    for (let i = 0, p = this.n++ * 36; i < 4; i++, p += 9) {
+      this.d[p] = f.v[i * 3] + x; this.d[p + 1] = f.v[i * 3 + 1] + y; this.d[p + 2] = f.v[i * 3 + 2] + z;
+      this.d[p + 3] = f.uv[i * 2]; this.d[p + 4] = f.uv[i * 2 + 1]; this.d[p + 5] = f.tile.i;
+      this.d.set(f.color, p + 6);
+    }
+  }
+  send() { gl.bindBuffer(gl.ARRAY_BUFFER, this.buf); gl.bufferData(gl.ARRAY_BUFFER, this.d.subarray(0, this.n * 36), gl.DYNAMIC_DRAW); }
+  draw() {
+    gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, corners);
+    if (this.n > room) {
+      room = this.n * 2;
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Uint32Array.from({ length: room * 6 }, (_, i) => (i / 6 | 0) * 4 + [0, 1, 2, 0, 2, 3][i % 6]), gl.STATIC_DRAW);
+    }
+    gl.drawElements(gl.TRIANGLES, this.n * 6, gl.UNSIGNED_INT, 0);
+  }
+}
+const ground = new Mesh(), glass = new Mesh(), actors = new Mesh();
+
+// ---------- 材質：每張縮放成 32×32 疊在一起。alpha：0 不透明、1 有洞、2 半透明
+const LAYERS = 1024, pen = new OffscreenCanvas(32, 32).getContext('2d', { willReadFrequently: true });
+pen.imageSmoothingEnabled = false;
+gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 5, gl.RGBA8, 32, 32, LAYERS);
+gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
+gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+let used = 0, fresh = false; // fresh：有新材質，還沒做遠處用的小圖
+function store(paint) {
+  pen.clearRect(0, 0, 32, 32); paint(pen);
+  const d = pen.getImageData(0, 0, 32, 32).data, sum = [0, 0, 0]; let alpha = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 255) alpha = Math.max(alpha, d[i + 3] ? 2 : 1);
+    if (d[i + 3]) { n++; for (let k = 0; k < 3; k++) sum[k] += d[i + k]; }
+  }
+  // 透明的地方填平均色，遠處縮小時邊緣才不會變黑
+  if (alpha) for (let i = 0; i < d.length; i += 4) if (!d[i + 3]) for (let k = 0; k < 3; k++) d[i + k] = sum[k] / n;
+  gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, used, 32, 32, 1, gl.RGBA, gl.UNSIGNED_BYTE, d);
+  fresh = true;
+  return { i: used++, alpha };
+}
+const PLAIN = store(p => { p.fillStyle = '#fff'; p.fillRect(0, 0, 32, 32); });
+// 名稱後面加 @2,1 是從大圖裡切那一格。會動的材質只用第一格
+const tile = memo(async key => {
+  const [name, cut] = key.split('@'), png = find(`textures/${name}.png`);
+  if (!png || used === LAYERS) return PLAIN;
+  const img = await createImageBitmap(await png.blob()), [x, y] = cut ? cut.split(',').map(n => n * 16) : [0, 0], s = cut ? 16 : img.width;
+  return store(p => p.drawImage(img, x, y, s, s, 0, 0, 32, 32));
+});
+
+// ---------- 長方體 → 面。座標一格是 16；四個角的順序是材質的左上、左下、右下、右上
+const FACES = ['down', 'up', 'north', 'south', 'west', 'east'], SHADE = [.5, 1, .8, .8, .6, .6];
+const CORNERS = { down: '001 000 100 101', up: '010 011 111 110', north: '110 100 000 010', south: '011 001 101 111', west: '010 000 001 011', east: '111 101 100 110' };
+const AREA = { // 沒寫材質範圍時，照位置算
+  down: (a, b) => [a[0], 16 - b[2], b[0], 16 - a[2]], up: (a, b) => [a[0], a[2], b[0], b[2]],
+  north: (a, b) => [16 - b[0], 16 - b[1], 16 - a[0], 16 - a[1]], south: (a, b) => [a[0], 16 - b[1], b[0], 16 - a[1]],
+  west: (a, b) => [a[2], 16 - b[1], b[2], 16 - a[1]], east: (a, b) => [16 - b[2], 16 - b[1], 16 - a[2], 16 - a[1]],
+};
+function cuboid(a, b, side, move = p => p) {
+  return FACES.flatMap(name => {
+    const s = side(name);
+    if (!s) return [];
+    const p = CORNERS[name].split(' ').map(c => move([0, 1, 2].map(k => (c[k] === '1' ? b : a)[k])));
+    const [u1, v1, u2, v2] = s.uv ?? AREA[name](a, b), uv = [[u1, v1], [u1, v2], [u2, v2], [u2, v1]];
+    // 轉完之後朝哪一面，決定明暗和會不會被隔壁擋住
+    const e = [0, 1, 2].map(k => p[1][k] - p[0][k]), f = [0, 1, 2].map(k => p[2][k] - p[1][k]);
+    const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]], size = n.map(Math.abs);
+    const axis = size.indexOf(Math.max(...size)), to = [4, 0, 2][axis] + (n[axis] > 0 ? 1 : 0), light = s.flat ? 1 : SHADE[to];
+    return [{
+      v: p.flat().map(v => v / 16), uv: [0, 1, 2, 3].flatMap(i => uv[(i + (s.rotation ?? 0) / 90) % 4].map(v => v / 16)),
+      tile: s.tile, color: (s.color ?? [1, 1, 1]).map(c => c * light), hide: s.cullface ? to : -1,
+    }];
+  });
+}
+/** 繞著 o、沿第 axis 軸轉 deg 度（右手方向） */
+function turn(p, axis, deg, o = [8, 8, 8], stretch = false) {
+  const i = (axis + 1) % 3, j = (axis + 2) % 3, c = Math.cos(deg * RAD), s = Math.sin(deg * RAD), q = [...p];
+  const k = stretch ? 1 / Math.max(Math.abs(c), Math.abs(s)) : 1, u = (p[i] - o[i]) * k, v = (p[j] - o[j]) * k;
+  q[i] = o[i] + u * c - v * s; q[j] = o[j] + u * s + v * c;
+  return q;
+}
+
+// ---------- 方塊：照遊戲檔的說明，把「oak_log axis=y」變成要畫的面
+const model = memo(async name => {
+  const m = await json('models/' + name) ?? {}, up = m.parent ? await model(short(m.parent)) : {};
+  return { tex: { ...up.tex, ...m.textures }, parts: m.elements ?? up.parts };
+});
+const fits = (when, p) => when.OR ? when.OR.some(w => fits(w, p)) : when.AND ? when.AND.every(w => fits(w, p))
+  : Object.entries(when).every(([k, v]) => String(v).split('|').includes(p[k]));
+// 箱子、頭、旗子的外形不在遊戲檔裡，用差不多大的方塊代替
+const STAND_IN = [[/chest/, [1, 0, 1], [15, 14, 15]], [/pot$/, [1, 0, 1], [15, 16, 15]], [/skull|head/, [4, 0, 4], [12, 8, 12]], [/banner|statue|conduit/, [5, 0, 5], [11, 14, 11]], [/./, [0, 0, 0], [16, 16, 16]]];
+// 草和葉子的材質是灰的，遊戲會照生態域上色，這裡一律用平原的
+const TINT = [[/birch_leaves/, 0x80a755], [/spruce_leaves/, 0x619961], [/leaves|vine/, 0x77ab2f], [/lily_pad/, 0x208030], [/redstone/, 0xff3300], [/leaf_litter/, 0xa17448], [/water/, 0x3f76e4], [/./, 0x91bd59]];
+const LIQUID = { water: ['block/water_still', rgb(0x3f76e4)], lava: ['block/lava_still', [1, 1, 1]] };
+const whole = (a, b) => a.every(v => v === 0) && b.every(v => v === 16);
+const shape = memo(async name => {
+  const [id, list = ''] = name.split(' '), props = list.split(','), p = Object.fromEntries(props.map(q => q.split('=')));
+  const s = { id, faces: [], solid: id === '?', cube: false, liquid: null };
+  if (/^(\?|air|cave_air|void_air|light|barrier|structure_void|moving_piston)$/.test(id)) return s;
+  s.liquid = id === 'lava' ? 'lava' : /^(water|bubble_column|kelp|kelp_plant|seagrass|tall_seagrass)$/.test(id) || p.waterlogged === 'true' ? 'water' : null;
+  if (s.liquid) {
+    const [t, color] = LIQUID[s.liquid], side = { tile: await tile(t), color, cullface: true }, level = id === s.liquid ? +p.level : 0;
+    s.low = cuboid([0, 0, 0], [16, level < 8 ? (8 - level) * 16 / 9 : 16, 16], () => side);
+    s.high = cuboid([0, 0, 0], [16, 16, 16], () => side);
+    if (/^(water|lava|bubble_column)$/.test(id)) return s;
+  }
+  const def = await json('blockstates/' + id), color = rgb(TINT.find(t => t[0].test(id))[1]);
+  if (!def) { // 沒有遊戲檔，或是比遊戲檔還新的方塊：用名字決定一個顏色
+    const n = [...id].reduce((n, c) => n * 31 + c.charCodeAt() & 0xffffff, 7);
+    return { ...s, solid: true, faces: cuboid([0, 0, 0], [16, 16, 16], () => ({ tile: PLAIN, color: rgb(n).map(v => .3 + v * .5), cullface: true })) };
+  }
+  const use = def.multipart ? def.multipart.filter(m => !m.when || fits(m.when, p)).map(m => m.apply)
+    : [Object.entries(def.variants).find(([k]) => !k || k.split(',').every(q => props.includes(q)))?.[1]];
+  for (const u of use) {
+    const a = [u].flat()[0]; // 有好幾種隨機外形的，用第一種
+    if (!a) continue;
+    const m = await model(short(a.model));
+    const texture = ref => { // 材質名稱要查表，查到 # 開頭的就再查一次
+      ref = '#' + ref.replace('#', '');
+      while (ref?.[0] === '#') { ref = m.tex[ref.slice(1)]; ref = ref?.sprite ?? ref; }
+      return tile(short(ref ?? ''));
+    };
+    const box = STAND_IN.find(b => b[0].test(id));
+    const parts = m.parts ?? [{ from: box[1], to: box[2], faces: Object.fromEntries(FACES.map(f => [f, { texture: '#particle' }])) }];
+    for (const e of parts) {
+      const sides = {}, r = e.rotation;
+      for (const [f, d] of Object.entries(e.faces)) sides[f] = { ...d, tile: await texture(d.texture), color: 'tintindex' in d ? color : null, flat: e.shade === false };
+      s.faces.push(...cuboid(e.from, e.to, f => sides[f], q => {
+        if (r) q = r.axis ? turn(q, 'xyz'.indexOf(r.axis), r.angle, r.origin, r.rescale) : ['x', 'y', 'z'].reduce((q, k, i) => turn(q, i, r[k] ?? 0, r.origin), q);
+        return turn(turn(q, 0, -(a.x ?? 0)), 1, -(a.y ?? 0));
+      }));
+      if (whole(e.from, e.to) && !r && Object.keys(sides).length === 6) {
+        s.cube = true;
+        s.solid ||= Object.values(sides).every(f => !f.tile.alpha);
+      }
+    }
+  }
+  return s;
+});
+
+// ---------- 地形：只畫看得到的面
+let world = null;
+async function load(b) {
+  const line = b.indexOf(10), { at, w, h, names } = JSON.parse(new TextDecoder().decode(b.subarray(0, line)));
+  const ids = new Uint16Array(b.slice(line + 1).buffer), shapes = await Promise.all(names.map(shape));
+  if (fresh) { gl.generateMipmap(gl.TEXTURE_2D_ARRAY); fresh = false; }
+  const full = Uint8Array.from(ids, i => shapes[i].solid), step = [-w * w, w * w, -w, w, -1, 1]; // 下 上 北 南 西 東
+  ground.n = glass.n = 0;
+  for (let y = 1; y < h - 1; y++) for (let z = 1; z < w - 1; z++) for (let x = 1, i = (y * w + z) * w + 1; x < w - 1; x++, i++) {
+    const s = shapes[ids[i]];
+    if (!s.faces.length && !s.liquid || step.every(d => full[i + d])) continue;
+    for (const f of s.faces) {
+      const j = i + step[f.hide];
+      if (f.hide >= 0 && (full[j] || s.cube && shapes[ids[j]].id === s.id)) continue;
+      (f.tile.alpha === 2 ? glass : ground).add(f, x, y, z);
+    }
+    if (s.liquid) for (const f of shapes[ids[i + step[1]]].liquid === s.liquid ? s.high : s.low) {
+      const j = i + step[f.hide];
+      if (!full[j] && shapes[ids[j]].liquid !== s.liquid) (f.tile.alpha === 2 ? glass : ground).add(f, x, y, z);
+    }
+  }
+  ground.send(); glass.send();
+  world = { at, w, h, ids, full };
+}
+/** 這個位置是不是實心方塊。座標從地形的起點算 */
+function solid(x, y, z) {
+  const { w, h, full } = world; x = Math.floor(x); y = Math.floor(y); z = Math.floor(z);
+  return x >= 0 && z >= 0 && y >= 0 && x < w && z < w && y < h && full[(y * w + z) * w + x] === 1;
+}
+let old = new Uint8Array();
+async function pull() {
+  try {
+    const b = new Uint8Array(await (await fetch('/blocks')).arrayBuffer());
+    if (b.length && (b.length !== old.length || b.some((v, i) => v !== old[i]))) { await load(b); old = b; }
+  } catch (e) { if (!(e instanceof TypeError)) throw e; } // 連不到就下次再試
+  finally { setTimeout(pull, 1000); }
+}
+
+// ---------- 角色：原版的 Steve。大小、位置、皮膚起點都是遊戲的規格
+const BODY = [[[8, 8, 8], [-4, 24, -4], [0, 0]], [[8, 12, 4], [-4, 12, -2], [16, 16]], [[4, 12, 4], [-8, 12, -2], [40, 16]], [[4, 12, 4], [4, 12, -2], [32, 48]], [[4, 12, 4], [-4, 0, -2], [0, 16]], [[4, 12, 4], [0, 0, -2], [16, 48]]];
+let steve = [];
+async function loadSteve() {
+  steve = await Promise.all(BODY.map(async ([[w, h, d], at, [u, v]], head) => {
+    const skin = { west: [u, v + d, d, h], south: [u + d, v + d, w, h], east: [u + d + w, v + d, d, h], north: [u + d + w + d, v + d, w, h], up: [u + d, v, w, d], down: [u + d + w, v, w, d] }, sides = {};
+    for (const [f, [x, y, a, b]] of Object.entries(skin)) sides[f] = { tile: await tile(`entity/player/wide/steve@${x >> 4},${y >> 4}`), uv: [x % 16, y % 16, x % 16 + a, y % 16 + b] };
+    return { at, to: [at[0] + w, at[1] + h, at[2] + d], sides, head: !head };
+  }));
+}
+function drawActors(at, close) {
+  const [x, y, z] = me.at.map((v, i) => v - at[i]), O = [0, 0, 0];
+  actors.n = 0;
+  if (!close) for (const b of steve) for (const f of cuboid(b.at, b.to, f => b.sides[f], p => turn(b.head ? turn(p, 0, me.look[1], [0, 24, 0]) : p, 1, -me.look[0], O).map(v => v * .9375))) actors.add(f, x, y, z);
+  for (const [kind, ex, ey, ez, w, h] of now.mobs) {
+    const side = { tile: PLAIN, color: kind === 'cow' ? rgb(0xf3efe6) : rgb(0xe0913a) };
+    for (const f of cuboid([-w * 8, 0, -w * 8], [w * 8, h * 16, w * 8], () => side)) actors.add(f, ex - at[0], ey - at[1], ez - at[2]);
+  }
+  // 白框：AI 看得到的 9×9
+  const a = Math.floor(me.at[0]) - at[0] - 4, c = Math.floor(me.at[2]) - at[2] - 4, side = { tile: PLAIN, flat: true };
+  for (const [from, to] of [[[0, 0, 0], [144, 1, 1]], [[0, 0, 143], [144, 1, 144]], [[0, 0, 0], [1, 1, 144]], [[143, 0, 0], [144, 1, 144]]]) for (const f of cuboid(from, to, () => side)) actors.add(f, a, y + .02, c);
+  actors.send();
+}
+
+// ---------- 視角：角度跟遊戲一樣，yaw 0 看南邊、順時針增加，pitch 正的是往下看
+let now = null, me = null, eyes = false, last = 0;
+const cam = { yaw: null, pitch: 30, far: 7 };
+const ahead = (yaw, pitch) => [-Math.sin(yaw * RAD) * Math.cos(pitch * RAD), -Math.sin(pitch * RAD), Math.cos(yaw * RAD) * Math.cos(pitch * RAD)];
+function matrix(e, yaw, pitch, aspect) {
+  const F = ahead(yaw, pitch), R = [-Math.cos(yaw * RAD), 0, -Math.sin(yaw * RAD)];
+  const U = [R[1] * F[2] - R[2] * F[1], R[2] * F[0] - R[0] * F[2], R[0] * F[1] - R[1] * F[0]];
+  const s = 1 / Math.tan(35 * RAD), a = .05, b = 200, k = (a + b) / (b - a), dot = v => -(v[0] * e[0] + v[1] * e[1] + v[2] * e[2]);
+  const rows = [[...R.map(v => v * s / aspect), dot(R) * s / aspect], [...U.map(v => v * s), dot(U) * s], [...F.map(v => v * k), dot(F) * k - 2 * a * b / (b - a)], [...F, dot(F)]];
+  return Float32Array.from({ length: 16 }, (_, i) => rows[i % 4][i >> 2]);
+}
+function frame(t) {
+  requestAnimationFrame(frame);
+  const dt = Math.min((t - last) / 1000, .1); last = t;
+  if (!now || !world) return;
+  // 平滑移動，傳送就直接跳過去
+  const k = me && Math.hypot(...now.at.map((v, i) => v - me.at[i])) < 8 ? 1 - Math.exp(-dt * 15) : 1;
+  me ??= { at: now.at, look: now.look };
+  me = { at: me.at.map((v, i) => v + (now.at[i] - v) * k), look: [me.look[0] + ((now.look[0] - me.look[0] + 540) % 360 + 360) % 360 * k - 180 * k, me.look[1] + (now.look[1] - me.look[1]) * k] };
+  cam.yaw ??= me.look[0] + 25;
+
+  const c = $('gl'), tags = $('tags'), W = c.clientWidth * devicePixelRatio | 0, H = c.clientHeight * devicePixelRatio | 0;
+  if (c.width !== W || c.height !== H) { c.width = tags.width = W; c.height = tags.height = H; }
+  let close = eyes, e = me.at.map((v, i) => v - world.at[i] + (i === 1 ? 1.62 : 0)), [yaw, pitch] = me.look;
+  if (!eyes) {
+    [yaw, pitch] = [cam.yaw, cam.pitch];
+    const f = ahead(yaw, pitch); let d = 0;
+    while (d < cam.far && !solid(...e.map((v, i) => v - f[i] * (d + .3)))) d += .1; // 碰到牆就靠近一點
+    e = e.map((v, i) => v - f[i] * d);
+    close = d < 1.5; // 鏡頭快貼到角色時就不畫他，不然整個畫面都是後腦勺
+  }
+  const m = matrix(e, yaw, pitch, W / H);
+  drawActors(world.at, close);
+  gl.viewport(0, 0, W, H); gl.clearColor(...SKY, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(uniform('cam'), false, m);
+  gl.uniform1i(uniform('glass'), 0); gl.enable(gl.CULL_FACE); ground.draw(); actors.draw();
+  gl.uniform1i(uniform('glass'), 1); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.depthMask(false); glass.draw();
+  gl.depthMask(true); gl.disable(gl.BLEND);
+
+  // 生物的名字，被擋住的不寫
+  const x = tags.getContext('2d'); x.clearRect(0, 0, W, H); x.font = `${13 * devicePixelRatio}px system-ui`; x.textAlign = 'center'; x.lineWidth = 3 * devicePixelRatio;
+  for (const [kind, ex, ey, ez, , h] of now.mobs) {
+    const p = [ex - world.at[0], ey - world.at[1] + h + .3, ez - world.at[2]], [cx, cy, , cw] = [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+    if (cw < .5 || cw > FAR) continue;
+    let clear = true;
+    for (let s = 0; s < 1 && clear; s += .25 / cw) clear = !solid(...p.map((v, i) => e[i] + (v - e[i]) * s));
+    if (clear) for (const f of ['strokeText', 'fillText']) { x.strokeStyle = '#1b1f1a'; x.fillStyle = '#fff'; x[f](kind, (cx / cw + 1) * W / 2, (1 - cy / cw) * H / 2); }
+  }
+}
+
+// ---------- 旁邊的資料
+const COL = ['#6f9f4a', '#2f5a2a', '#3d78b5', '#85878a', '#2b2c30', '#d9a679', '#5fe0e0', '#a8692f', '#4b4038', '#5d5f60', '#f3efe6'];
+const KEY = ['草地', '樹', '過不去', '石頭', '煤', '鐵礦', '鑽石', '工作台', '熔爐', '石頭地', '牛'];
+const put = (id, html) => { if ($(id).shown !== html) $(id).innerHTML = $(id).shown = html; };
+const row = async (n, name, [none, half, full]) => {
+  const [a, b, c] = await Promise.all([none, half, full].map(p => picture('gui/sprites/hud/' + p)));
+  return `<span>${name} ${a ? Array.from({ length: 10 }, (_, i) => `<i style="background-image:${n > i * 2 + 1 ? `url(${c}),` : n > i * 2 ? `url(${b}),` : ''}url(${a})"></i>`).join('') : ''} ${n}</span>`;
+};
+const item = memo(async id => { for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`]) { const u = await picture(p); if (u) return `<img src="${u}" alt="${id}" title="${id}">`; } return id + ' '; });
+async function show() {
+  const { at, look, view, bag } = now, way = Math.round(look[0] / 90) & 3;
+  put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}</p><p>動作：${now.doing}</p>`);
+  const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16));
+  kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % 9 * 20, (i / 9 | 0) * 20, 20, 20); });
+  g.fillStyle = '#ff4d3d'; g.fillRect(82, 82, 16, 16);
+  const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]; g.fillStyle = '#fff'; g.fillRect(88 + dx * 6, 88 + dy * 6, 4, 4);
+  put('key', [...new Set(kinds)].sort((a, b) => a - b).map(k => `<span><i style="background:${COL[k]}"></i>${KEY[k]}</span>`).join('') + '<span><i style="background:#ff4d3d"></i>bot</span>');
+  put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full']), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join(''));
+  put('bag', (await Promise.all(Object.entries(bag).map(async ([k, n]) => `<span>${await item(k)}×${n}</span>`))).join('') || '背包是空的');
+}
+
+// ---------- 操作
+function look(own) {
+  eyes = own; $('eyes').className = own ? 'on' : ''; $('side').className = own ? '' : 'on'; $('gl').className = own ? 'eyes' : '';
+  $('tip').textContent = own ? 'bot 看哪裡就顯示哪裡' : '拖曳轉方向，滾輪拉遠近';
+}
+$('side').onclick = () => look(false); $('eyes').onclick = () => look(true);
+$('gl').onpointerdown = e => $('gl').setPointerCapture(e.pointerId);
+$('gl').onpointermove = e => { if (e.buttons) { cam.yaw += e.movementX * .3; cam.pitch = Math.max(-89, Math.min(89, cam.pitch + e.movementY * .3)); } };
+$('gl').onwheel = e => { cam.far = Math.max(2, Math.min(30, cam.far * (e.deltaY > 0 ? 1.15 : .87))); };
+
+async function start() {
+  await openGame(); await loadSteve();
+  const live = new EventSource('/live');
+  live.onmessage = e => { now = JSON.parse(e.data); $('msg').textContent = world ? '' : '讀取地形…'; show(); };
+  live.onerror = () => { $('msg').textContent = 'bot 不在線上，開起來就會自動接上'; };
+  pull(); requestAnimationFrame(frame);
+}
+start();
+</script></body></html>

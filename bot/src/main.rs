@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod scenes;
 mod see;
+mod web;
 
 use azalea::prelude::*;
 use azalea::protocol::address::{ResolvedAddr, ServerAddr};
@@ -61,7 +62,10 @@ async fn handle(bot: Client, event: Event, state: State) {
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {
-            log.since.get_or_insert_with(Instant::now);
+            if log.since.is_none() {
+                log.since = Some(Instant::now());
+                tokio::spawn(web::serve(bot, state.clone()));
+            }
             println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，擋是過不去的地方（水、懸崖、牆）", online(&log));
         }
         Event::Tick => {
@@ -102,15 +106,20 @@ fn online(log: &Log) -> String {
 
 fn status(bot: &Client) -> azalea::Result<String> {
     let p = bot.position()?;
-    let menu = bot.menu()?;
-    let mut bag = BTreeMap::new();
-    for i in &menu.slots()[menu.player_slots_range()] {
-        if i.is_present() { *bag.entry(i.kind().to_str()).or_insert(0) += i.count(); }
-    }
-    let bag: Vec<String> = bag.iter().map(|(k, n)| format!("{}×{n}", k.trim_start_matches("minecraft:"))).collect();
+    let bag: Vec<String> = bag(bot)?.iter().map(|(k, n)| format!("{k}×{n}")).collect();
     Ok(format!(
         "座標 {:.2} {:.2} {:.2}  血 {:.1}  飽食 {}  背包 {}",
         p.x, p.y, p.z, bot.health()?, bot.hunger()?.food,
         if bag.is_empty() { "空的".into() } else { bag.join(" ") },
     ))
+}
+
+/// 背包裡每種東西有幾個
+fn bag(bot: &Client) -> azalea::Result<BTreeMap<&'static str, i32>> {
+    let menu = bot.menu()?;
+    let mut bag = BTreeMap::new();
+    for i in &menu.slots()[menu.player_slots_range()] {
+        if i.is_present() { *bag.entry(i.kind().to_str().trim_start_matches("minecraft:")).or_insert(0) += i.count(); }
+    }
+    Ok(bag)
 }

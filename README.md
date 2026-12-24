@@ -30,6 +30,7 @@ cargo run --release
 
 - 第一個是本機測試伺服器，只有這台電腦連得到。第一次會先下載，同意 EULA 後再執行一次。打 `stop` 關掉。
 - 第二個是 bot，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
+- bot 開著時，用瀏覽器開 <http://127.0.0.1:8264> 就能即時看它的畫面。只有這台電腦連得到，也只能看。方塊的外形和材質從你裝的 Minecraft 讀，沒裝就用單色。
 - 要連別台伺服器，先設環境變數 `MC_SERVER`。伺服器要正版帳號的話，再設 `MC_ACCOUNT`（名字隨便取），第一次會印出微軟的登入連結。
 - 在 `bot/` 執行 `cargo test --release` 會檢查方塊有沒有轉對，不用連伺服器。
 
@@ -43,6 +44,8 @@ cargo run --release
 - `bot/src/main.rs`：連進真伺服器的 bot
 - `bot/src/see.rs`：把真的方塊轉成 AI 看得懂的格子
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景
+- `bot/src/web.rs`：把 bot 的狀態和四周的方塊送給瀏覽器
+- `bot/src/view.html`：看畫面的網頁
 - `bot/server.ps1`：開本機測試伺服器
 
 ## 規則
