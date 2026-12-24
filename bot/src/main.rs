@@ -1,6 +1,13 @@
-//! 連進伺服器，印出座標、血量、飽食、背包。斷線就結束，不自動重連。
+//! 連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周。斷線就結束，不自動重連。
+#[cfg(test)]
+mod scenes;
+mod see;
+
 use azalea::prelude::*;
+use azalea::protocol::address::{ResolvedAddr, ServerAddr};
+use azalea::{DefaultPlugins, app::PluginGroup, bot::DefaultBotPlugins, logging::LogPlugin};
 use std::collections::BTreeMap;
+use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,17 +18,43 @@ const LOCAL: &str = "127.0.0.1";
 struct State(Arc<Mutex<Log>>);
 
 #[derive(Default)]
-struct Log { since: Option<Instant>, ticks: u32, last: String }
+struct Log { since: Option<Instant>, ticks: u32, last: String, map: String }
 
 #[tokio::main]
 async fn main() {
+    // 有設 MC_ACCOUNT 就用微軟帳號，第一次會印出網址讓你登入。
+    // 名字隨便取，只用來記住是哪個帳號；token 存在 .minecraft/azalea-auth.json，不在 repo 裡
+    let account = match std::env::var("MC_ACCOUNT") {
+        Ok(name) => Account::microsoft(&name).await.unwrap_or_else(|e| {
+            eprintln!("微軟帳號登入失敗：{e}\n卡在 Minecraft profile 的話，通常是登入的帳號沒有 Java 版，換一個帳號再試");
+            std::process::exit(1)
+        }),
+        Err(_) => Account::offline("bot"),
+    };
+    // Azalea 用存好的登入時會漏裝這個，連正版伺服器就當掉。
+    // 要放在登入之後：重新登入時它會自己裝，先裝好反而會害它當掉
+    #[allow(deprecated)] // 跟 Azalea 裝的是同一個
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let server = std::env::var("MC_SERVER").unwrap_or_else(|_| LOCAL.into());
-    println!("連到 {server}");
-    ClientBuilder::new()
+    let addr = resolve(&server);
+    println!("{} 連到 {server}", account.username());
+    // 伺服器外掛自訂的附魔 Azalea 看不懂，每次進去會洗上百行錯誤，只關掉這一種
+    let log = LogPlugin { filter: "azalea_registry::holder=off".into(), ..Default::default() };
+    ClientBuilder::new_without_plugins()
+        .add_plugins(DefaultPlugins.set(log))
+        .add_plugins(DefaultBotPlugins)
         .set_handler(handle)
         .reconnect_after(None::<Duration>)
-        .start(Account::offline("bot"), server.as_str())
+        .start(account, &addr)
         .await;
+}
+
+/// Azalea 只試 DNS 回的第一個位址，碰到不通的 IPv6 就連不上。這裡跟原版一樣優先用 IPv4
+fn resolve(server: &str) -> ResolvedAddr {
+    let server = ServerAddr::try_from(server).expect("MC_SERVER 要寫成「網址」或「網址:埠」");
+    let socket = (server.host.as_str(), server.port).to_socket_addrs().ok()
+        .and_then(|a| a.max_by_key(|a| a.is_ipv4())).expect("查不到 MC_SERVER 的位址");
+    ResolvedAddr { server, socket }
 }
 
 async fn handle(bot: Client, event: Event, state: State) {
@@ -29,7 +62,7 @@ async fn handle(bot: Client, event: Event, state: State) {
     match event {
         Event::Spawn => {
             log.since.get_or_insert_with(Instant::now);
-            println!("[{}] 進入世界", online(&log));
+            println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，水是水或過不去的東西", online(&log));
         }
         Event::Tick => {
             // 每秒看一次：有變就印，沒變也至少每 10 秒印一次
@@ -40,6 +73,12 @@ async fn handle(bot: Client, event: Event, state: State) {
             if now != log.last || log.ticks % 200 == 0 {
                 println!("[{}] {now}", online(&log));
                 log.last = now;
+            }
+            // 四周有變才印
+            let map = see::look(&bot).map_or_else(|e| format!("看不到四周：{e}\n"), |w| see::draw(&w));
+            if map != log.map {
+                print!("{map}");
+                log.map = map;
             }
         }
         Event::Death(_) => println!("[{}] 死了", online(&log)),

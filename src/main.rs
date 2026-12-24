@@ -1,11 +1,5 @@
-mod net;
-mod ppo;
-mod rng;
-mod world;
-
-use net::Net;
+use mc_self_learn::{net::{self, Net}, ppo, rng, world::*};
 use std::{env, fs, time::Instant};
-use world::*;
 
 const MODEL: &str = "runs/model.bin";
 

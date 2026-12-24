@@ -2008,8 +2008,14 @@ name = "mc-bot"
 version = "0.1.0"
 dependencies = [
  "azalea",
+ "mc-self-learn",
+ "rustls",
  "tokio",
 ]
+
+[[package]]
+name = "mc-self-learn"
+version = "0.1.0"
 
 [[package]]
 name = "md-5"

@@ -1,0 +1,240 @@
+//! 把真遊戲裡看到的東西填進迷你世界的 `World`。
+//! 視野怎麼排、哪些動作能做，都直接用訓練時的 `observe` 和 `legal`，不抄第二份。
+use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
+use azalea::ecs::query::With;
+use azalea::entity::metadata::Cow;
+use azalea::physics::collision::BlockWithShape;
+use azalea::prelude::*;
+use azalea::registry::holder::default::VANILLA_TAGS;
+use azalea::{BlockPos, Vec3};
+use mc_self_learn::world::*;
+
+/// bot 周圍現在的樣子。上是北，右是東。里程碑和步數要玩的時候才知道，這裡不填
+pub fn look(bot: &Client) -> azalea::Result<World> {
+    let mut w = World::blank();
+    let me = block_at(bot.position()?);
+    {
+        let world = bot.world()?;
+        let world = world.read();
+        // 還沒載入的地方當成過不去
+        terrain(&mut w, |p| world.get_block_state(me + p).unwrap_or(BlockKind::Water.into()));
+    }
+    for cow in bot.nearest_entities::<With<Cow>>()? {
+        let d = block_at(cow.position()?) - me;
+        if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { w.cows.push((w.x + d.x, w.y + d.z)); }
+    }
+    w.dir = facing(bot.direction()?.y_rot());
+    w.hp = bot.health()?.ceil() as i32;
+    w.food = bot.hunger()?.food as i32;
+    let menu = bot.menu()?;
+    for i in &menu.slots()[menu.player_slots_range()] {
+        if let Some(k) = item(i.kind()) { w.inv[k] += i.count() as u32; }
+    }
+    Ok(w)
+}
+
+/// 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡
+fn block_at(p: Vec3) -> BlockPos {
+    BlockPos::new(p.x.floor() as i32, (p.y + 0.5).floor() as i32, p.z.floor() as i32)
+}
+
+/// 遊戲的 0 度是南，順時針增加；迷你世界的 0～3 是上下左右
+fn facing(yaw: f32) -> usize {
+    [1, 2, 0, 3][(yaw / 90.0).round().rem_euclid(4.0) as usize]
+}
+
+/// 填周圍 9×9 的地形。at 的座標以腳站的那格為準：東、上、南
+fn terrain(w: &mut World, at: impl Fn(BlockPos) -> BlockState) {
+    for z in -RADIUS..=RADIUS {
+        for x in -RADIUS..=RADIUS {
+            w.set(w.x + x, w.y + z, cell(|y| at(BlockPos::new(x, y, z))));
+        }
+    }
+}
+
+/// 一根柱子變成一格。at(0) 是腳的高度，at(1) 是頭，at(-1) 是地板
+fn cell(at: impl Fn(i32) -> BlockState) -> Block {
+    // 擋在前面的兩格裡有認得的東西就是它。礦排前面，才不會被同一柱的石頭蓋掉
+    let front = [known(at(0)), known(at(1))];
+    let order = [Block::Diamond, Block::Iron, Block::Coal, Block::Table, Block::Furnace, Block::Tree, Block::Stone];
+    if let Some(b) = order.into_iter().find(|&b| front.contains(&Some(b))) { return b; }
+    // 平走、往下走一格、往上跳一格，有一種走得過去就算地面
+    let floor = if space(at(0)) && space(at(1)) {
+        [-1, -2].into_iter().find(|&y| !space(at(y)))
+    } else {
+        Some(0).filter(|_| space(at(1)) && space(at(2)))
+    };
+    match floor.map(at) {
+        Some(s) if stand(s) => if tagged(s, tag::BASE_STONE_OVERWORLD) { Block::Path } else { Block::Grass },
+        _ => Block::Water, // 不認得又擋路的也算在這裡，AI 才不會去挖別人蓋的東西
+    }
+}
+
+use azalea::registry::tags::blocks as tag;
+fn tagged(s: BlockState, t: &tag::Key) -> bool { VANILLA_TAGS[t].contains(&s.into()) }
+
+/// 迷你世界認得的方塊
+fn known(s: BlockState) -> Option<Block> {
+    Some(match BlockKind::from(s) {
+        BlockKind::Stone | BlockKind::Deepslate => Block::Stone,
+        BlockKind::CraftingTable => Block::Table,
+        BlockKind::Furnace => Block::Furnace,
+        _ if tagged(s, tag::LOGS) => Block::Tree,
+        _ if tagged(s, tag::COAL_ORES) => Block::Coal,
+        _ if tagged(s, tag::IRON_ORES) => Block::Iron,
+        _ if tagged(s, tag::DIAMOND_ORES) => Block::Diamond,
+        _ => return None,
+    })
+}
+
+/// 水、岩漿，或是碰到會受傷、會卡住的東西
+fn harmful(s: BlockState) -> bool {
+    use BlockKind::{Cobweb, MagmaBlock, PowderSnow, WitherRose};
+    FluidState::from(s).kind != FluidKind::Empty
+        || [tag::PATHFINDING_DAMAGING, tag::FIRE, tag::CAMPFIRES].iter().any(|t| tagged(s, t))
+        || matches!(BlockKind::from(s), Cobweb | MagmaBlock | PowderSnow | WitherRose)
+}
+/// 身體可以穿過去
+fn space(s: BlockState) -> bool { s.is_collision_shape_empty() && !harmful(s) }
+/// 可以站在上面。柵欄和牆高 1.5 格，跳不上去
+fn stand(s: BlockState) -> bool {
+    !s.is_collision_shape_empty() && !harmful(s) && s.base_collision_shape().bounds().max.y <= 1.0
+}
+
+/// 背包裡的東西算迷你世界的哪一種
+fn item(k: ItemKind) -> Option<usize> {
+    Some(match k {
+        ItemKind::Stick => STICK,
+        ItemKind::RawIron => ORE,
+        ItemKind::IronIngot => INGOT,
+        ItemKind::Diamond => DIAMOND,
+        ItemKind::WoodenPickaxe => WOOD_PICK,
+        ItemKind::StonePickaxe => STONE_PICK,
+        ItemKind::IronPickaxe => IRON_PICK,
+        _ if VANILLA_TAGS[items::LOGS].contains(&k) => LOG,
+        _ if VANILLA_TAGS[items::PLANKS].contains(&k) => PLANK,
+        _ if VANILLA_TAGS[items::COALS].contains(&k) => COAL,
+        _ if VANILLA_TAGS[items::STONE_TOOL_MATERIALS].contains(&k) => COBBLE,
+        _ => return None,
+    })
+}
+
+/// 把 AI 看到的 9×9 畫成文字，給人對照遊戲畫面
+pub fn draw(w: &World) -> String {
+    let mut s = String::new();
+    for y in w.y - RADIUS..=w.y + RADIUS {
+        for x in w.x - RADIUS..=w.x + RADIUS {
+            s.push(if (x, y) == (w.x, w.y) { '我' } else if w.cows.contains(&(x, y)) { '牛' } else {
+                match w.at(x, y) {
+                    Block::Grass => '．', Block::Tree => '樹', Block::Water => '水', Block::Stone => '石',
+                    Block::Coal => '煤', Block::Iron => '鐵', Block::Diamond => '鑽', Block::Table => '桌',
+                    Block::Furnace => '爐', Block::Path => '路',
+                }
+            });
+        }
+        s.push('\n');
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenes::{Scene, scenes};
+    use mc_self_learn::rng::Rng;
+    use std::collections::HashMap;
+
+    /// 平坦草地，再擺上這些方塊
+    fn world(put: &[(i32, i32, i32, BlockKind)]) -> impl Fn(BlockPos) -> BlockState {
+        let put: HashMap<_, _> = put.iter().map(|&(x, y, z, k)| (BlockPos::new(x, y, z), k)).collect();
+        move |p| put.get(&p).copied().unwrap_or(match p.y { 0.. => BlockKind::Air, -1 => BlockKind::GrassBlock, _ => BlockKind::Dirt }).into()
+    }
+    fn one(column: &[(i32, BlockKind)]) -> Block {
+        let at = world(&column.iter().map(|&(y, k)| (0, y, 0, k)).collect::<Vec<_>>());
+        cell(|y| at(BlockPos::new(0, y, 0)))
+    }
+
+    #[test]
+    fn ten_scenes() {
+        assert_eq!(scenes().len(), 10);
+        for Scene { name, put, want } in scenes() {
+            let mut w = World::blank();
+            terrain(&mut w, world(&put));
+            let got = draw(&w);
+            assert!(got == want, "{name}\n要：\n{want}\n得到：\n{got}");
+        }
+    }
+
+    /// 同樣的地形，從真的方塊轉過來，跟迷你世界自己看到的，AI 的輸入和能做的動作要一模一樣
+    #[test]
+    fn same_input_as_training() {
+        let mut rng = Rng::new(9);
+        let mut kinds = [0; 10];
+        for seed in 0..50 {
+            let mut mini = World::new(seed);
+            mini.cows.clear();
+            for _ in 0..60 {
+                let m = mini.legal();
+                let a = loop { let k = rng.below(ACTIONS); if m >> k & 1 == 1 { break k; } };
+                mini.step(a);
+                mini.cows.clear();
+            }
+            for b in [Block::Table, Block::Furnace] { mini.set(mini.x + rng.below(3) as i32 + 1, mini.y - 2, b); }
+            let mut put = vec![];
+            for z in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
+                let b = mini.at(mini.x + x, mini.y + z);
+                kinds[b as usize] += 1;
+                let (y, k) = match b {
+                    Block::Grass => continue,
+                    Block::Tree => (0, BlockKind::BirchLog), Block::Water => (-1, BlockKind::Water),
+                    Block::Stone => (0, BlockKind::Stone), Block::Coal => (0, BlockKind::DeepslateCoalOre),
+                    Block::Iron => (0, BlockKind::IronOre), Block::Diamond => (0, BlockKind::DeepslateDiamondOre),
+                    Block::Table => (0, BlockKind::CraftingTable), Block::Furnace => (0, BlockKind::Furnace),
+                    Block::Path => (-1, BlockKind::Stone),
+                };
+                put.push((x, y, z, k));
+            } }
+            let mut real = World { dir: mini.dir, hp: mini.hp, food: mini.food, steps: mini.steps, inv: mini.inv, goals: mini.goals, ..World::blank() };
+            terrain(&mut real, world(&put));
+            let (mut a, mut b) = (vec![], vec![]);
+            mini.observe(&mut a);
+            real.observe(&mut b);
+            assert_eq!(a, b, "世界 {seed}");
+            assert_eq!(mini.legal(), real.legal(), "世界 {seed}");
+        }
+        assert!(kinds.iter().all(|&n| n > 0), "每種方塊都要測到：{kinds:?}");
+    }
+
+    #[test]
+    fn danger_is_not_walkable() {
+        use BlockKind::*;
+        for k in [Water, Lava, Cactus, MagmaBlock] { assert_eq!(one(&[(-1, k)]), Block::Water, "{k:?} 在地板"); }
+        for k in [Water, Lava, Fire, SoulFire, Campfire, Cactus, SweetBerryBush, Cobweb, PowderSnow, WitherRose, Kelp] {
+            assert_eq!(one(&[(0, k)]), Block::Water, "{k:?} 在腳邊");
+        }
+    }
+
+    #[test]
+    fn every_overworld_log_is_a_tree() {
+        let logs: Vec<BlockKind> = (0..3000u32).filter_map(|i| BlockState::try_from(i * 10).ok()).map(BlockKind::from)
+            .filter(|k| k.to_str().ends_with("_log")).collect();
+        assert!(!logs.is_empty());
+        for k in logs { assert_eq!(one(&[(0, k)]), Block::Tree, "{k:?}"); }
+    }
+
+    #[test]
+    fn directions_heights_items() {
+        for (yaw, dir) in [(0.0, 1), (90.0, 2), (180.0, 0), (-180.0, 0), (270.0, 3), (-90.0, 3), (359.0, 1), (-725.0, 1), (44.0, 1), (46.0, 2)] {
+            assert_eq!(facing(yaw), dir, "{yaw} 度");
+        }
+        for (y, want) in [(64.0, 64), (63.5, 64), (63.9375, 64), (-60.0, -60)] {
+            assert_eq!(block_at(Vec3::new(-0.5, y, 1.2)), BlockPos::new(-1, want, 1), "高度 {y}");
+        }
+        use ItemKind::*;
+        for (k, want) in [(OakLog, Some(LOG)), (CherryPlanks, Some(PLANK)), (Stick, Some(STICK)), (Cobblestone, Some(COBBLE)), (CobbledDeepslate, Some(COBBLE)),
+            (Coal, Some(COAL)), (Charcoal, Some(COAL)), (RawIron, Some(ORE)), (IronIngot, Some(INGOT)), (ItemKind::Diamond, Some(DIAMOND)),
+            (WoodenPickaxe, Some(WOOD_PICK)), (StonePickaxe, Some(STONE_PICK)), (IronPickaxe, Some(IRON_PICK)), (Dirt, None), (Air, None)] {
+            assert_eq!(item(k), want, "{k:?}");
+        }
+    }
+}

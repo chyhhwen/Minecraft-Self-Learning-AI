@@ -97,6 +97,15 @@ impl World {
         }
     }
 
+    /// 四周都過不去的空世界，玩家在正中間。給 bot 把真遊戲看到的東西填進來
+    pub fn blank() -> Self {
+        let c = SIZE as i32 / 2;
+        World {
+            map: vec![Block::Water; SIZE * SIZE], x: c, y: c, dir: 1, hp: 20, food: 20, steps: 0, inv: [0; ITEMS],
+            goals: [false; GOALS], cows: vec![], done: false, rng: Rng::new(0),
+        }
+    }
+
     fn random_grass(&mut self) -> (i32, i32) {
         loop {
             let (x, y) = (self.rng.below(SIZE) as i32, self.rng.below(SIZE) as i32);
@@ -109,7 +118,7 @@ impl World {
         if x < 0 || y < 0 || x >= SIZE as i32 || y >= SIZE as i32 { return Block::Water; }
         self.map[y as usize * SIZE + x as usize]
     }
-    fn set(&mut self, x: i32, y: i32, b: Block) { self.map[y as usize * SIZE + x as usize] = b; }
+    pub fn set(&mut self, x: i32, y: i32, b: Block) { self.map[y as usize * SIZE + x as usize] = b; }
     fn free(&self, x: i32, y: i32) -> bool {
         matches!(self.at(x, y), Block::Grass | Block::Path) && !self.cows.contains(&(x, y))
     }
