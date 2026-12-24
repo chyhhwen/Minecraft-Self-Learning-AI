@@ -254,6 +254,9 @@ async fn craft(bot: &Client, what: impl Into<Kinds>, table: Option<BlockPos>) ->
             made
         }
     };
+    // 視窗關好才能做下一件事，不然接著拿東西會點在關掉的視窗裡，伺服器不認，東西就放不下去
+    while bot.get_container()?.id() != 0 { bot.get_container()?.send_close(); bot.wait_ticks(1).await; }
+    bot.wait_ticks(2).await;
     made?;
     if count(bot, &what)? > before { Ok(()) } else { Err("做好的東西沒進背包".into()) }
 }
