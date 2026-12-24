@@ -1,12 +1,12 @@
 //! 把真遊戲裡看到的東西填進迷你世界的 `World`。
 //! 視野怎麼排、哪些動作能做，都直接用訓練時的 `observe` 和 `legal`，不抄第二份。
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
-use azalea::ecs::query::With;
-use azalea::entity::metadata::Cow;
+use azalea::ecs::{entity::Entity, query::{QueryFilter, With}};
+use azalea::entity::{Position, metadata::Cow};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::registry::{holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
-use azalea::{BlockPos, Vec3};
+use azalea::{BlockPos, EntityRef, Vec3, world::WorldName};
 use mc_self_learn::world::*;
 use std::collections::HashMap;
 
@@ -36,7 +36,7 @@ pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
         // 還沒載入的、不能去的地方都當成過不去
         terrain(&mut w, |p| world.get_block_state(me + p).filter(|_| !fence.out(me + p)).unwrap_or(BlockKind::Water.into()));
     }
-    for cow in bot.nearest_entities::<With<Cow>>()? {
+    for cow in near::<With<Cow>>(bot)? {
         let d = block_at(cow.position()?) - me;
         if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { w.cows.push((w.x + d.x, w.y + d.z)); }
     }
@@ -45,6 +45,19 @@ pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
     w.food = bot.hunger()?.food as i32;
     w.inv = bag(bot)?;
     Ok(w)
+}
+
+/// 四周的生物和掉在地上的東西，近的排前面。
+/// 不能用 Azalea 的 nearest_entities：它拿著一個讀取鎖又去拿第二個，中間剛好有人要寫入，整個程式就卡死
+pub fn near<F: QueryFilter>(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
+    let (world, me) = (bot.world_name()?, bot.position()?);
+    let mut found: Vec<(Entity, f64)> = {
+        let mut ecs = bot.ecs.write();
+        let mut all = ecs.query_filtered::<(Entity, &WorldName, &Position), F>();
+        all.iter(&ecs).filter(|e| *e.1 == world).map(|e| (e.0, e.2.distance_squared_to(me))).collect()
+    };
+    found.sort_by(|a, b| a.1.total_cmp(&b.1));
+    Ok(found.into_iter().map(|e| bot.entity_ref_for(e.0)).collect())
 }
 
 /// 背包裡迷你世界認得的東西各有幾個
@@ -271,6 +284,27 @@ mod tests {
             if FluidState::from(s).kind != FluidKind::Empty { assert_eq!((foot, floor), (Block::Water, Block::Water), "{s:?}"); }
         }
         assert!(all > 20000 && logs >= 100, "{all} 種狀態，{logs} 種木頭");
+    }
+
+    /// 一邊一直找生物、一邊一直寫入，不能卡死。用 Azalea 的 nearest_entities 查幾十次就會卡住
+    #[test]
+    fn finding_mobs_never_locks_up() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc};
+        let mut ecs = azalea::ecs::world::World::new();
+        let mut spawn = |x| ecs.spawn((WorldName(azalea::Identifier::new("a")), Position::new(Vec3::new(x, 0., 0.)), azalea::entity::Jumping(false))).id();
+        let me = spawn(0.);
+        for i in [5, 3, 9] { spawn(i as f64); }
+        let bot = Client::new(me, Arc::new(ecs.into()));
+        let xs: Vec<f64> = near::<()>(&bot).unwrap().iter().map(|e| e.position().unwrap().x).collect();
+        assert_eq!(xs, [0., 3., 5., 9.]);
+
+        let (stop, (done, wait)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
+        let (b, s) = (bot.clone(), stop.clone());
+        std::thread::spawn(move || while !s.load(Relaxed) { b.set_jumping(true); });
+        std::thread::spawn(move || { for _ in 0..50_000 { near::<()>(&bot).unwrap(); } done.send(()).unwrap(); });
+        let ok = wait.recv_timeout(std::time::Duration::from_secs(30)).is_ok();
+        stop.store(true, Relaxed);
+        assert!(ok, "卡死了");
     }
 
     /// 範圍外面和剛試過不行的格子要看成過不去；頭頂有東西就跳不上去

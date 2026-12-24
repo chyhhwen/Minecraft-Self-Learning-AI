@@ -5,12 +5,13 @@ use azalea::bot::direction_looking_at;
 use azalea::container::handle::ContainerHandle;
 use azalea::core::direction::Direction;
 use azalea::ecs::query::With;
-use azalea::entity::metadata::{Cow, Item, ItemItem};
+use azalea::entity::{LookDirection, metadata::{Cow, Item, ItemItem}};
 use azalea::interact::pick::pick_block;
 use azalea::inventory::Menu;
 use azalea::mining::StopMiningBlockEvent;
 use azalea::prelude::*;
-use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS};
+use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS, tags::blocks as tag};
+use azalea::world::ChunkStorage;
 use azalea::{BlockPos, Vec3, WalkDirection};
 use mc_self_learn::world::*;
 use std::time::Duration;
@@ -34,17 +35,24 @@ pub async fn act(bot: &Client, w: &World, fence: &Fence, a: usize) -> Result<(),
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     if bot.is_mining() { bot.ecs.write().write_message(StopMiningBlockEvent { entity: bot.entity }); }
+    if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); } // 開著的話，背包裡就不能合成
     bot.set_direction(YAW[if a < 4 { a } else { w.dir }], 0.);
     bot.wait_ticks(1).await;
     did.unwrap_or_else(|_| Err(format!("{secs} 秒內沒做完").into())).map_err(|e| Fail { why: e.to_string(), shut: spot })
 }
 
-/// 照規則可以、但真的做不到的動作：工作台或熔爐點不到；前面比較低，放下去會變成地板，AI 看不到
+/// 照規則可以、但真的做不到的動作：工作台或熔爐點不到；前面比較低，放下去會變成地板，AI 看不到；
+/// 前面有火把、花這類東西，要先弄壞才放得下，那可能是別人放的
 pub fn cannot(bot: &Client, w: &World) -> azalea::Result<u16> {
     let mut m = 0;
     if station(bot, w, Block::Table)?.is_none() { m |= 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12; }
     if station(bot, w, Block::Furnace)?.is_none() { m |= 1 << 11; }
-    if ground(bot, front(bot, w.dir)?)?.is_none_or(|y| y == -2) { m |= 1 << 7 | 1 << 10; }
+    let front = front(bot, w.dir)?;
+    let open = match ground(bot, front)? {
+        None | Some(-2) => false,
+        Some(y) => replaceable(block(bot, front.up(y + 1))?),
+    };
+    if !open { m |= 1 << 7 | 1 << 10; }
     Ok(m)
 }
 
@@ -52,6 +60,7 @@ pub fn cannot(bot: &Client, w: &World) -> azalea::Result<u16> {
 fn spot(bot: &Client, w: &World, a: usize) -> azalea::Result<Option<BlockPos>> {
     Ok(match a {
         0..=3 => Some(front(bot, a)?),
+        4 if w.cows.contains(&w.front()) => None, // 牛會跑，不是那一格的問題
         4 | 7 | 10 => Some(front(bot, w.dir)?),
         8 | 9 | 12 => station(bot, w, Block::Table)?,
         11 => station(bot, w, Block::Furnace)?,
@@ -93,11 +102,11 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
 /// 走到隔壁那格的正中央。to 是腳要站的那格
 async fn walk(bot: &Client, to: BlockPos) -> Try {
     loop {
-        let body = bot.physics()?;
-        let Some((yaw, jump)) = steer(bot.position()?, body.velocity, body.on_ground(), to.center_bottom()) else { return Ok(()) };
-        if let Some(yaw) = yaw { bot.set_direction(yaw, 0.); }
-        bot.walk(if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None });
-        bot.set_jumping(jump);
+        let (at, body, to) = (bot.position()?, bot.physics()?, to.center_bottom());
+        // 隔壁那格最遠也只有這麼遠，再遠就是被怪打飛或掉下去了，不要硬走
+        if (to - at).horizontal_distance() > 1.7 || (to.y - at.y).abs() > 1.5 { return Err("被推開了".into()); }
+        let Some(keys) = steer(at, body.velocity, body.on_ground(), to) else { return Ok(()) };
+        press(bot, keys);
         bot.wait_ticks(1).await;
     }
 }
@@ -113,19 +122,30 @@ fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, b
     Some(((off > 0.11).then(|| (-x).atan2(z).to_degrees() as f32), up > 0.6))
 }
 
-/// 往遠一點的地方走一 tick。下一格不能走就停
+/// 照 steer 說的按
+fn press(bot: &Client, (yaw, jump): (Option<f32>, bool)) {
+    if let Some(yaw) = yaw { bot.set_direction(yaw, 0.); }
+    bot.walk(if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None });
+    bot.set_jumping(jump);
+}
+
+/// 往遠一點的地方走一 tick，追牛和撿東西用
 fn toward(bot: &Client, fence: &Fence, to: Vec3) -> azalea::Result<()> {
-    let (at, w) = (bot.position()?, see::look(bot, fence)?);
-    let d = to - at;
-    let far = d.horizontal_distance().max(0.01);
+    let (at, body, w) = (bot.position()?, bot.physics()?, see::look(bot, fence)?);
     let me = see::block_at(at);
-    let next = see::block_at(at + Vec3::new(d.x / far * 0.7, 0., d.z / far * 0.7)) - me;
-    // 斜著走會擦到旁邊兩格，也要能走
-    let ok = [(next.x, next.z), (next.x, 0), (0, next.z)].iter().all(|&(x, z)| (x, z) == (0, 0) || w.free(w.x + x, w.y + z));
-    bot.set_direction((-d.x).atan2(d.z).to_degrees() as f32, 0.);
-    bot.walk(if ok && far > 0.2 { WalkDirection::Forward } else { WalkDirection::None });
-    bot.set_jumping(ok && (next.x, next.z) != (0, 0) && ground(bot, me + BlockPos::new(next.x, 0, next.z))? == Some(0));
+    let next = closer(me, to, |c| {
+        let d = c - me;
+        if w.free(w.x + d.x, w.y + d.z) { ground(bot, c).ok().flatten() } else { None }
+    });
+    press(bot, steer(at, body.velocity, body.on_ground(), next.center_bottom()).unwrap_or_default());
     Ok(())
+}
+
+/// 自己這格和隔壁四格裡，站到哪一格離 to 最近。way 是走進那一格會踩在哪個高度，不能走就沒有
+fn closer(me: BlockPos, to: Vec3, way: impl Fn(BlockPos) -> Option<i32>) -> BlockPos {
+    let far = |c: &BlockPos| (to - c.center_bottom()).horizontal_distance();
+    DIRS.iter().map(|&(x, z)| me + BlockPos::new(x, 0, z)).filter_map(|c| way(c).map(|y| c.up(y + 1)))
+        .chain([me]).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap()
 }
 
 // ---------- 挖和撿
@@ -145,50 +165,58 @@ async fn dig(bot: &Client, fence: &Fence, column: BlockPos, kind: Block) -> Try 
         if see::bag(bot)?[item] > before { return Ok(()); }
         // 伺服器不同意的話，方塊會變回來
         if t == 15 && find(bot, column, kind)? == Some(at) { return Err("伺服器沒讓它挖掉".into()); }
-        if t >= 15 && let Some(p) = drop_of(bot, |k| see::item(k) == Some(item))? { toward(bot, fence, p)?; }
+        if t >= 15 { fetch(bot, fence, |k| see::item(k) == Some(item))?; }
         bot.wait_ticks(1).await;
     }
     println!("        挖掉了，但東西沒撿到");
     Ok(())
 }
 
-/// 追牛、打死、撿肉。肚子餓就吃，不餓就留著
+/// 追牛、打死、撿肉。吃是另外一件事，餓了才吃得下
 async fn hunt(bot: &Client, fence: &Fence) -> Try {
-    let Some(cow) = bot.nearest_entities::<With<Cow>>()?.first().cloned() else { return Err("牛不見了".into()) };
+    let Some(cow) = see::near::<With<Cow>>(bot)?.first().cloned() else { return Err("牛不見了".into()) };
     PICKS.iter().any(|&p| bot.hold(p).is_ok()); // 沒有劍，鎬打起來也比空手快
-    while cow.exists() && cow.is_alive() {
-        let body = cow.position()?.up(cow.dimensions()?.height as f64 / 2.);
-        let eye = bot.eye_position()?;
-        toward(bot, fence, body)?;
-        if eye.distance_to(body) < 3. {
-            bot.walk(WalkDirection::None);
-            let d = direction_looking_at(eye, body);
+    let before = count(bot, &meat())?;
+    while let (true, Ok(feet), Ok(size)) = (cow.is_alive(), cow.position(), cow.dimensions()) {
+        let (eye, body) = (bot.eye_position()?, feet.up(size.height as f64 / 2.));
+        let (d, far) = (direction_looking_at(eye, body), eye.distance_to(body));
+        if far < 3. && reaches(bot, d, far)? {
+            press(bot, (None, false));
             bot.set_direction(d.y_rot(), d.x_rot());
             if !bot.has_attack_cooldown() { cow.attack(); }
+        } else {
+            toward(bot, fence, body)?;
         }
         bot.wait_ticks(1).await;
     }
-    let before = count(bot, &meat())?;
     for _ in 0..80 {
-        if count(bot, &meat())? > before { break; }
-        if let Some(p) = drop_of(bot, |k| meat().contains(k, &VANILLA_TAGS))? { toward(bot, fence, p)?; }
+        if count(bot, &meat())? > before { return Ok(()); }
+        fetch(bot, fence, |k| meat().contains(k, &VANILLA_TAGS))?;
         bot.wait_ticks(1).await;
     }
-    while eat(bot).await? {}
-    Ok(())
+    Err("沒拿到肉".into())
 }
 
 fn meat() -> Kinds { vec![ItemKind::Beef, ItemKind::CookedBeef].into() }
+pub fn has_meat(bot: &Client) -> bool { count(bot, &meat()).is_ok_and(|n| n > 0) }
 
 /// 有肉又吃得下就吃一塊，回傳有沒有吃到
 pub async fn eat(bot: &Client) -> Try<bool> {
-    let food = bot.hunger()?.food;
-    if food > 17 || count(bot, &meat())? == 0 { return Ok(false); }
+    let (food, now) = (bot.hunger()?.food, bot.direction()?);
+    if food > 17 || !has_meat(bot) { return Ok(false); }
+    // 點到方塊的話，遊戲會當成要用那個方塊，不會吃。找一個伸手碰不到東西的方向，樹下就不能往上看
+    let mut look = [-90., -45., 0.].into_iter().flat_map(|x| YAW.map(|y| LookDirection::new(y, x)));
+    let reach = bot.attributes()?.block_interaction_range.calculate();
+    let Some(d) = look.find(|&d| reaches(bot, d, reach).unwrap_or(false)) else { return Ok(false) }; // 走幾步再試
     bot.hold(meat())?;
-    bot.walk(WalkDirection::None);
-    bot.set_direction(bot.direction()?.y_rot(), -90.); // 看天空，才不會點到前面的東西
+    bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await;
     bot.start_use_item();
+    let ate = swallowed(bot, food).await;
+    bot.set_direction(now.y_rot(), now.x_rot());
+    ate
+}
+async fn swallowed(bot: &Client, food: u32) -> Try<bool> {
     for _ in 0..50 {
         if bot.hunger()?.food > food { return Ok(true); }
         bot.wait_ticks(1).await;
@@ -196,15 +224,12 @@ pub async fn eat(bot: &Client) -> Try<bool> {
     Err("肉吃不下去".into())
 }
 
-/// 附近掉在地上的東西，最近的那個在哪
-fn drop_of(bot: &Client, want: impl Fn(ItemKind) -> bool) -> azalea::Result<Option<Vec3>> {
+/// 往掉在附近的東西走一 tick。沒看到就站在原地，不然會照上一次按的一直往前走
+fn fetch(bot: &Client, fence: &Fence, want: impl Fn(ItemKind) -> bool) -> azalea::Result<()> {
     let me = bot.position()?;
-    for e in bot.nearest_entities::<With<Item>>()? {
-        let p = e.position()?;
-        if p.distance_to(me) > 6. { break; }
-        if e.get_component::<ItemItem>().is_some_and(|i| want(i.0.kind())) { return Ok(Some(p)); }
-    }
-    Ok(None)
+    let drop = see::near::<With<Item>>(bot)?.into_iter().find(|e| e.get_component::<ItemItem>().is_some_and(|i| want(i.0.kind())));
+    let to = drop.and_then(|e| e.position().ok()).filter(|p| p.distance_to(me) < 6.);
+    toward(bot, fence, to.unwrap_or(me))
 }
 
 // ---------- 合成、放東西、燒
@@ -213,18 +238,23 @@ fn drop_of(bot: &Client, want: impl Fn(ItemKind) -> bool) -> azalea::Result<Opti
 async fn craft(bot: &Client, what: impl Into<Kinds>, table: Option<BlockPos>) -> Try {
     let what = what.into();
     let before = count(bot, &what)?;
-    match table {
+    // 做完不能馬上關，不然伺服器送來的背包修正會被丟掉。沒做成的時候也一樣
+    let made = match table {
         Some(t) => {
             face(bot, aim(bot, t, false)?.ok_or("點不到工作台")?).await?;
             let table = bot.open_crafting_table_at_with_timeout_ticks(t, Some(40)).await?;
-            table.craft(what.clone()).await?;
-            bot.wait_ticks(3).await; // 太早關的話，伺服器送來的背包修正會被丟掉
+            let made = table.craft(what.clone()).await;
+            bot.wait_ticks(3).await;
+            made
         }
         None => {
-            bot.open_inventory()?.craft(what.clone()).await?;
+            let bag = bot.open_inventory()?;
+            let made = bag.craft(what.clone()).await;
             bot.wait_ticks(3).await;
+            made
         }
-    }
+    };
+    made?;
     if count(bot, &what)? > before { Ok(()) } else { Err("做好的東西沒進背包".into()) }
 }
 
@@ -233,31 +263,35 @@ async fn place(bot: &Client, column: BlockPos, item: ItemKind) -> Try {
     let floor = column.up(ground(bot, column)?.ok_or("前面沒有地面")?);
     let at = floor.up(1);
     walk(bot, see::block_at(bot.position()?)).await?; // 身體超出自己這格會擋住，先站回正中央
-    if !block(bot, at)?.is_air() {
-        // 花草會擋住，先拔掉
-        face(bot, at.center()).await?;
-        bot.start_mining(at);
-        while !block(bot, at)?.is_air() { bot.wait_ticks(1).await; }
-    }
     bot.hold(item)?;
-    face(bot, aim(bot, floor, true)?.ok_or("看不到前面的地面")?).await?;
-    bot.block_interact(floor);
+    // 點地面；被草擋住就點草，東西會直接取代它
+    let (on, point) = match aim(bot, floor, true)? {
+        Some(p) => (floor, p),
+        None => (at, aim(bot, at, false)?.ok_or("看不到前面的地面")?),
+    };
+    face(bot, point).await?;
+    bot.block_interact(on);
     for _ in 0..40 {
         bot.wait_ticks(1).await;
-        if matches!((item, block(bot, at)?.into()), (ItemKind::CraftingTable, BlockKind::CraftingTable) | (ItemKind::Furnace, BlockKind::Furnace)) { return Ok(()); }
+        if matches!((item, block(bot, at)?.into()), (ItemKind::CraftingTable, BlockKind::CraftingTable) | (ItemKind::Furnace, BlockKind::Furnace)) {
+            println!("        放在 {} {} {}", at.x, at.y, at.z); // 之後要收才找得到
+            return Ok(());
+        }
     }
     Err("伺服器沒讓它放下去".into())
 }
 
 /// 燒一個鐵錠，要等 10 秒
 async fn smelt(bot: &Client, at: BlockPos) -> Try {
-    let ingot = ItemKind::IronIngot.into();
+    let ingot: Kinds = ItemKind::IronIngot.into();
     let before = count(bot, &ingot)?;
     face(bot, aim(bot, at, false)?.ok_or("點不到熔爐")?).await?;
     let furnace = bot.open_container_at_with_timeout_ticks(at, Some(40)).await?;
     if furnace.kind()? != Some(MenuKind::Furnace) { return Err("那不是熔爐".into()); }
     bot.wait_ticks(2).await; // 等裡面的東西送過來
     let empty = |i: usize| furnace.menu().map(|m| m.slot(i).is_none_or(|s| s.is_empty()));
+    let mine = |i: usize, k: Kinds| furnace.menu().map(|m| m.slot(i).is_none_or(|s| s.is_empty() || k.contains(s.kind(), &VANILLA_TAGS)));
+    if !mine(Menu::FURNACE_RESULT_SLOT, ingot.clone())? || !mine(Menu::FURNACE_INGREDIENT_SLOT, ItemKind::RawIron.into())? { return Err("熔爐裡是別人的東西".into()); }
     if empty(Menu::FURNACE_RESULT_SLOT)? {
         let lit = block(bot, at)?.to_trait().property_map().get("lit").is_some_and(|v| *v == "true");
         if empty(Menu::FURNACE_INGREDIENT_SLOT)? { put(&furnace, ItemKind::RawIron, Menu::FURNACE_INGREDIENT_SLOT)?; }
@@ -284,6 +318,9 @@ fn put(into: &ContainerHandle, what: impl Into<Kinds>, to: usize) -> Try {
 fn block(bot: &Client, at: BlockPos) -> azalea::Result<BlockState> {
     Ok(bot.world()?.read().get_block_state(at).unwrap_or_default())
 }
+
+/// 空氣、雜草這些，放東西會直接取代掉
+fn replaceable(s: BlockState) -> bool { VANILLA_TAGS[tag::REPLACEABLE].contains(&s.into()) }
 
 /// 面向 dir 的時候前面那根柱子，高度是腳那格
 fn front(bot: &Client, dir: usize) -> azalea::Result<BlockPos> {
@@ -318,13 +355,21 @@ fn station(bot: &Client, w: &World, kind: Block) -> azalea::Result<Option<BlockP
 /// 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面
 fn aim(bot: &Client, at: BlockPos, top: bool) -> azalea::Result<Option<Vec3>> {
     let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
-    let world = bot.world()?;
-    let world = world.read();
+    Ok(sight(&bot.world()?.read().chunks, eye, reach, at, top))
+}
+
+/// 從 eye 看 at 的正中央和六個面，哪一點沒被擋住
+fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bool) -> Option<Vec3> {
     let (c, h) = (at.center(), 0.49);
-    Ok([c, c.up(h), c.north(h), c.south(h), c.east(h), c.west(h), c.down(h)].into_iter().find(|&p| {
-        let hit = pick_block(direction_looking_at(eye, p), eye, &world.chunks, reach);
+    [c, c.up(h), c.north(h), c.south(h), c.east(h), c.west(h), c.down(h)].into_iter().find(|&p| {
+        let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
         !hit.miss && hit.block_pos == at && (!top || hit.direction == Direction::Up)
-    }))
+    })
+}
+
+/// 往那個方向 far 格以內都沒有方塊擋著
+fn reaches(bot: &Client, d: LookDirection, far: f64) -> azalea::Result<bool> {
+    Ok(pick_block(d, bot.eye_position()?, &bot.world()?.read().chunks, far).miss)
 }
 
 async fn face(bot: &Client, p: Vec3) -> azalea::Result<()> {
@@ -344,43 +389,159 @@ fn count(bot: &Client, what: &Kinds) -> azalea::Result<i32> {
 mod tests {
     use super::*;
     use azalea::core::position::ChunkPos;
-    use azalea::entity::{Jumping, LookDirection, Physics};
+    use azalea::entity::{Jumping, Physics};
     use azalea::pathfinder::simulation::{SimulatedPlayerBundle, Simulation};
-    use azalea::world::{Chunk, ChunkStorage, PartialChunkStorage};
+    use azalea::registry::holder::{default::VANILLA_REGISTRY_CONTENTS, recipe::RecipeData};
+    use azalea::world::{Chunk, PartialChunkStorage};
     use azalea::ClientMovementState;
+
+    /// 平坦草地，再擺上這些方塊。座標以腳站的那格為準：東、上、南。
+    /// 方塊實際放在 PartialChunkStorage，ChunkStorage 只是指過去，兩個都要留著
+    fn flat(put: &[(i32, i32, i32, BlockKind)]) -> (PartialChunkStorage, ChunkStorage) {
+        let (mut near, mut chunks) = (PartialChunkStorage::default(), ChunkStorage::default());
+        near.set(&ChunkPos::new(0, 0), Some(Chunk::default()), &mut chunks);
+        for x in 0..16 { for z in 0..16 { chunks.set_block_state(BlockPos::new(x, 69, z), BlockKind::GrassBlock.into()); } }
+        for &(x, y, z, k) in put { chunks.set_block_state(BlockPos::new(8 + x, 70 + y, 8 + z), k.into()); }
+        (near, chunks)
+    }
+
+    /// 站在格子正中央，眼睛高 1.62、手長 4.5，跟真的玩家一樣
+    #[test]
+    fn only_clicks_what_a_player_could() {
+        use BlockKind::*;
+        let sees = |put: &[(i32, i32, i32, BlockKind)], (x, y, z): (i32, i32, i32), top| {
+            let world = flat(put);
+            sight(&world.1, Vec3::new(8.5, 71.62, 8.5), 4.5, BlockPos::new(8 + x, 70 + y, 8 + z), top).is_some()
+        };
+        for (dx, dz) in DIRS {
+            // 兩格高的牆或樹幹：上下兩塊都點得到，後面那塊點不到
+            let wall = [(dx, 0, dz, Stone), (dx, 1, dz, Stone), (dx * 2, 0, dz * 2, CoalOre)];
+            assert!(sees(&wall, (dx, 0, dz), false) && sees(&wall, (dx, 1, dz), false), "{dx} {dz} 牆");
+            assert!(!sees(&wall, (dx * 2, 0, dz * 2), false), "{dx} {dz} 隔著牆");
+            // 前面的地面點得到頂面；長了草也一定點得到其中一個
+            assert!(sees(&[], (dx, -1, dz), true), "{dx} {dz} 地面");
+            for k in [ShortGrass, Fern, TallGrass, DeadBush] {
+                assert!(sees(&[(dx, 0, dz, k)], (dx, -1, dz), true) || sees(&[(dx, 0, dz, k)], (dx, 0, dz), false), "{dx} {dz} {k:?}");
+            }
+            // 高一格的地面也放得了東西
+            assert!(sees(&[(dx, 0, dz, GrassBlock)], (dx, 0, dz), true), "{dx} {dz} 高一格");
+        }
+        // 視野裡的工作台，除了最遠的四個角都點得到
+        for z in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
+            if (x, z) == (0, 0) { continue; }
+            let corner = x.abs() == RADIUS && z.abs() == RADIUS;
+            assert_eq!(sees(&[(x, 0, z, CraftingTable)], (x, 0, z), false), !corner, "工作台在 {x} {z}");
+        } }
+    }
+
+    /// 放東西只會取代雜草，不會弄壞可能是別人放的東西
+    #[test]
+    fn placing_never_breaks_things() {
+        use BlockKind::*;
+        for k in [Air, ShortGrass, TallGrass, Fern, DeadBush, LeafLitter] { assert!(replaceable(k.into()), "{k:?}"); }
+        for k in [Torch, WallTorch, OakSign, Rail, RedstoneWire, Wheat, Lever, OakSapling, Poppy, WhiteCarpet, StonePressurePlate] { assert!(!replaceable(k.into()), "{k:?}"); }
+    }
+
+    /// AI 只數原木、木板、石頭的總數，所以算進去的每一種，配方都要真的收
+    #[test]
+    fn recipes_take_everything_the_ai_counts() {
+        use ItemKind::*;
+        let takes = |what: ItemKind, k: ItemKind| match VANILLA_REGISTRY_CONTENTS.recipe.get(what.into()) {
+            Some(RecipeData::CraftingShaped { pattern, .. }) => pattern.key.values().any(|i| i.allowed.contains(k, &VANILLA_TAGS)),
+            Some(RecipeData::CraftingShapeless { ingredients, .. }) => ingredients.iter().all(|i| i.allowed.contains(k, &VANILLA_TAGS)),
+            _ => false,
+        };
+        let mut n = [0; ITEMS];
+        for k in (0..=ItemKind::MAX_ID).map(|i| ItemKind::try_from(i).unwrap()) {
+            let Some(item) = see::item(k) else { continue };
+            n[item] += 1;
+            assert!(match item {
+                LOG => (&VANILLA_TAGS[items::PLANKS]).into_iter().any(|p| takes(p, k)),
+                PLANK => [Stick, CraftingTable, WoodenPickaxe].iter().all(|&w| takes(w, k)),
+                STICK => [WoodenPickaxe, StonePickaxe, IronPickaxe].iter().all(|&w| takes(w, k)),
+                COBBLE => [StonePickaxe, Furnace].iter().all(|&w| takes(w, k)),
+                INGOT => takes(IronPickaxe, k),
+                _ => true,
+            }, "{k:?}");
+        }
+        assert!(n.iter().all(|&n| n > 0) && n[LOG] > 30 && n[PLANK] > 10 && n[COBBLE] >= 3, "{n:?}");
+    }
+
+    /// 在模擬器裡照 steer 說的按，過一 tick
+    fn tick(sim: &mut Simulation, (yaw, jump): (Option<f32>, bool)) {
+        let mut me = sim.app.world_mut().entity_mut(sim.entity);
+        if let Some(yaw) = yaw { me.insert(LookDirection::new(yaw, 0.)); }
+        me.get_mut::<ClientMovementState>().unwrap().move_direction = if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None };
+        **me.get_mut::<Jumping>().unwrap() = jump;
+        sim.tick();
+    }
+
+    /// 追東西的時候，身體一點都不能碰到不能走的格子（可能是岩漿）；走得到的就要走到
+    #[test]
+    fn chasing_never_touches_forbidden_cells() {
+        use BlockKind::*;
+        // 只有中間 5×4 能走：最西邊低一格，最東邊高一格
+        let ok = |c: BlockPos| (6..=10).contains(&c.x) && (6..=9).contains(&c.z);
+        let feet = |x: i32| match x { 6 => 69, 10 => 71, _ => 70 };
+        let world = flat(&(-2..=1).flat_map(|z| [(-2, -1, z, Air), (-2, -2, z, Stone), (2, 0, z, Stone)]).collect::<Vec<_>>());
+        for i in 0..16 {
+            let a = i as f64 / 16. * std::f64::consts::TAU;
+            for far in [1.2, 6.] {
+                for start in [Vec3::new(8.5, 70., 8.5), Vec3::new(6.35, 69., 6.35), Vec3::new(9.2, 70., 9.6), Vec3::new(10.5, 71., 7.5)] {
+                    let to = start + Vec3::new(a.cos() * far, 0., a.sin() * far);
+                    let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(start));
+                    for _ in 0..5 { sim.tick(); }
+                    for _ in 0..50 {
+                        let (at, body) = (sim.position(), sim.component::<Physics>().clone());
+                        let me = see::block_at(at);
+                        let next = closer(me, to, |c| Some(feet(c.x) - me.y - 1).filter(|y| ok(c) && (-2..=0).contains(y)));
+                        tick(&mut sim, steer(at, body.velocity, body.on_ground(), next.center_bottom()).unwrap_or_default());
+                        for (x, z) in [(-0.3, -0.3), (-0.3, 0.3), (0.3, -0.3), (0.3, 0.3)] {
+                            let c = see::block_at(sim.position() + Vec3::new(x, 0., z));
+                            assert!(ok(c), "從 {start:?} 往 {to:?}：碰到 {c:?}");
+                        }
+                    }
+                    // 站到同一格就撿得到，撿東西的範圍是 1 格多
+                    let left = (to - sim.position()).horizontal_distance();
+                    assert!(!ok(see::block_at(to)) || left < 0.8, "從 {start:?} 往 {to:?}：還差 {left}");
+                }
+            }
+        }
+    }
 
     /// 用 Azalea 的物理引擎真的走一次：四個方向、平走、上一格、下一格，從格子裡各種偏的位置出發
     #[test]
     fn stops_in_the_middle_of_the_next_cell() {
         let from = BlockPos::new(8, 70, 8);
         for (dir, (dx, dz)) in DIRS.into_iter().enumerate() {
-            for up in [-1, 0, 1] {
+            // 兩邊有牆的話，站歪了要能自己滑進去
+            for (up, walls) in [(-1, false), (0, false), (1, false), (-1, true), (0, true), (1, true)] {
                 let to = from + BlockPos::new(dx, up, dz);
                 // 腳下和目的地各一根柱子，再過去是懸崖：衝過頭就會掉下去
                 let (mut near, mut chunks) = (PartialChunkStorage::default(), ChunkStorage::default());
                 near.set(&ChunkPos::new(0, 0), Some(Chunk::default()), &mut chunks);
                 for p in [from, to] { chunks.set_block_state(p.down(1), BlockKind::Stone.into()); }
+                if walls { for y in 0..3 { for side in [-1, 1] { chunks.set_block_state(to + BlockPos::new(dz * side, y, dx * side), BlockKind::Stone.into()); } } }
                 for (ox, oz) in [(0., 0.), (0.25, 0.25), (-0.25, 0.25), (0.25, -0.25), (-0.25, -0.25)] {
-                    let start = from.center_bottom() + Vec3::new(ox, 0., oz);
+                    // 前面高一格的話會擋住身體，最多只能靠過去 0.2
+                    let ahead = ox * dx as f64 + oz * dz as f64;
+                    let back = if up == 1 { (ahead - 0.19).max(0.) } else { 0. };
+                    let start = from.center_bottom() + Vec3::new(ox - back * dx as f64, 0., oz - back * dz as f64);
                     let mut sim = Simulation::new(chunks.clone(), SimulatedPlayerBundle::new(start));
                     for _ in 0..5 { sim.tick(); } // 等它落地
                     let mut t = 0;
                     loop {
                         let (at, body) = (sim.position(), sim.component::<Physics>());
-                        let Some((yaw, jump)) = steer(at, body.velocity, body.on_ground(), to.center_bottom()) else { break };
-                        let mut me = sim.app.world_mut().entity_mut(sim.entity);
-                        if let Some(yaw) = yaw { me.insert(LookDirection::new(yaw, 0.)); }
-                        me.get_mut::<ClientMovementState>().unwrap().move_direction = if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None };
-                        **me.get_mut::<Jumping>().unwrap() = jump;
-                        sim.tick();
+                        let Some(keys) = steer(at, body.velocity, body.on_ground(), to.center_bottom()) else { break };
+                        tick(&mut sim, keys);
                         t += 1;
                         // 身體半寬 0.3，過了正中央再多 0.2 就會碰到再過去那格，那裡可能是岩漿
                         let past = sim.position() - to.center_bottom();
-                        assert!(past.x * dx as f64 + past.z * dz as f64 <= 0.15, "方向 {dir} 高低 {up} 從 {ox} {oz}：衝過頭 {past:?}");
-                        assert!(t < 60 && sim.position().y > 68., "方向 {dir} 高低 {up} 從 {ox} {oz}：{t} tick 後在 {:?}", sim.position());
+                        assert!(past.x * dx as f64 + past.z * dz as f64 <= 0.15, "方向 {dir} 高低 {up} 牆 {walls} 從 {ox} {oz}：衝過頭 {past:?}");
+                        assert!(t < 60 && sim.position().y > 68., "方向 {dir} 高低 {up} 牆 {walls} 從 {ox} {oz}：{t} tick 後在 {:?}", sim.position());
                     }
                     let off = sim.position() - to.center_bottom();
-                    assert!(off.x.abs() < 0.15 && off.z.abs() < 0.15 && off.y.abs() < 0.01, "方向 {dir} 高低 {up} 從 {ox} {oz}：停在偏 {off:?}");
+                    assert!(off.x.abs() < 0.15 && off.z.abs() < 0.15 && off.y.abs() < 0.01, "方向 {dir} 高低 {up} 牆 {walls} 從 {ox} {oz}：停在偏 {off:?}");
                 }
             }
         }

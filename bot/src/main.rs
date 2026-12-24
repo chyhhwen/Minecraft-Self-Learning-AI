@@ -13,11 +13,13 @@ use azalea::{DefaultPlugins, app::PluginGroup, bot::DefaultBotPlugins, logging::
 use mc_self_learn::world::GOALS;
 use std::collections::BTreeMap;
 use std::net::ToSocketAddrs;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicU32, Ordering::Relaxed}};
 use std::time::{Duration, Instant};
 
 /// 沒設 MC_SERVER 就連本機測試伺服器
 const LOCAL: &str = "127.0.0.1";
+/// 遊戲時鐘走了幾下
+static TICKS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Component, Default)]
 struct State(Arc<Mutex<Log>>);
@@ -26,7 +28,7 @@ struct State(Arc<Mutex<Log>>);
 struct Log {
     since: Option<Instant>, ticks: u32, last: String, map: String,
     /// 這幾個是 AI 在玩的時候才有
-    doing: String, steps: u32, goals: [bool; GOALS], fence: see::Fence, dead: bool,
+    doing: String, steps: u32, goals: [bool; GOALS], fence: see::Fence, dead: bool, over: bool,
 }
 
 #[tokio::main]
@@ -67,12 +69,14 @@ fn resolve(server: &str) -> ResolvedAddr {
 }
 
 async fn handle(bot: Client, event: Event, state: State) {
+    if let Event::Tick = event { TICKS.fetch_add(1, Relaxed); }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {
             if log.since.is_none() {
                 log.since = Some(Instant::now());
                 log.doing = "站著".into();
+                std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
             }
@@ -100,6 +104,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             log.dead = true;
         }
         Event::Disconnect(why) => {
+            if playing() { play::end(&mut log, "斷線"); }
             println!("[{}] 斷線：{}", online(&log), why.map_or("沒有說明原因".into(), |w| w.to_string()));
             bot.exit();
         }
@@ -108,6 +113,21 @@ async fn handle(bot: Client, event: Event, state: State) {
             bot.exit();
         }
         _ => {}
+    }
+}
+
+/// 遊戲時鐘停了 10 秒就是程式卡死了，直接結束，不要讓角色一直站在那裡。
+/// 要用獨立的執行緒，卡死的時候其他的都不會動
+fn watch() {
+    let mut last = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(10));
+        let now = Some(TICKS.load(Relaxed));
+        if now == last {
+            println!("程式卡住 10 秒，結束");
+            std::process::exit(1);
+        }
+        last = now;
     }
 }
 

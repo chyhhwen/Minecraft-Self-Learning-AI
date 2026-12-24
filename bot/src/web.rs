@@ -62,7 +62,7 @@ fn now(bot: &Client, log: &State) -> azalea::Result<String> {
     see::look(bot, &fence)?.observe(&mut o);
     let view: String = o[..VIEW * VIEW].iter().map(|&(i, _)| format!("{:x}", i as usize % KINDS)).collect();
     let mut mobs = vec![];
-    for e in bot.nearest_entities::<Without<LocalEntity>>()?.iter().take(40) {
+    for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         let (Ok(kind), Ok(p), Ok(size)) = (e.kind(), e.position(), e.dimensions()) else { continue };
         if size.width == 0. { continue; } // 外掛的浮動文字之類，沒有實體
         mobs.push(json!([kind.to_str().trim_start_matches("minecraft:"), p.x, p.y, p.z, size.width, size.height]));

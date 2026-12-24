@@ -17,7 +17,7 @@ cargo run --release -- replay 0
 
 ## bot
 
-`bot/` 是進真遊戲的部分，用 [Azalea](https://github.com/azalea-rs/azalea)。目前只會連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周 9×9 格。還不會動。開兩個終端機，都在專案根目錄：
+`bot/` 是進真遊戲的部分，用 [Azalea](https://github.com/azalea-rs/azalea)。平常只是連進伺服器站著，印出座標、血量、飽食、背包，還有 AI 看到的四周 9×9 格；加上 `play` 才會讓 AI 玩一場。開兩個終端機，都在專案根目錄：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File bot/server.ps1
@@ -26,13 +26,16 @@ powershell -ExecutionPolicy Bypass -File bot/server.ps1
 ```powershell
 cd bot
 cargo run --release
+cargo run --release -- play
 ```
 
 - 第一個是本機測試伺服器，只有這台電腦連得到。第一次會先下載，同意 EULA 後再執行一次。打 `stop` 關掉。
-- 第二個是 bot，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
+- 第二個是 bot，兩行選一行，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
+- `play` 用 `runs/model.bin` 的模型，從角色現在站的地方開始，死掉或做滿 1,500 步就離線。只在起點四周 48×48 格內活動。
+- **起點四周 48×48 格內不要有房子。** 原木牆它會當成樹、石頭牆會當成石頭，直接挖掉。
 - bot 開著時，用瀏覽器開 <http://127.0.0.1:8264> 就能即時看它的畫面。只有這台電腦連得到，也只能看。方塊的外形和材質從你裝的 Minecraft 讀，沒裝就用單色。
 - 要連別台伺服器，先設環境變數 `MC_SERVER`。伺服器要正版帳號的話，再設 `MC_ACCOUNT`（名字隨便取），第一次會印出微軟的登入連結。
-- 在 `bot/` 執行 `cargo test --release` 會檢查方塊有沒有轉對，不用連伺服器。
+- 在 `bot/` 執行 `cargo test --release` 會檢查方塊有沒有轉對、走路會不會衝過頭，不用連伺服器。
 
 ## 檔案
 
@@ -43,6 +46,8 @@ cargo run --release
 - `src/lib.rs`：讓 `bot/` 共用上面這些
 - `bot/src/main.rs`：連進真伺服器的 bot
 - `bot/src/see.rs`：把真的方塊轉成 AI 看得懂的格子
+- `bot/src/act.rs`：把 AI 選的動作做出來：走路、挖、合成、放東西、燒、打牛
+- `bot/src/play.rs`：讓 AI 玩一場，每一步印一行
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景
 - `bot/src/web.rs`：把 bot 的狀態和四周的方塊送給瀏覽器
 - `bot/src/view.html`：看畫面的網頁
@@ -57,4 +62,4 @@ cargo run --release
 ## 跟真的 Minecraft 的差別
 
 沒有高度、怪物、日夜；工具不會壞；挖一下就掉；燒製不用等。
-世界是 48×48 的俯視格子，還沒接上真的遊戲。
+世界是 48×48 的俯視格子。
