@@ -1,0 +1,34 @@
+# mc-self-learn
+
+AI 在迷你版 Minecraft 裡從零自己學生存。純 Rust，沒有外部套件。
+
+## 指令
+
+```bash
+cargo test --release
+cargo run --release -- train 15
+cargo run --release -- eval 1000
+cargo run --release -- replay 0
+```
+
+- `train`：後面是百萬步。會從零重練，舊模型改名成 `runs/model.N.bin`。
+- `eval`：在訓練沒看過的世界測試，跟亂按比較。
+- `replay`：後面是世界編號，產生 `runs/replay.html`，用瀏覽器開。
+
+## 檔案
+
+- `src/world.rs`：世界規則、配方、獎勵、AI 看得到什麼
+- `src/net.rs`：神經網路（正向、反向、存讀檔）
+- `src/ppo.rs`：自己玩 → 訓練的迴圈、評估
+- `src/replay.html`：重播頁面的樣板
+
+## 規則
+
+- 獎勵只有兩種：里程碑第一次達成 +1；血量每增減 1 點 ±0.1。
+- 不能做的動作會先遮掉（等同棋類的合法走法），「亂按」那組也一樣。
+- 改了視野、物品、動作或里程碑的數量，舊模型就不能用，要重練。
+
+## 跟真的 Minecraft 的差別
+
+沒有高度、怪物、日夜；工具不會壞；挖一下就掉；燒製不用等。
+世界是 48×48 的俯視格子，還沒接上真的遊戲。
