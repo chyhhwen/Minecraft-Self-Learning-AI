@@ -1,7 +1,10 @@
 //! 用瀏覽器看 bot 的畫面。只有這台電腦連得到，而且只能看，不能操作。
 use crate::{State, bag, online, see};
 use azalea::ecs::query::Without;
-use azalea::{BlockPos, block::BlockState, entity::LocalEntity, prelude::*};
+use azalea::entity::{EntityKindComponent, LocalEntity, LookDirection, Position, dimensions::EntityDimensions};
+use azalea::entity::metadata::{AbstractAgeableBaby, AbstractCubeMobSize, ItemItem, ZombieBaby};
+use azalea::player::GameProfileComponent;
+use azalea::{BlockPos, block::BlockState, prelude::*};
 use mc_self_learn::world::{GOAL_NAMES, KINDS, VIEW};
 use serde_json::json;
 use std::{io, path::PathBuf, time::Duration};
@@ -63,16 +66,27 @@ fn now(bot: &Client, log: &State) -> azalea::Result<String> {
     let view: String = o[..VIEW * VIEW].iter().map(|&(i, _)| format!("{:x}", i as usize % KINDS)).collect();
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
-        let (Ok(kind), Ok(p), Ok(size)) = (e.kind(), e.position(), e.dimensions()) else { continue };
-        if size.width == 0. { continue; } // 外掛的浮動文字之類，沒有實體
-        mobs.push(json!([kind.to_str().trim_start_matches("minecraft:"), p.x, p.y, p.z, size.width, size.height]));
+        // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死
+        let mob = e.query_self::<(&EntityKindComponent, &Position, &LookDirection, &EntityDimensions, Option<&GameProfileComponent>, Option<&ItemItem>, Option<&AbstractCubeMobSize>, Option<&AbstractAgeableBaby>, Option<&ZombieBaby>), _>(
+            |(kind, p, look, size, who, item, cube, young, zombie)| (size.width > 0.).then(|| json!({ // 外掛的浮動文字之類沒有大小，不用畫
+                "kind": short(kind.to_str()), "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "tall": size.height * cube.map_or(1, |c| c.0) as f32,
+                "name": who.map(|w| &w.name), "skin": who.and_then(skin), "item": item.map(|i| short(i.kind().to_str())),
+                "size": cube.map(|c| c.0), "baby": young.is_some_and(|b| b.0) || zombie.is_some_and(|b| b.0),
+            })));
+        mobs.extend(mob.ok().flatten());
     }
+    let skin = bot.query_self::<Option<&GameProfileComponent>, _>(|who| who.and_then(skin).cloned())?;
     Ok(json!({
-        "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food,
+        "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food, "skin": skin,
         "bag": bag(bot)?, "view": view, "mobs": mobs, "time": time, "doing": doing, "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
 }
+
+fn short(id: &str) -> &str { id.trim_start_matches("minecraft:") }
+
+/// 伺服器給的皮膚資料，網頁會從裡面拿網址
+fn skin(who: &GameProfileComponent) -> Option<&String> { who.properties.map.get("textures").map(|t| &t.value) }
 
 /// bot 四周的方塊。第一行是 JSON：從哪一格開始、寬和高、有哪幾種；後面每格 2 個位元組，是第幾種
 fn blocks(bot: &Client) -> azalea::Result<Vec<u8>> {

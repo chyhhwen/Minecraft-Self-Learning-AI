@@ -34,10 +34,10 @@ const rgb = h => [h >> 16, h >> 8 & 255, h & 255].map(v => v / 255);
 const short = s => s.replace('minecraft:', '');
 
 // ---------- 遊戲檔（jar 就是 zip）：從你裝的 Minecraft 拿方塊的外形和材質
-let find = () => null; // 檔名 → Response，沒有就是 null
+let find = () => null, names = []; // 檔名 → Response，沒有就是 null。/ 開頭是從最外層找
 async function openGame() {
   const b = await (await fetch('/game.jar')).arrayBuffer(), v = new DataView(b), files = new Map(), text = new TextDecoder();
-  if (!b.byteLength) { $('note').textContent = '找不到你裝的 Minecraft，方塊只有單色'; return; }
+  if (!b.byteLength) { $('note').textContent = '找不到你裝的 Minecraft，方塊只有單色，生物只有名字'; return; }
   const u16 = p => v.getUint16(p, true), u32 = p => v.getUint32(p, true);
   let end = b.byteLength - 22;
   while (u32(end) !== 0x06054b50) end--;
@@ -45,8 +45,9 @@ async function openGame() {
     files.set(text.decode(new Uint8Array(b, p + 46, u16(p + 28))), p);
     p += 46 + u16(p + 28) + u16(p + 30) + u16(p + 32);
   }
+  names = [...files.keys()];
   find = name => {
-    const p = files.get('assets/minecraft/' + name);
+    const p = files.get(name[0] === '/' ? name.slice(1) : 'assets/minecraft/' + name);
     if (p === undefined) return null;
     const at = u32(p + 42), raw = new Blob([new Uint8Array(b, at + 30 + u16(at + 26) + u16(at + 28), u32(p + 20))]);
     return new Response(u16(p + 10) ? raw.stream().pipeThrough(new DecompressionStream('deflate-raw')) : raw);
@@ -90,10 +91,10 @@ class Mesh {
     gl.bindVertexArray(this.vao); gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     for (let i = 0; i < 3; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12); }
   }
-  add(f, x, y, z) {
+  add(f, x, y, z, v = f.v) {
     if ((this.n + 1) * 36 > this.d.length) { const d = new Float32Array(this.d.length * 2); d.set(this.d); this.d = d; }
     for (let i = 0, p = this.n++ * 36; i < 4; i++, p += 9) {
-      this.d[p] = f.v[i * 3] + x; this.d[p + 1] = f.v[i * 3 + 1] + y; this.d[p + 2] = f.v[i * 3 + 2] + z;
+      this.d[p] = v[i * 3] + x; this.d[p + 1] = v[i * 3 + 1] + y; this.d[p + 2] = v[i * 3 + 2] + z;
       this.d[p + 3] = f.uv[i * 2]; this.d[p + 4] = f.uv[i * 2 + 1]; this.d[p + 5] = f.tile.i;
       this.d.set(f.color, p + 6);
     }
@@ -141,6 +142,21 @@ const tile = memo(async key => {
   const img = await createImageBitmap(await png.blob()), [x, y] = cut ? cut.split(',').map(n => n * 16) : [0, 0], s = cut ? 16 : img.width;
   return store(p => p.drawImage(img, x, y, s, s, 0, 0, 32, 32));
 });
+
+// 皮膚：玩家、生物、掉在地上的東西。大小不一，所以另外疊一份，放在 256×256 的左上角
+const SKINS = 128; let worn = 1; // 第 0 張是全白的
+function paint(i, w, h, from) {
+  gl.activeTexture(gl.TEXTURE1); gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, from); gl.activeTexture(gl.TEXTURE0);
+  return { i, w, h };
+}
+gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 256, 256, SKINS);
+for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, gl.NEAREST);
+paint(0, 64, 64, new Uint8Array(64 * 64 * 4).fill(255));
+async function wear(png) {
+  const img = png?.ok ? await createImageBitmap(await png.blob(), { premultiplyAlpha: 'none' }) : null;
+  return img && worn < SKINS ? { ...paint(worn++, Math.min(img.width, 256), Math.min(img.height, 256), img), img } : null;
+}
 
 // ---------- 長方體 → 面。座標一格是 16；四個角的順序是材質的左上、左下、右下、右上
 const FACES = ['down', 'up', 'north', 'south', 'west', 'east'], SHADE = [.5, 1, .8, .8, .6, .6];
@@ -270,27 +286,237 @@ async function pull() {
   finally { setTimeout(pull, 1000); }
 }
 
-// ---------- 角色：原版的 Steve。大小、位置、皮膚起點都是遊戲的規格
-const BODY = [[[8, 8, 8], [-4, 24, -4], [0, 0]], [[8, 12, 4], [-4, 12, -2], [16, 16]], [[4, 12, 4], [-8, 12, -2], [40, 16]], [[4, 12, 4], [4, 12, -2], [32, 48]], [[4, 12, 4], [-4, 0, -2], [0, 16]], [[4, 12, 4], [0, 0, -2], [16, 48]]];
-let steve = [];
-async function loadSteve() {
-  steve = await Promise.all(BODY.map(async ([[w, h, d], at, [u, v]], head) => {
-    const skin = { west: [u, v + d, d, h], south: [u + d, v + d, w, h], east: [u + d + w, v + d, d, h], north: [u + d + w + d, v + d, w, h], up: [u + d, v, w, d], down: [u + d + w, v, w, d] }, sides = {};
-    for (const [f, [x, y, a, b]] of Object.entries(skin)) sides[f] = { tile: await tile(`entity/player/wide/steve@${x >> 4},${y >> 4}`), uv: [x % 16, y % 16, x % 16 + a, y % 16 + b] };
-    return { at, to: [at[0] + w, at[1] + h, at[2] + d], sides, head: !head };
-  }));
+// ---------- 身體的一塊：材質從 uv 開始，照遊戲的攤法，右前左後排一排，上下兩面在它們上方。flip 是左右相反
+function limb([x, y, z], [w, h, d], [u, v], skin, { wide = skin.w, high = skin.h, grow = [0, 0, 0], flip, move } = {}) {
+  const cut = { west: [u, v + d, d, h], south: [u + d, v + d, w, h], east: [u + d + w, v + d, d, h], north: [u + d + w + d, v + d, w, h], up: [u + d, v, w, d], down: [u + d + w, v + d, w, -d] };
+  if (flip) { [cut.west, cut.east] = [cut.east, cut.west]; for (const c of Object.values(cut)) { c[0] += c[2]; c[2] *= -1; } }
+  const sx = skin.w / wide / 16, sy = skin.h / high / 16; // cuboid 一格是 16，一張皮膚是 256
+  return cuboid([x - grow[0], y - grow[1], z - grow[2]], [x + w + grow[0], y + h + grow[1], z + d + grow[2]], f => {
+    const [a, b, c, e] = cut[f];
+    return { tile: skin, uv: [a * sx, b * sy, (a + c) * sx, (b + e) * sy] };
+  }, move);
 }
-function drawActors(at, close) {
-  const [x, y, z] = me.at.map((v, i) => v - at[i]), O = [0, 0, 0];
+
+// ---------- 玩家：大小、位置、皮膚起點、外層（帽子、外套…）起點，都是遊戲的規格。面向南邊，y 0 是腳底
+const BODY = [
+  [[8, 8, 8], [-4, 24, -4], [0, 0], [32, 0]], [[8, 12, 4], [-4, 12, -2], [16, 16], [16, 32]],
+  [[4, 12, 4], [-8, 12, -2], [40, 16], [40, 32]], [[4, 12, 4], [4, 12, -2], [32, 48], [48, 48]],
+  [[4, 12, 4], [-4, 0, -2], [0, 16], [0, 32]], [[4, 12, 4], [0, 0, -2], [16, 48], [0, 48]],
+];
+/** pack 是伺服器給的那串 base64，裡面有皮膚的網址，只認 Mojang 放皮膚的地方。沒有或讀不到就用 Steve */
+async function person(pack) {
+  let own, id; try { own = JSON.parse(atob(pack)).textures.SKIN; id = /^https?:\/\/textures\.minecraft\.net\/texture\/(\w+)$/.exec(own.url)?.[1]; } catch { }
+  const mine = id && await fetch('https://textures.minecraft.net/texture/' + id).then(wear).catch(() => null);
+  const skin = mine ?? await wear(find('textures/entity/player/wide/steve.png')) ?? { i: 0, w: 64, h: 64 };
+  const slim = mine && own.metadata?.model === 'slim', old = skin.h < skin.w; // 舊皮膚只有上半張，左手左腳跟右邊共用
+  // 舊皮膚的帽子區如果整片塗滿，就是沒有帽子
+  let hat = !old;
+  if (old) { pen.clearRect(0, 0, 32, 32); pen.drawImage(skin.img, -32, 0); hat = pen.getImageData(0, 0, 32, 16).data.some((v, i) => i % 4 === 3 && v < 128); }
+  return BODY.flatMap(([[w, h, d], [x, y, z], uv, over], i) => {
+    const arm = slim && (i === 2 || i === 3), size = [arm ? 3 : w, h, d], at = [arm && i === 2 ? x + 1 : x, y, z], how = { wide: 64, high: old ? 32 : 64 };
+    const parts = limb(at, size, old && uv[1] === 48 ? BODY[i - 1][2] : uv, skin, { ...how, flip: old && uv[1] === 48 });
+    if (i ? !old : hat) parts.push(...limb(at, size, over, skin, { ...how, grow: Array(3).fill(i ? .25 : .5) }));
+    return i ? parts : parts.map(f => ({ ...f, neck: [0, 1.5, 0] }));
+  });
+}
+
+// ---------- 生物的外形：寫在遊戲的程式碼裡，不是資料檔，所以把遊戲建外形的那段程式讀出來跑一遍
+const klass = memo(async name => { // class 檔：常數表、欄位、函式
+  const r = find(`/${name}.class`);
+  if (!r) return null;
+  const v = new DataView(await r.arrayBuffer()), cp = [], code = {}, text = new TextDecoder(); let p = 10;
+  const u2 = () => v.getUint16((p += 2) - 2), u4 = () => v.getUint32((p += 4) - 4);
+  for (let i = 1, n = v.getUint16(8); i < n; i++) {
+    const t = v.getUint8(p++);
+    if (t === 1) { const l = u2(); cp[i] = text.decode(new Uint8Array(v.buffer, p, l)); p += l; }
+    else if (t === 3) cp[i] = v.getInt32((p += 4) - 4);
+    else if (t === 4) cp[i] = v.getFloat32((p += 4) - 4);
+    else if (t === 5) cp[i++] = Number(v.getBigInt64((p += 8) - 8));
+    else if (t === 6) cp[i++] = v.getFloat64((p += 8) - 8);
+    else if (t === 15) p += 3;
+    else cp[i] = [7, 8, 16, 19, 20].includes(t) ? [u2()] : [u2(), u2()];
+  }
+  const up = cp[cp[v.getUint16(p + 4)]?.[0]];
+  p += 6; p += 2 * v.getUint16(p) + 2;
+  for (const _ of ['欄位', '函式']) for (let n = u2(); n--;) {
+    p += 2; const id = cp[u2()] + cp[u2()];
+    for (let k = u2(); k--;) { if (cp[u2()] === 'Code') code[id] = p + 12; const l = u4(); p += l; }
+  }
+  return { v, cp, code, up, fields: null };
+});
+// 遊戲組外形用的積木，名稱跟遊戲一樣，只做用得到的
+class PartPose {
+  constructor(x = 0, y = 0, z = 0, a = 0, b = 0, c = 0, s = 1) { Object.assign(this, { at: [x, y, z], turn: [a, b, c], s }); }
+  static ZERO = new PartPose();
+  static offset(...v) { return new PartPose(...v); }
+  static offsetAndRotation(...v) { return new PartPose(...v); }
+  static rotation(...v) { return new PartPose(0, 0, 0, ...v); }
+  withScale(s) { return new PartPose(...this.at, ...this.turn, s); }
+}
+class CubeDeformation {
+  constructor(x, y = x, z = x) { this.grow = [x, y, z]; }
+  static NONE = new CubeDeformation(0);
+  extend(x, y = x, z = x) { return new CubeDeformation(...[x, y, z].map((v, i) => v + this.grow[i])); }
+}
+class CubeListBuilder {
+  cubes = []; uv = [0, 0]; flip = 0;
+  static create() { return new CubeListBuilder(); }
+  texOffs(...uv) { this.uv = uv; return this; }
+  mirror(on = 1) { this.flip = on; return this; }
+  addBox(...a) { // [名稱,] 位置 3 個、大小 3 個，後面可能有：放大多少、材質起點或左右相反
+    const named = typeof a[0] === 'string' && a.shift(), more = a.splice(6), n = more.filter(m => typeof m === 'number');
+    if (named && n.length === 2) this.uv = n;
+    this.cubes.push({ at: a.slice(0, 3), size: a.slice(3), uv: this.uv, grow: more.find(m => m?.grow)?.grow, flip: !named && n.length === 1 ? n[0] : this.flip });
+    return this;
+  }
+}
+class PartDefinition {
+  constructor(cubes = [], pose = PartPose.ZERO) { Object.assign(this, { cubes, pose, kids: {} }); }
+  addOrReplaceChild(name, from, pose) {
+    const part = from.kids ? from : new PartDefinition(from.cubes, pose);
+    Object.assign(part.kids, this.kids[name]?.kids);
+    return this.kids[name] = part;
+  }
+  getChild(name) { return this.kids[name]; }
+  clearChild(name) { return this.addOrReplaceChild(name, { cubes: [] }, this.kids[name].pose); }
+}
+class MeshDefinition { root = new PartDefinition(); getRoot() { return this.root; } transformed() { return this; } }
+class LayerDefinition {
+  constructor(mesh, w, h, s = 1) { Object.assign(this, { mesh, w, h, s }); }
+  static create(...a) { return new LayerDefinition(...a); }
+  apply(by) { return new LayerDefinition(this.mesh, this.w, this.h, this.s * (by?.s ?? 1)); }
+}
+const GEOM = 'net/minecraft/client/model/geom/', layers = {}, TOYS = {
+  [GEOM + 'PartPose']: PartPose, [GEOM + 'builders/MeshTransformer']: { scaling: s => ({ s }) },
+  'java/lang/Math': Math, 'net/minecraft/util/Mth': Math, 'net/minecraft/util/RandomSource': { createThreadLocalInstance: () => ({ nextInt: n => n >> 1 }) },
+  'com/google/common/collect/ImmutableMap': { builder: () => ({ put: (k, v) => { layers[k] = v; }, build: () => { throw 'done'; } }) }, // 建完就停，後面是遊戲自己的檢查
+};
+for (const c of [CubeDeformation, CubeListBuilder, PartDefinition, MeshDefinition, LayerDefinition]) TOYS[`${GEOM}builders/${c.name}`] = c;
+let made = 0;
+/** 跑遊戲裡的一個 static 函式。只認得建外形會用到的指令，不認識的東西當作沒有 */
+async function run(owner, id, args = []) {
+  let c = await klass(owner);
+  while (c && !c.code[id]) c = await klass(c.up);
+  if (!c) return;
+  const { v, cp } = c, s = [], vars = [], params = d => d.slice(1, d.indexOf(')')).match(/\[*(L[^;]+;|.)/g) ?? [];
+  let n = 0, p = c.code[id];
+  params(id.slice(id.indexOf('('))).forEach((t, i) => { vars[n] = args[i]; n += /^[JD]$/.test(t) ? 2 : 1; });
+  const u1 = () => v.getUint8(p++), u2 = () => v.getUint16((p += 2) - 2), i2 = () => v.getInt16((p += 2) - 2), pop = () => s.pop();
+  const value = i => Array.isArray(cp[i]) ? cp[cp[i][0]] : cp[i], ref = ([a, b]) => [value(a), cp[cp[b][0]], cp[cp[b][1]]];
+  for (; ;) {
+    const at = p, op = u1();
+    if (op <= 15) s.push(op === 1 ? null : op - (op < 9 ? 3 : op < 11 ? 9 : op < 14 ? 11 : 14));
+    else if (op === 16) s.push(v.getInt8(p++));
+    else if (op === 17) s.push(i2());
+    else if (op <= 20) s.push(value(op === 18 ? u1() : u2()));
+    else if (op <= 45) s.push(vars[op < 26 ? u1() : op - 26 & 3]);
+    else if (op <= 53) { const i = pop(); s.push(pop()[i]); }
+    else if (op <= 78) vars[op < 59 ? u1() : op - 59 & 3] = pop();
+    else if (op <= 86) { const x = pop(), i = pop(); pop()[i] = x; }
+    else if (op === 87) pop();
+    else if (op === 89) s.push(s.at(-1));
+    else if (op >= 96 && op <= 115) { const y = pop(), x = pop(), r = [x + y, x - y, x * y, x / y, x % y][op - 96 >> 2]; s.push(op & 2 ? r : Math.trunc(r)); }
+    else if (op === 132) vars[u1()] += v.getInt8(p++);
+    else if (op >= 133 && op <= 147) s.push([139, 140, 142, 143].includes(op) ? Math.trunc(pop()) : pop());
+    else if (op >= 153 && op <= 164) { const to = at + i2(), y = op < 159 ? 0 : pop(), x = pop(); if ([x === y, x !== y, x < y, x >= y, x > y, x <= y][(op - 153) % 6]) p = to; }
+    else if (op === 167) p = at + i2();
+    else if (op >= 172 && op <= 177) return pop();
+    else if (op === 178) {
+      const [k, name] = ref(cp[u2()]), own = TOYS[k] || k.endsWith('/ModelLayers') ? null : await klass(k);
+      if (own && !own.fields) { own.fields = {}; await run(k, '<clinit>()V').catch(() => { }); }
+      s.push(k.endsWith('/ModelLayers') ? name : (own?.fields ?? TOYS[k])?.[name]);
+    }
+    else if (op === 179) (await klass(owner)).fields[ref(cp[u2()])[1]] = pop();
+    else if (op >= 182 && op <= 186) {
+      const [k, name, d] = ref(cp[u2()]), a = s.splice(s.length - params(d).length), self = op < 184 || op === 185 ? pop() : TOYS[k]; let r;
+      if (op > 184) p += 2;
+      if (op === 186) r = d.endsWith('String;') ? '~' + made++ : null; // 字串相加只用來取名，不重複就好
+      else if (name === '<init>') TOYS[k] && Object.assign(self, new TOYS[k](...a));
+      else r = op === 184 && !TOYS[k] ? await run(k, name + d, a) : self?.[name]?.(...a);
+      if (!d.endsWith('V')) s.push(r);
+    }
+    else if (op === 187) s.push(Object.create(TOYS[value(u2())]?.prototype ?? null));
+    else if (op <= 189) { op === 188 ? u1() : u2(); s.push(Array(pop()).fill(0)); }
+    else if (op === 190) s.push(pop().length);
+    else if (op === 192) u2();
+    else throw Error(`${owner} ${id}：不認得的指令 ${op}`);
+  }
+}
+
+// ---------- 生物：外形和材質都用名稱找。材質不管底線和順序，例如 polar_bear 是 bear/polarbear，oak_boat 是 boat/oak
+const letters = s => [...s.replaceAll('_', '')].sort().join(''), O = [0, 0, 0];
+let zoo = null;
+const openZoo = () => zoo ??= run(GEOM + 'LayerDefinitions', 'createRoots()Ljava/util/Map;').catch(e => { if (e !== 'done') console.warn(e); }).then(() => {
+  const at = new Map();
+  for (const n of names) {
+    const [, png, dir, name] = /^assets\/minecraft\/textures\/(entity\/(\w+)\/(\w+))\.png$/.exec(n) ?? [];
+    if (png && !/banner|shield/.test(dir)) for (const k of [dir + name, name]) at.set(letters(k), png);
+  }
+  return at;
+});
+const KINDS = ['', '_temperate', '_brown', '_red', '_lucy', '_red_blue']; // 有好幾種花色的，只用一種
+const COATS = { // 身體外面還有一層
+  sheep: ['SHEEP_WOOL', 'sheep/sheep_wool'], slime: ['SLIME_OUTER', 'slime/slime'], stray: ['STRAY_OUTER_LAYER', 'skeleton/stray_overlay'], bogged: ['BOGGED_OUTER_LAYER', 'skeleton/bogged_overlay'],
+  drowned: ['DROWNED_OUTER_LAYER', 'zombie/drowned_outer_layer'], villager: ['VILLAGER', 'villager/type/plains'], zombie_villager: ['ZOMBIE_VILLAGER', 'zombie_villager/type/plains'],
+};
+// 遊戲平常會藏起來的部分：手抱在胸前或放下，只會有一種；箱子、蛋要有才顯示
+const HIDDEN = /^(pillager (arms|hat)|(evoker|vindicator|illusioner) (right_arm|left_arm|hat)|armadillo cube|\w+ (left_chest|right_chest|egg_belly|croaking_body))$/;
+async function animal(kind, baby) {
+  const pngs = await openZoo(), like = kind.replace('raft', 'boat').replace('trader_', '').replace(/\w+_minecart/, 'minecart'), end = baby ? '_baby' : '';
+  const layer = layers[(kind + end).toUpperCase()], png = KINDS.map(k => pngs.get(letters(like + k + end))).find(Boolean), faces = [];
+  if (!layer || !png) return baby ? animal(kind) : thing(kind);
+  const coat = baby ? null : COATS[kind];
+  for (const [l, p] of [[layer, png], ...coat ? [[layers[coat[0]], 'entity/' + coat[1]]] : []]) {
+    const skin = l && await wear(find(`textures/${p}.png`));
+    if (skin) (function walk(part, move, neck) {
+      // 遊戲的外形上下、前後都跟這裡相反，等於繞著 x 軸轉半圈
+      for (const c of part.cubes) faces.push(...limb([c.at[0], -c.at[1] - c.size[1], -c.at[2] - c.size[2]], c.size, c.uv, skin, { ...c, wide: l.w, high: l.h, move }).map(f => ({ ...f, neck })));
+      for (const [name, kid] of Object.entries(part.kids)) {
+        if (HIDDEN.test(`${kind} ${name}`)) continue;
+        const { at: [x, y, z], turn: [a, b, c], s } = kid.pose;
+        const to = q => move(turn(turn(turn(q.map(v => v * s), 0, a / RAD, O), 1, -b / RAD, O), 2, -c / RAD, O).map((v, i) => v + [x, -y, -z][i]));
+        walk(kid, to, neck ?? (name === 'head' ? to(O).map(v => v / 16) : undefined));
+      }
+    })(l.mesh.root, q => turn(q.map(v => v * l.s), 1, /boat|raft/.test(kind) ? -90 : 0, O)); // 船的外形是橫的
+  }
+  const low = Math.min(...faces.flatMap(f => f.v.filter((_, i) => i % 3 === 1))), rise = v => v.map((n, i) => i % 3 === 1 ? n - low : n); // 腳踩在地上
+  return faces.map(f => ({ ...f, v: rise(f.v), neck: f.neck && rise(f.neck) }));
+}
+/** 掉在地上或丟出去的東西：有平面圖就立一張，方塊就縮小 */
+async function thing(id) {
+  for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`, 'entity/experience/' + id]) {
+    const skin = await wear(find(`textures/${p}.png`)), side = { tile: skin, uv: [0, 0, 1, 1], color: p[0] === 'e' ? [.6, 1, .2] : null }; // 經驗球的圖是白的
+    if (skin) return p[0] === 'b' ? cuboid([-2, 0, -2], [2, 4, 2], () => side) : cuboid([-4, 0, 0], [4, 8, 0], f => /north|south/.test(f) && side);
+  }
+}
+
+const looks = new Map(); // 看過的樣子。第一次看到才準備，好了就會出現；沒有外形的只寫名字
+function sight(key, make) {
+  if (!looks.has(key)) { looks.set(key, []); make().then(faces => looks.set(key, faces ?? [])); }
+  return looks.get(key);
+}
+function drawActors(at, close, t) {
+  const place = (faces, to, [yaw, pitch], size) => {
+    const [X, Y, Z] = to.map((v, i) => v - at[i]), c = Math.cos(yaw * RAD), s = Math.sin(yaw * RAD), nod = Math.cos(pitch * RAD), dip = Math.sin(pitch * RAD);
+    for (const f of faces) {
+      const v = Array(12);
+      for (let i = 0; i < 12; i += 3) {
+        let x = f.v[i], y = f.v[i + 1], z = f.v[i + 2];
+        if (f.neck) { const [, h, d] = f.neck, up = y - h, out = z - d; y = h + up * nod - out * dip; z = d + up * dip + out * nod; } // 頭另外上下轉
+        v[i] = (x * c - z * s) * size; v[i + 1] = y * size; v[i + 2] = (x * s + z * c) * size;
+      }
+      actors.add(f, X, Y, Z, v);
+    }
+  };
   actors.n = 0;
-  if (!close) for (const b of steve) for (const f of cuboid(b.at, b.to, f => b.sides[f], p => turn(b.head ? turn(p, 0, me.look[1], [0, 24, 0]) : p, 1, -me.look[0], O).map(v => v * .9375))) actors.add(f, x, y, z);
-  for (const [kind, ex, ey, ez, w, h] of now.mobs) {
-    const side = { tile: PLAIN, color: kind === 'cow' ? rgb(0xf3efe6) : rgb(0xe0913a) };
-    for (const f of cuboid([-w * 8, 0, -w * 8], [w * 8, h * 16, w * 8], () => side)) actors.add(f, ex - at[0], ey - at[1], ez - at[2]);
+  for (const m of close ? now.mobs : [{ kind: 'player', skin: now.skin, ...me }, ...now.mobs]) {
+    if (m.kind === 'player') place(sight('player ' + m.skin, () => person(m.skin)), m.at, m.look, .9375);
+    else if (m.item) place(sight('item ' + m.item, () => thing(m.item)), m.at, [t / 20, 0], 1);
+    else place(sight(m.kind + m.baby, () => animal(m.kind, m.baby)), m.at, m.look, m.size ?? 1);
   }
   // 白框：AI 看得到的 9×9
-  const a = Math.floor(me.at[0]) - at[0] - 4, c = Math.floor(me.at[2]) - at[2] - 4, side = { tile: PLAIN, flat: true };
-  for (const [from, to] of [[[0, 0, 0], [144, 1, 1]], [[0, 0, 143], [144, 1, 144]], [[0, 0, 0], [1, 1, 144]], [[143, 0, 0], [144, 1, 144]]]) for (const f of cuboid(from, to, () => side)) actors.add(f, a, y + .02, c);
+  const [a, b, c] = me.at.map((v, i) => (i === 1 ? v + .02 : Math.floor(v) - 4) - at[i]), side = { tile: PLAIN, flat: true, uv: [0, 0, 0, 0] };
+  for (const [from, to] of [[[0, 0, 0], [144, 1, 1]], [[0, 0, 143], [144, 1, 144]], [[0, 0, 0], [1, 1, 144]], [[143, 0, 0], [144, 1, 144]]]) for (const f of cuboid(from, to, () => side)) actors.add(f, a, b, c);
   actors.send();
 }
 
@@ -326,21 +552,22 @@ function frame(t) {
     close = d < 1.5; // 鏡頭快貼到角色時就不畫他，不然整個畫面都是後腦勺
   }
   const m = matrix(e, yaw, pitch, W / H);
-  drawActors(world.at, close);
+  drawActors(world.at, close, t);
   gl.viewport(0, 0, W, H); gl.clearColor(...SKY, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.uniformMatrix4fv(uniform('cam'), false, m);
-  gl.uniform1i(uniform('glass'), 0); gl.enable(gl.CULL_FACE); ground.draw(); actors.draw();
+  gl.uniform1i(uniform('glass'), 0); gl.enable(gl.CULL_FACE); ground.draw();
+  gl.uniform1i(uniform('tiles'), 1); gl.depthFunc(gl.LEQUAL); actors.draw(); gl.uniform1i(uniform('tiles'), 0); gl.depthFunc(gl.LESS); // 外層衣服跟身體一樣大，後畫的要蓋上去
   gl.uniform1i(uniform('glass'), 1); gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.depthMask(false); glass.draw();
   gl.depthMask(true); gl.disable(gl.BLEND);
 
   // 生物的名字，被擋住的不寫
   const x = tags.getContext('2d'); x.clearRect(0, 0, W, H); x.font = `${13 * devicePixelRatio}px system-ui`; x.textAlign = 'center'; x.lineWidth = 3 * devicePixelRatio;
-  for (const [kind, ex, ey, ez, , h] of now.mobs) {
-    const p = [ex - world.at[0], ey - world.at[1] + h + .3, ez - world.at[2]], [cx, cy, , cw] = [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+  for (const { kind, name, item, at, tall } of now.mobs) {
+    const p = at.map((v, i) => v - world.at[i] + (i === 1 ? tall + .3 : 0)), [cx, cy, , cw] = [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
     if (cw < .5 || cw > FAR) continue;
     let clear = true;
     for (let s = 0; s < 1 && clear; s += .25 / cw) clear = !solid(...p.map((v, i) => e[i] + (v - e[i]) * s));
-    if (clear) for (const f of ['strokeText', 'fillText']) { x.strokeStyle = '#1b1f1a'; x.fillStyle = '#fff'; x[f](kind, (cx / cw + 1) * W / 2, (1 - cy / cw) * H / 2); }
+    if (clear) for (const f of ['strokeText', 'fillText']) { x.strokeStyle = '#1b1f1a'; x.fillStyle = '#fff'; x[f](name ?? item ?? kind, (cx / cw + 1) * W / 2, (1 - cy / cw) * H / 2); }
   }
 }
 
@@ -376,7 +603,7 @@ $('gl').onpointermove = e => { if (e.buttons) { cam.yaw += e.movementX * .3; cam
 $('gl').onwheel = e => { cam.far = Math.max(2, Math.min(30, cam.far * (e.deltaY > 0 ? 1.15 : .87))); };
 
 async function start() {
-  await openGame(); await loadSteve();
+  await openGame();
   const live = new EventSource('/live');
   live.onmessage = e => { now = JSON.parse(e.data); $('msg').textContent = world ? '' : '讀取地形…'; show(); };
   live.onerror = () => { $('msg').textContent = 'bot 不在線上，開起來就會自動接上'; };
