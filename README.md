@@ -17,7 +17,7 @@ cargo run --release -- replay 0
 
 ## bot
 
-`bot/` 是進真遊戲的部分，用 [Azalea](https://github.com/azalea-rs/azalea)。目前只會連進伺服器，印出座標、血量、飽食、背包。開兩個終端機，都在專案根目錄：
+`bot/` 是進真遊戲的部分，用 [Azalea](https://github.com/azalea-rs/azalea)。目前只會連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周 9×9 格。還不會動。開兩個終端機，都在專案根目錄：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File bot/server.ps1
@@ -31,6 +31,7 @@ cargo run --release
 - 第一個是本機測試伺服器，只有這台電腦連得到。第一次會先下載，同意 EULA 後再執行一次。打 `stop` 關掉。
 - 第二個是 bot，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
 - 要連別台伺服器，先設環境變數 `MC_SERVER`。伺服器要正版帳號的話，再設 `MC_ACCOUNT`（名字隨便取），第一次會印出微軟的登入連結。
+- 在 `bot/` 執行 `cargo test --release` 會檢查方塊有沒有轉對，不用連伺服器。
 
 ## 檔案
 
@@ -38,7 +39,10 @@ cargo run --release
 - `src/net.rs`：神經網路（正向、反向、存讀檔）
 - `src/ppo.rs`：自己玩 → 訓練的迴圈、評估
 - `src/replay.html`：重播頁面的樣板
+- `src/lib.rs`：讓 `bot/` 共用上面這些
 - `bot/src/main.rs`：連進真伺服器的 bot
+- `bot/src/see.rs`：把真的方塊轉成 AI 看得懂的格子
+- `bot/src/scenes.rs`：檢查轉換用的 10 種場景
 - `bot/server.ps1`：開本機測試伺服器
 
 ## 規則

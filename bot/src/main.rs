@@ -62,7 +62,7 @@ async fn handle(bot: Client, event: Event, state: State) {
     match event {
         Event::Spawn => {
             log.since.get_or_insert_with(Instant::now);
-            println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，水是水或過不去的東西", online(&log));
+            println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，擋是過不去的地方（水、懸崖、牆）", online(&log));
         }
         Event::Tick => {
             // 每秒看一次：有變就印，沒變也至少每 10 秒印一次

@@ -5,7 +5,7 @@ use azalea::ecs::query::With;
 use azalea::entity::metadata::Cow;
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
-use azalea::registry::holder::default::VANILLA_TAGS;
+use azalea::registry::{holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
 use azalea::{BlockPos, Vec3};
 use mc_self_learn::world::*;
 
@@ -70,8 +70,7 @@ fn cell(at: impl Fn(i32) -> BlockState) -> Block {
     }
 }
 
-use azalea::registry::tags::blocks as tag;
-fn tagged(s: BlockState, t: &tag::Key) -> bool { VANILLA_TAGS[t].contains(&s.into()) }
+fn tagged(s: BlockState, t: &TagKey<BlockKind>) -> bool { VANILLA_TAGS[t].contains(&s.into()) }
 
 /// 迷你世界認得的方塊
 fn known(s: BlockState) -> Option<Block> {
@@ -126,7 +125,7 @@ pub fn draw(w: &World) -> String {
         for x in w.x - RADIUS..=w.x + RADIUS {
             s.push(if (x, y) == (w.x, w.y) { '我' } else if w.cows.contains(&(x, y)) { '牛' } else {
                 match w.at(x, y) {
-                    Block::Grass => '．', Block::Tree => '樹', Block::Water => '水', Block::Stone => '石',
+                    Block::Grass => '．', Block::Tree => '樹', Block::Water => '擋', Block::Stone => '石',
                     Block::Coal => '煤', Block::Iron => '鐵', Block::Diamond => '鑽', Block::Table => '桌',
                     Block::Furnace => '爐', Block::Path => '路',
                 }
@@ -145,12 +144,12 @@ mod tests {
     use std::collections::HashMap;
 
     /// 平坦草地，再擺上這些方塊
-    fn world(put: &[(i32, i32, i32, BlockKind)]) -> impl Fn(BlockPos) -> BlockState {
-        let put: HashMap<_, _> = put.iter().map(|&(x, y, z, k)| (BlockPos::new(x, y, z), k)).collect();
+    fn world(put: Vec<(i32, i32, i32, BlockKind)>) -> impl Fn(BlockPos) -> BlockState {
+        let put: HashMap<_, _> = put.into_iter().map(|(x, y, z, k)| (BlockPos::new(x, y, z), k)).collect();
         move |p| put.get(&p).copied().unwrap_or(match p.y { 0.. => BlockKind::Air, -1 => BlockKind::GrassBlock, _ => BlockKind::Dirt }).into()
     }
     fn one(column: &[(i32, BlockKind)]) -> Block {
-        let at = world(&column.iter().map(|&(y, k)| (0, y, 0, k)).collect::<Vec<_>>());
+        let at = world(column.iter().map(|&(y, k)| (0, y, 0, k)).collect());
         cell(|y| at(BlockPos::new(0, y, 0)))
     }
 
@@ -159,7 +158,7 @@ mod tests {
         assert_eq!(scenes().len(), 10);
         for Scene { name, put, want } in scenes() {
             let mut w = World::blank();
-            terrain(&mut w, world(&put));
+            terrain(&mut w, world(put));
             let got = draw(&w);
             assert!(got == want, "{name}\n要：\n{want}\n得到：\n{got}");
         }
@@ -179,7 +178,12 @@ mod tests {
                 mini.step(a);
                 mini.cows.clear();
             }
-            for b in [Block::Table, Block::Furnace] { mini.set(mini.x + rng.below(3) as i32 + 1, mini.y - 2, b); }
+            // 這三種很少遇到，自己擺；往地圖中間擺才不會出界
+            let inward = |v: i32| if v < SIZE as i32 / 2 { 1 } else { -1 };
+            let (x, y) = (mini.x + inward(mini.x), mini.y + 2 * inward(mini.y));
+            mini.set(x, y, Block::Table);
+            mini.set(x + inward(mini.x), y, Block::Furnace);
+            mini.set(x, y + inward(mini.y), Block::Path);
             let mut put = vec![];
             for z in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
                 let b = mini.at(mini.x + x, mini.y + z);
@@ -194,8 +198,9 @@ mod tests {
                 };
                 put.push((x, y, z, k));
             } }
-            let mut real = World { dir: mini.dir, hp: mini.hp, food: mini.food, steps: mini.steps, inv: mini.inv, goals: mini.goals, ..World::blank() };
-            terrain(&mut real, world(&put));
+            let mut real = World::blank();
+            (real.dir, real.hp, real.food, real.steps, real.inv, real.goals) = (mini.dir, mini.hp, mini.food, mini.steps, mini.inv, mini.goals);
+            terrain(&mut real, world(put));
             let (mut a, mut b) = (vec![], vec![]);
             mini.observe(&mut a);
             real.observe(&mut b);
@@ -214,12 +219,23 @@ mod tests {
         }
     }
 
+    /// 遊戲裡每一種方塊的每一種狀態都轉一次：不能當掉，木頭一定是樹，水和岩漿一定過不去
     #[test]
-    fn every_overworld_log_is_a_tree() {
-        let logs: Vec<BlockKind> = (0..3000u32).filter_map(|i| BlockState::try_from(i * 10).ok()).map(BlockKind::from)
-            .filter(|k| k.to_str().ends_with("_log")).collect();
-        assert!(!logs.is_empty());
-        for k in logs { assert_eq!(one(&[(0, k)]), Block::Tree, "{k:?}"); }
+    fn every_block_in_the_game() {
+        let grass = BlockState::from(BlockKind::GrassBlock);
+        let (mut logs, mut all) = (0, 0);
+        for s in (0..=BlockState::MAX_ID).map(|i| BlockState::try_from(i).unwrap()) {
+            let foot = cell(|y| match y { 0 => s, 1.. => BlockState::AIR, _ => grass });
+            let floor = cell(|y| match y { 0.. => BlockState::AIR, _ => s });
+            let name = BlockKind::from(s).to_str();
+            all += 1;
+            if name.ends_with("_log") || name.ends_with("_wood") {
+                logs += 1;
+                assert_eq!(foot, Block::Tree, "{s:?}");
+            }
+            if FluidState::from(s).kind != FluidKind::Empty { assert_eq!((foot, floor), (Block::Water, Block::Water), "{s:?}"); }
+        }
+        assert!(all > 20000 && logs >= 100, "{all} 種狀態，{logs} 種木頭");
     }
 
     #[test]
