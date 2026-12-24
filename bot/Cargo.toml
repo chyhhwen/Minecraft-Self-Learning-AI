@@ -1,0 +1,9 @@
+[package]
+name = "mc-bot"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# 對應 Minecraft 26.4.1，要跟伺服器的版本一致
+azalea = { git = "https://github.com/azalea-rs/azalea", rev = "2eb043fc973200e4bc363c03a0d5c30958bc65b0" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

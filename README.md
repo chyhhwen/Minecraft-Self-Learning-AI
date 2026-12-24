@@ -15,12 +15,31 @@ cargo run --release -- replay 0
 - `eval`：在訓練沒看過的世界測試，跟亂按比較。
 - `replay`：後面是世界編號，產生 `runs/replay.html`，用瀏覽器開。
 
+## bot
+
+`bot/` 是進真遊戲的部分，用 [Azalea](https://github.com/azalea-rs/azalea)。目前只會連進伺服器，印出座標、血量、飽食、背包。開兩個終端機，都在專案根目錄：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File bot/server.ps1
+```
+
+```powershell
+cd bot
+cargo run --release
+```
+
+- 第一個是本機測試伺服器，只有這台電腦連得到。第一次會先下載，同意 EULA 後再執行一次。打 `stop` 關掉。
+- 第二個是 bot，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
+- 要連別台伺服器，先設環境變數 `MC_SERVER`。
+
 ## 檔案
 
 - `src/world.rs`：世界規則、配方、獎勵、AI 看得到什麼
 - `src/net.rs`：神經網路（正向、反向、存讀檔）
 - `src/ppo.rs`：自己玩 → 訓練的迴圈、評估
 - `src/replay.html`：重播頁面的樣板
+- `bot/src/main.rs`：連進真伺服器的 bot
+- `bot/server.ps1`：開本機測試伺服器
 
 ## 規則
 
