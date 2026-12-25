@@ -160,7 +160,7 @@ async fn dig(bot: &Client, fence: &Fence, column: BlockPos, kind: Block) -> Try 
     let at = find(bot, column, kind)?.ok_or("那裡沒有東西可以挖")?;
     let (had, before) = (see::bag(bot)?, block(bot, at)?);
     break_block(bot, at).await?;
-    let Some(item) = drops(kind) else { return Ok(()) };
+    let Some(item) = drops(kind).filter(|_| kind != Block::Stone || had[WOOD_PICK..=IRON_PICK] != [0; 3]) else { return Ok(()) }; // 用手挖石頭不會掉東西
     for t in 0..60 {
         if see::bag(bot)?[item] > had[item] { return Ok(()); }
         // 伺服器不同意的話，方塊會變回來

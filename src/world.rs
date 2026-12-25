@@ -9,7 +9,7 @@ pub const SIZE: usize = 48;
 pub const RADIUS: i32 = 4;
 const VIEW: i32 = 2 * RADIUS + 1;
 /// 一場最多幾 tick，一秒是 20
-pub const MAX_TICKS: u32 = 15 * 60 * 20;
+pub const MAX_TICKS: u32 = 3 * DAY;
 /// 一個世界最多幾隻牛。也可能一隻都沒有，AI 要學會找不到就先做別的
 const COWS: usize = 14;
 
@@ -182,6 +182,8 @@ impl World {
     pub fn can_mine(&self, b: Block) -> bool {
         matches!(b, Block::Tree | Block::Dirt) || self.pick(b).is_some()
     }
+    /// 擋路的挖不挖得開。鎬全壞了還可以用手挖石頭，很慢，也不會掉東西
+    pub fn can_dig(&self, b: Block) -> bool { self.can_mine(b) || b == Block::Stone && self.left == [0; 3] }
     /// 挖 b 要用哪一把鎬：手上最好的，不夠好就挖不了
     fn pick(&self, b: Block) -> Option<usize> {
         let need = match b { Block::Stone | Block::Coal => 0, Block::Iron => 1, Block::Diamond => 2, _ => return None };
@@ -308,7 +310,7 @@ impl World {
         let put = self.free(fx, fy) && self.from(fx, fy, self.z).is_some_and(|f| f.1 >= self.z);
         let ok = [
             true, true, true, true,
-            self.foe_at(fx, fy) || self.cows.contains(&(fx, fy)) || self.can_mine(self.at(fx, fy)),
+            self.foe_at(fx, fy) || self.cows.contains(&(fx, fy)) || self.can_dig(self.at(fx, fy)),
             i[LOG] >= 1,
             i[PLANK] >= 2,
             i[PLANK] >= 4 && put,
@@ -318,7 +320,7 @@ impl World {
             self.near(Block::Furnace) && i[ORE] >= 1 && i[COAL] >= 1,
             table && i[INGOT] >= 3 && i[STICK] >= 2 && self.left[2] == 0,
             self.floor.is_some_and(|b| self.can_mine(b)),
-            self.roof.map_or(self.fill(), |b| self.can_mine(b) || b == Block::Stone && self.left == [0; 3]), // 鎬全壞了，用手也要挖得出去
+            self.roof.map_or(self.fill(), |b| self.can_dig(b)),
             self.sealable && self.fill(),
             true,
         ];
@@ -719,7 +721,7 @@ mod tests {
         got += s.step(7);
         s.w.dir = 1;
         put(&mut s, 20, 21, 64, Some(Block::Stone));
-        assert!(!can(&s, 4), "空手挖不了石頭");
+        assert!(!s.w.can_mine(Block::Stone), "空手拿不到鵝卵石");
         got += s.step(8);
         for _ in 0..11 { put(&mut s, 20, 21, 64, Some(Block::Stone)); got += s.step(4); }
         put(&mut s, 20, 21, 64, Some(Block::Iron));
@@ -834,7 +836,7 @@ mod tests {
         assert_eq!(w.dig(Block::Stone) - 9, 300, "用手挖深板岩要 15 秒");
     }
 
-    /// 鐵鎬挖 250 塊就壞，壞了換石鎬；石鎬可以多帶一把；全壞了只能用手往上挖，挖了什麼都沒有
+    /// 鐵鎬挖 250 塊就壞，壞了換石鎬；石鎬可以多帶一把；全壞了用手還挖得開，但什麼都不會掉
     #[test]
     fn pickaxes_break() {
         let mut s = flat();
@@ -853,10 +855,10 @@ mod tests {
         assert_eq!((s.w.left, s.w.inv[STONE_PICK], s.w.inv[IRON_PICK]), ([0; 3], 0, 0));
         put(&mut s, 20, 19, 64, Some(Block::Stone));
         put(&mut s, 20, 20, 66, Some(Block::Stone));
-        assert!(!can(&s, 4) && can(&s, UP));
         let had = s.w.inv;
         s.step(UP);
-        assert!(s.w.roof.is_none() && s.w.inv == had);
+        s.step(4);
+        assert!(s.w.roof.is_none() && s.w.free(20, 19) && s.w.inv == had);
         s.w.own(0, 59);
         for b in [Block::Dirt, Block::Tree] { put(&mut s, 20, 19, 64, Some(b)); s.step(4); }
         assert_eq!(s.w.left[0], 59, "土和木頭用手");

@@ -25,7 +25,7 @@ pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 13;
 pub type Obs = Vec<(u16, f32)>;
 
 /// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
-/// 只用看過的地方算；擋路的可以挖過去，算三步。不知道長怎樣的格子也算一種東西：探索就是往那裡走
+/// 只用看過的地方算；擋路的可以挖過去，算三步，用手挖石頭算十五步。不知道長怎樣的格子也算一種東西：探索就是往那裡走
 /// 後面那個是最近的各在哪一格
 pub struct Near([Option<(u32, usize)>; NEAR], [(i32, i32); NEAR]);
 
@@ -36,12 +36,12 @@ impl Near {
     fn until(w: &World, stop: usize) -> Self {
         let (mut near, mut spot) = ([None; NEAR], [(0, 0); NEAR]);
         let mut been = [false; SIZE * SIZE];
-        // 每一格最多花 3，所以排四排輪流用就會照遠近走
-        let mut rows: [Vec<(i32, i32, i32, usize)>; 4] = Default::default();
+        // 每一格最多花 15，所以排十六排輪流用就會照遠近走
+        let mut rows: [Vec<(i32, i32, i32, usize)>; 16] = Default::default();
         let mut cost = 0;
         rows[0].push((w.x, w.y, w.z, 4));
         while rows.iter().any(|r| !r.is_empty()) {
-            for (x, y, from, first) in std::mem::take(&mut rows[cost as usize % 4]) {
+            for (x, y, from, first) in std::mem::take(&mut rows[cost as usize % 16]) {
                 if std::mem::replace(&mut been[y as usize * SIZE + x as usize], true) { continue; }
                 let mut z = from;
                 if cost > 0 {
@@ -64,14 +64,14 @@ impl Near {
                         if near[k].is_none() { (near[k], spot[k]) = (Some((cost, first)), (x, y)); }
                         if k == stop { return Near(near, spot); }
                     }
-                    if cow || !matches!(b, Block::Grass | Block::Path) && !w.can_mine(b) { continue; }
+                    if cow || !matches!(b, Block::Grass | Block::Path) && !w.can_dig(b) { continue; }
                     z = to;
                 }
                 for (d, (dx, dy)) in DIRS.into_iter().enumerate() {
                     let (x, y) = (x + dx, y + dy);
                     if !World::inside(x, y) || been[y as usize * SIZE + x as usize] { continue; }
-                    let more = if w.from(x, y, z).is_some_and(|f| w.can_mine(f.0)) { 3 } else { 1 };
-                    rows[(cost + more) as usize % 4].push((x, y, z, if cost == 0 { d } else { first }));
+                    let more = match w.from(x, y, z) { Some((b, _)) if w.can_mine(b) => 3, Some((b, _)) if w.can_dig(b) => 15, _ => 1 };
+                    rows[(cost + more) as usize % 16].push((x, y, z, if cost == 0 { d } else { first }));
                 }
             }
             cost += 1;

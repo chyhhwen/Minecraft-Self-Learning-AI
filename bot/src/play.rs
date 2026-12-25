@@ -1,4 +1,4 @@
-//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿 15 分鐘。
+//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿 3 個遊戲日。
 use crate::{Log, State, TICKS, act, online, see};
 use azalea::prelude::*;
 use mc_self_learn::{net::Net, ppo::sample, rng::Rng, task::{self, Near, TASK_NAMES}, world::*};
