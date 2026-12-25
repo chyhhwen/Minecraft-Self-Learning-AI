@@ -2,11 +2,13 @@
 use crate::{Log, State, act, online, see};
 use azalea::prelude::*;
 use mc_self_learn::{net::Net, ppo::sample, rng::Rng, task::{self, Near, TASK_NAMES}, world::*};
-use std::time::{Duration, Instant, SystemTime};
+use std::{collections::BTreeMap, time::{Duration, Instant, SystemTime}};
 
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 /// 試過不行的格子要避開幾步
 const SHUT: u32 = 30;
+/// 一步裡同一種東西多出超過這麼多，就不是自己挖或做的。自己一次最多做 4 個，順路多撿幾個也不會到
+const GIFT: i32 = 16;
 /// 背包裡有過就算達成的里程碑：（物品, 里程碑）。放工作台、放熔爐、吃東西看不出來，要另外記
 const HAD: [(usize, usize); 11] = [
     (LOG, 0), (PLANK, 1), (STICK, 2), (WOOD_PICK, 4), (COBBLE, 5), (STONE_PICK, 6),
@@ -45,6 +47,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     state.0.lock().unwrap().fence.home = Some(home);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
     let mut w = World::blank(); // 這場看過的地方都記在這裡
+    let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
     for step in 0..=MAX_STEPS {
         // 打牛留下的肉，餓了就吃
@@ -72,6 +75,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let bag: Vec<String> = (0..ITEMS).filter(|&i| had[i] > 0).map(|i| format!("{}×{}", ITEM_NAMES[i], had[i])).collect();
             println!("        背包：{}", if bag.is_empty() { "空的".into() } else { bag.join(" ") });
         }
+        // 可能是別人的東西：帶著會弄丟，成績也不準，所以不玩了
+        let now = crate::bag(bot)?;
+        if let Some((what, n)) = gift(&all, &now) { return Err(format!("背包突然多了 {n} 個 {what}，不是自己拿到的，先離線").into()); }
+        all = now;
         {
             let mut log = state.0.lock().unwrap();
             for (item, goal) in HAD { log.goals[goal] |= had[item] > 0; }
@@ -100,7 +107,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         {
             let mut log = state.0.lock().unwrap();
             log.doing = format!("{}：{}", TASK_NAMES[t], ACTION_NAMES[a]);
-            println!("[{}] 第 {} 步  {}", online(&log), step + 1, log.doing);
+            println!("[{}] 第 {} 步  {}  血 {:.1} 飽食 {} 座標 {} {} {}", online(&log), step + 1, log.doing, bot.health()?, bot.hunger()?.food, me.x, me.y, me.z);
         }
         let start = Instant::now();
         let did = act::act(bot, &w, &fence, a).await;
@@ -119,4 +126,28 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         }
     }
     Ok(())
+}
+
+/// 背包裡哪一種東西突然多了一大堆，和多了幾個
+fn gift(had: &BTreeMap<&'static str, i32>, now: &BTreeMap<&'static str, i32>) -> Option<(&'static str, i32)> {
+    now.iter().map(|(&k, n)| (k, n - had.get(k).unwrap_or(&0))).filter(|g| g.1 > GIFT).max_by_key(|g| g.1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_when_someone_hands_it_a_pile() {
+        let bag = |b: &[(&'static str, i32)]| b.iter().copied().collect::<BTreeMap<_, _>>();
+        let had = bag(&[("cobblestone", 65), ("iron_ingot", 1)]);
+        // 真的發生過：一步多了 192 個鐵錠
+        assert_eq!(gift(&had, &bag(&[("cobblestone", 65), ("iron_ingot", 193)])), Some(("iron_ingot", 192)));
+        // 本來沒有的、迷你世界不認得的也算
+        assert_eq!(gift(&had, &bag(&[("cobblestone", 65), ("emerald", 64)])), Some(("emerald", 64)));
+        // 自己挖和做的，還有用掉的，不算
+        assert_eq!(gift(&had, &bag(&[("cobblestone", 57), ("oak_planks", 4), ("stick", 4), ("diamond", 8)])), None);
+        // 開場就帶著的不算
+        assert_eq!(gift(&had, &had), None);
+    }
 }

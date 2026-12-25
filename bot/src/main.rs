@@ -102,8 +102,11 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.map = map;
             }
         }
-        Event::Death(_) => {
-            println!("[{}] 死了", online(&log));
+        Event::Death(why) => {
+            // 同一次死亡會來兩個事件，只有一個可能帶著伺服器寫的死因，所以兩個都印
+            let why = why.map_or("沒有附死因".into(), |p| p.message.to_string());
+            let at = bot.position().map_or("讀不到".into(), |p| format!("{:.1} {:.1} {:.1}", p.x, p.y, p.z));
+            println!("[{}] 死了：{why}（座標 {at}）", online(&log));
             log.dead = true;
         }
         Event::Disconnect(why) => {
