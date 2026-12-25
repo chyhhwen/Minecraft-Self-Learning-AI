@@ -5,7 +5,7 @@ use azalea::ecs::{entity::Entity, query::{Or, QueryFilter, With}};
 use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Chicken, Cow, CustomName, Pig, Sheep}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
-use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
+use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}}, tags::blocks as tag};
 use azalea::{BlockPos, EntityRef, Vec3, world::WorldName};
 use mc_self_learn::world::*;
 use std::collections::HashMap;
@@ -68,7 +68,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     w.dir = facing(bot.direction()?.y_rot());
     w.hp = bot.health()?.ceil() as i32;
     w.food = bot.hunger()?.food as i32;
-    w.inv = bag(bot)?;
+    (w.inv, w.left) = (bag(bot)?, left(bot)?);
     Ok(())
 }
 
@@ -126,6 +126,21 @@ pub fn bag(bot: &Client) -> azalea::Result<[u32; ITEMS]> {
         if let Some(k) = item(i.kind()) { n[k] += i.count() as u32; }
     }
     Ok(n)
+}
+
+/// 木鎬、石鎬、鐵鎬各還能用幾次
+fn left(bot: &Client) -> azalea::Result<[u32; 3]> {
+    let menu = bot.menu()?;
+    let mut n = [0; 3];
+    for i in &menu.slots()[menu.player_slots_range()] {
+        if let Some(k @ WOOD_PICK..=IRON_PICK) = item(i.kind()) { n[k - WOOD_PICK] += uses(i); }
+    }
+    Ok(n)
+}
+/// 一個工具還能用幾次
+fn uses(i: &ItemStack) -> u32 {
+    let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
+    (most - i.get_component::<Damage>().map_or(0, |d| d.amount)).max(0) as u32
 }
 
 /// 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡
@@ -265,6 +280,15 @@ mod tests {
             let w = seen(world(put));
             let got = draw(&w);
             assert!(got == want, "{name}\n要：\n{want}\n得到：\n{got}");
+        }
+    }
+
+    /// 新的鎬能用幾次要跟迷你世界寫的一樣，磨損要扣掉
+    #[test]
+    fn tools_wear_out() {
+        for (k, kind) in [ItemKind::WoodenPickaxe, ItemKind::StonePickaxe, ItemKind::IronPickaxe].into_iter().enumerate() {
+            assert_eq!(uses(&kind.into()), USES[k], "{kind:?}");
+            assert_eq!(uses(&ItemStack::from(kind).with_component(Damage { amount: 9 })), USES[k] - 9, "{kind:?}");
         }
     }
 

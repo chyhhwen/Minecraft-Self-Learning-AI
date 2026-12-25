@@ -20,8 +20,8 @@ const UNSEEN: usize = 8; const ODD: usize = 9; const STALE: usize = 10;
 const DEEP: [i32; 5] = [i32::MAX, i32::MIN, 50, 16, -50];
 const FIND: [Block; 5] = [Block::Tree, Block::Stone, Block::Coal, Block::Iron, Block::Diamond];
 
-/// 每種東西最近的多遠、物品數量、達成過的里程碑、血、飽食、時間、高度、離地面多深、幾點、怪物多近、有沒有封住
-pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 10;
+/// 每種東西最近的多遠、物品數量、達成過的里程碑、血、飽食、時間、高度、離地面多深、幾點、怪物多近、有沒有封住、三種鎬各還能用幾次
+pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 13;
 pub type Obs = Vec<(u16, f32)>;
 
 /// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
@@ -140,14 +140,14 @@ pub fn next(w: &World, near: &Near, can: u32, t: usize) -> Option<(usize, bool)>
                 None => more(near.explore(w)),
             }
         }
-        6 if i[WOOD_PICK] == 0 && wood >= 3 + stick + bench => {
+        6 if w.left[0] == 0 && wood >= 3 + stick + bench => {
             if ok(8) { last(8) }
             else if stick > 0 { more(planks(i, 2).or(Some(6))) }
             else if !w.near(Block::Table) { more(bring(w, near, can, Block::Table)) }
             else { more(planks(i, 3)) }
         }
-        7 if i[STONE_PICK] == 0 && i[COBBLE] >= 3 && wood >= stick + bench => tool(w, near, can, 9),
-        9 if i[IRON_PICK] == 0 && i[INGOT] >= 3 && wood >= stick + bench => tool(w, near, can, 12),
+        7 if w.left[1] <= USES[1] && i[COBBLE] >= 3 && wood >= stick + bench => tool(w, near, can, 9),
+        9 if w.left[2] == 0 && i[INGOT] >= 3 && wood >= stick + bench => tool(w, near, can, 12),
         8 if i[ORE] >= 1 && i[COAL] >= 1 && (near.0[FURNACE].is_some() || i[COBBLE] >= 8 && wood >= bench) => {
             if ok(11) { last(11) } else { more(bring(w, near, can, Block::Furnace)) }
         }
@@ -223,6 +223,7 @@ pub fn observe(w: &World, near: &Near, o: &mut Obs) {
         o.push((p + 8, 4.0 / (4.0 + far as f32)));
     }
     if w.sealed() { o.push((p + 9, 1.0)); }
+    for k in 0..3 { if w.left[k] > 0 { o.push((p + 10 + k as u16, w.left[k] as f32 / USES[k] as f32)); } }
 }
 
 #[cfg(test)]

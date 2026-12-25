@@ -72,7 +72,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         see::update(bot, &fence, &mut w)?;
         if w.inv != had {
             had = w.inv;
-            let bag: Vec<String> = (0..ITEMS).filter(|&i| had[i] > 0).map(|i| format!("{}×{}", ITEM_NAMES[i], had[i])).collect();
+            let bag: Vec<String> = (0..ITEMS).filter(|&i| had[i] > 0).map(|i| match i {
+                WOOD_PICK..=IRON_PICK => format!("{}×{}（還能用 {} 次）", ITEM_NAMES[i], had[i], w.left[i - WOOD_PICK]),
+                _ => format!("{}×{}", ITEM_NAMES[i], had[i]),
+            }).collect();
             println!("        背包：{}", if bag.is_empty() { "空的".into() } else { bag.join(" ") });
         }
         // 可能是別人的東西：帶著會弄丟，成績也不準，所以不玩了

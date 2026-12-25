@@ -1,6 +1,6 @@
 //! 迷你世界：48×48 格、有高度的方塊世界，合成配方和礦的深度照 Java 版。
 //! `World` 是 AI 知道的事，`bot/` 也用它；`Sim` 是訓練時真正的世界。
-//! 刻意簡化：沒有洞穴和岩漿，工具不會壞；怪物只在晚上的地面上出現。
+//! 刻意簡化：沒有洞穴和岩漿；怪物只在晚上的地面上出現。
 use crate::task::Near;
 use crate::rng::Rng;
 use std::collections::HashMap;
@@ -44,6 +44,8 @@ pub const LOG: usize = 0; pub const PLANK: usize = 1; pub const STICK: usize = 2
 pub const COBBLE: usize = 3; pub const COAL: usize = 4; pub const ORE: usize = 5;
 pub const INGOT: usize = 6; pub const DIAMOND: usize = 7;
 pub const WOOD_PICK: usize = 8; pub const STONE_PICK: usize = 9; pub const IRON_PICK: usize = 10;
+/// 木鎬、石鎬、鐵鎬各能用幾次。挖一塊算一次，打一下算兩次
+pub const USES: [u32; 3] = [59, 131, 250];
 pub const DIRT: usize = 11;
 
 /// 背包裡有過就算達成的里程碑：（物品, 里程碑）。放工作台、放熔爐、吃東西看不出來，要另外記
@@ -86,6 +88,8 @@ pub struct World {
     pub hp: i32, pub food: i32,
     /// 做了幾個動作，和遊戲裡過了幾 tick
     pub steps: u32, pub ticks: u32,
+    /// 木鎬、石鎬、鐵鎬各還能用幾次，有兩把就加起來
+    pub left: [u32; 3],
     /// 現在幾點：0 天亮，12000 太陽下山，24000 又天亮
     pub clock: u32,
     /// 附近的怪物
@@ -140,7 +144,7 @@ impl World {
     pub fn blank() -> Self {
         let c = SIZE as i32 / 2;
         World {
-            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], inv: [0; ITEMS], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
+            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
             floor: None, roof: None, sealable: false, mouth: None, mine: vec![], trail: vec![],
             cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; SIZE * SIZE],
         }
@@ -176,22 +180,24 @@ impl World {
         (-RADIUS..=RADIUS).any(|dy| (-RADIUS..=RADIUS).any(|dx| self.at(self.x + dx, self.y + dy) == b))
     }
     pub fn can_mine(&self, b: Block) -> bool {
-        let tier = if self.inv[IRON_PICK] > 0 { 3 } else if self.inv[STONE_PICK] > 0 { 2 }
-            else if self.inv[WOOD_PICK] > 0 { 1 } else { 0 };
-        match b {
-            Block::Tree | Block::Dirt => true,
-            Block::Stone | Block::Coal => tier >= 1,
-            Block::Iron => tier >= 2,
-            Block::Diamond => tier >= 3,
-            _ => false,
-        }
+        matches!(b, Block::Tree | Block::Dirt) || self.pick(b).is_some()
     }
+    /// 挖 b 要用哪一把鎬：手上最好的，不夠好就挖不了
+    fn pick(&self, b: Block) -> Option<usize> {
+        let need = match b { Block::Stone | Block::Coal => 0, Block::Iron => 1, Block::Diamond => 2, _ => return None };
+        self.best().filter(|&k| k >= need)
+    }
+    /// 手上最好的鎬，打怪和打牛也用它
+    fn best(&self) -> Option<usize> { (0..3).rev().find(|&k| self.left[k] > 0) }
+    /// 第 k 種鎬還能用幾次，把數跟著算
+    pub fn own(&mut self, k: usize, left: u32) { (self.left[k], self.inv[WOOD_PICK + k]) = (left, left.div_ceil(USES[k])); }
+    fn wear(&mut self, k: Option<usize>, n: u32) { if let Some(k) = k { self.own(k, self.left[k].saturating_sub(n)); } }
 
-    /// 挖掉一個方塊要幾 tick，包括瞄準和等伺服器。土和木頭用手，石頭和礦用最好的鎬
+    /// 挖掉一個方塊要幾 tick，包括瞄準和等伺服器。土和木頭用手
     fn dig(&self, b: Block) -> u32 {
-        let pick = if self.inv[IRON_PICK] > 0 { 6 } else if self.inv[STONE_PICK] > 0 { 4 } else { 2 };
         let deep = if self.z < 0 { 45 } else { 0 }; // 0 以下是深板岩，更硬
-        9 + match b { Block::Dirt => 18, Block::Tree => 66, Block::Stone => (45 + deep) / pick, _ => (90 + deep) / pick }
+        let hard = match b { Block::Dirt => return 27, Block::Tree => return 75, Block::Stone => 45, _ => 90 } + deep;
+        9 + self.pick(b).map_or(hard * 10 / 3, |k| hard / [2, 4, 6][k])
     }
 
     /// 動作 a 要花幾 tick。走路是用 Azalea 的物理引擎量的，挖掘和燒製照 Java 版，其他照 `bot/` 等幾 tick 算。
@@ -306,13 +312,13 @@ impl World {
             i[LOG] >= 1,
             i[PLANK] >= 2,
             i[PLANK] >= 4 && put,
-            table && i[PLANK] >= 3 && i[STICK] >= 2 && i[WOOD_PICK] == 0,
-            table && i[COBBLE] >= 3 && i[STICK] >= 2 && i[STONE_PICK] == 0,
+            table && i[PLANK] >= 3 && i[STICK] >= 2 && self.left[0] == 0,
+            table && i[COBBLE] >= 3 && i[STICK] >= 2 && self.left[1] <= USES[1], // 可以多帶一把
             table && i[COBBLE] >= 8 && put,
             self.near(Block::Furnace) && i[ORE] >= 1 && i[COAL] >= 1,
-            table && i[INGOT] >= 3 && i[STICK] >= 2 && i[IRON_PICK] == 0,
+            table && i[INGOT] >= 3 && i[STICK] >= 2 && self.left[2] == 0,
             self.floor.is_some_and(|b| self.can_mine(b)),
-            self.roof.map_or(self.fill(), |b| self.can_mine(b)),
+            self.roof.map_or(self.fill(), |b| self.can_mine(b) || b == Block::Stone && self.left == [0; 3]), // 鎬全壞了，用手也要挖得出去
             self.sealable && self.fill(),
             true,
         ];
@@ -483,10 +489,13 @@ impl Sim {
 
     /// 帶著上一場的東西開始
     pub fn packed(mut self) -> Self {
-        for (item, most) in [(LOG, 4), (PLANK, 9), (STICK, 5), (COBBLE, 64), (COAL, 6), (INGOT, 3), (IRON_PICK, 1), (DIRT, 20)] {
+        for (item, most) in [(LOG, 4), (PLANK, 9), (STICK, 5), (COBBLE, 64), (COAL, 6), (INGOT, 3), (DIRT, 20)] {
             self.w.inv[item] = self.rng.below(most + 1) as u32;
         }
-        (self.w.inv[WOOD_PICK], self.w.inv[STONE_PICK]) = (1, 1);
+        for k in 0..3 {
+            let left = 1 + self.rng.below(USES[k] as usize) as u32;
+            self.w.own(k, if k == 2 && self.rng.below(2) == 0 { 0 } else { left });
+        }
         for (item, goal) in HAD { self.w.goals[goal] = self.w.inv[item] > 0; }
         self
     }
@@ -574,9 +583,14 @@ impl Sim {
         self.land.changed.insert((self.w.x, self.w.y, z), Some(b));
     }
 
+    fn make(&mut self, k: usize) { self.w.own(k, self.w.left[k] + USES[k]); }
+
     /// 拿到方塊掉的東西
     fn take(&mut self, b: Block) -> f32 {
         self.body.tired += DIG;
+        let pick = self.w.pick(b);
+        if b == Block::Stone && pick.is_none() { return 0.0; } // 用手挖石頭，什麼都不會掉
+        self.w.wear(pick, 1);
         let (item, goal) = match b {
             Block::Tree => (LOG, 0), Block::Stone => (COBBLE, 5), Block::Coal => (COAL, 7),
             Block::Iron => (ORE, 9), Block::Diamond => (DIAMOND, 12),
@@ -606,7 +620,9 @@ impl Sim {
             }
             4 if foe => {
                 // 沒有劍，用最好的鎬打；打中會退一格
-                let hit = if i[IRON_PICK] > 0 { 4 } else if i[STONE_PICK] > 0 { 3 } else if i[WOOD_PICK] > 0 { 2 } else { 1 };
+                let k = self.w.best();
+                self.w.wear(k, 2);
+                let hit = k.map_or(1, |k| k as i32 + 2);
                 let m = self.mobs.iter_mut().find(|m| (m.foe.x, m.foe.y) == (fx, fy) && (m.foe.z - z).abs() <= 1).unwrap();
                 m.hp -= hit;
                 let (bx, by) = (2 * fx - x, 2 * fy - y);
@@ -619,6 +635,8 @@ impl Sim {
                 self.w.food = (self.w.food + 6).min(20);
                 self.body.full = (self.body.full + 3.6).min(self.w.food as f32);
                 self.body.tired += HIT * 3.0;
+                let k = self.w.best();
+                self.w.wear(k, 6); // 大約打三下
                 let p = self.random_grass();
                 self.cows[c] = p;
                 self.reach(13)
@@ -630,8 +648,8 @@ impl Sim {
             },
             5 => { i[LOG] -= 1; i[PLANK] += 4; self.reach(1) }
             6 => { i[PLANK] -= 2; i[STICK] += 4; self.reach(2) }
-            8 => { i[PLANK] -= 3; i[STICK] -= 2; i[WOOD_PICK] = 1; self.reach(4) }
-            9 => { i[COBBLE] -= 3; i[STICK] -= 2; i[STONE_PICK] = 1; self.reach(6) }
+            8 => { i[PLANK] -= 3; i[STICK] -= 2; self.make(0); self.reach(4) }
+            9 => { i[COBBLE] -= 3; i[STICK] -= 2; self.make(1); self.reach(6) }
             7 | 10 => {
                 let (n, item, b, goal) = if a == 7 { (4, PLANK, Block::Table, 3) } else { (8, COBBLE, Block::Furnace, 8) };
                 i[item] -= n;
@@ -639,7 +657,7 @@ impl Sim {
                 self.reach(goal)
             }
             11 => { i[ORE] -= 1; i[COAL] -= 1; i[INGOT] += 1; self.reach(10) }
-            12 => { i[INGOT] -= 3; i[STICK] -= 2; i[IRON_PICK] = 1; self.reach(11) }
+            12 => { i[INGOT] -= 3; i[STICK] -= 2; self.make(2); self.reach(11) }
             DOWN => {
                 self.w.mouth.get_or_insert(z);
                 self.land.changed.insert((x, y, z - 1), None);
@@ -731,7 +749,7 @@ mod tests {
         assert!(!can(&s, DOWN), "空手挖不了石頭");
         s.w.inv[DIRT] = 0;
         assert!(!can(&s, UP), "沒有東西墊不起來");
-        s.w.inv[WOOD_PICK] = 1;
+        s.w.own(0, 59);
         for _ in 0..3 { s.step(DOWN); }
         assert_eq!((s.w.z, s.w.inv[COBBLE], s.w.mouth), (58, 3, Some(63)), "挖第一格還走得出去，不算在洞裡");
         s.w.inv[COBBLE] = 6;
@@ -754,7 +772,7 @@ mod tests {
     #[test]
     fn climbs_around_water() {
         let mut s = flat();
-        s.w.inv[WOOD_PICK] = 1;
+        s.w.own(0, 59);
         for _ in 0..12 { s.step(DOWN); }
         (s.w.inv[COBBLE], s.w.inv[DIRT]) = (64, 0);
         for z in 55..60 { for (x, y) in [(18, 20), (22, 20), (20, 18), (20, 22)] { put(&mut s, x, y, z, Some(Block::Water)); } }
@@ -806,12 +824,42 @@ mod tests {
     fn digging_takes_time() {
         let mut w = flat().w;
         assert_eq!(w.dig(Block::Dirt) - 9, 18);
-        w.inv[WOOD_PICK] = 1;
+        w.own(0, 59);
         assert_eq!(w.dig(Block::Stone) - 9, 22);
-        w.inv[IRON_PICK] = 1;
+        w.own(2, 250);
         assert_eq!(w.dig(Block::Stone) - 9, 7);
         w.z = -10;
         assert_eq!(w.dig(Block::Diamond) - 9, 22);
+        w.left = [0; 3];
+        assert_eq!(w.dig(Block::Stone) - 9, 300, "用手挖深板岩要 15 秒");
+    }
+
+    /// 鐵鎬挖 250 塊就壞，壞了換石鎬；石鎬可以多帶一把；全壞了只能用手往上挖，挖了什麼都沒有
+    #[test]
+    fn pickaxes_break() {
+        let mut s = flat();
+        (s.w.inv[COBBLE], s.w.inv[STICK]) = (9, 9);
+        put(&mut s, 21, 20, 64, Some(Block::Table));
+        for more in [true, true, false] {
+            assert_eq!(can(&s, 9), more, "已經有 {} 把", s.w.inv[STONE_PICK]);
+            if more { s.step(9); }
+        }
+        s.w.own(2, 250);
+        for n in 0..250 + 131 * 2 {
+            assert_eq!(s.w.left, [0, 262 - n.max(250) as u32 + 250, 250 - n.min(250) as u32]);
+            put(&mut s, 20, 19, 64, Some(Block::Stone));
+            s.step(4);
+        }
+        assert_eq!((s.w.left, s.w.inv[STONE_PICK], s.w.inv[IRON_PICK]), ([0; 3], 0, 0));
+        put(&mut s, 20, 19, 64, Some(Block::Stone));
+        put(&mut s, 20, 20, 66, Some(Block::Stone));
+        assert!(!can(&s, 4) && can(&s, UP));
+        let had = s.w.inv;
+        s.step(UP);
+        assert!(s.w.roof.is_none() && s.w.inv == had);
+        s.w.own(0, 59);
+        for b in [Block::Dirt, Block::Tree] { put(&mut s, 20, 19, 64, Some(b)); s.step(4); }
+        assert_eq!(s.w.left[0], 59, "土和木頭用手");
     }
 
     #[test]
