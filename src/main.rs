@@ -34,7 +34,7 @@ fn train(millions: u64, seed: u64) -> std::io::Result<()> {
     let mut csv = String::from("steps,goals,length,seconds\n");
     ppo::train(&mut net, millions * 1_000_000, seed, threads, |s, g, l, n| {
         let sec = t.elapsed().as_secs_f32();
-        println!("{:6.2} 百萬步  里程碑 {g:5.2}/{GOALS}  存活 {l:5.0} 步  {:.0} 步/秒", s as f32 / 1e6, s as f32 / sec);
+        println!("{:6.2} 百萬步  里程碑 {g:5.2}/{GOALS}  存活 {l:5.0} 秒  {:.0} 步/秒", s as f32 / 1e6, s as f32 / sec);
         csv += &format!("{s},{g:.3},{l:.0},{sec:.0}\n");
         n.save(MODEL).expect("模型存檔失敗");
         fs::write("runs/log.csv", &csv).expect("紀錄存檔失敗");
@@ -48,7 +48,7 @@ fn eval(games: u64) -> std::io::Result<()> {
     println!("{games} 個訓練沒看過的世界\n亂按     練過");
     for g in 0..GOALS { println!("{:5.1}%  {:5.1}%  {}", r.rate[g] * 100.0, n.rate[g] * 100.0, GOAL_NAMES[g]); }
     println!("{:5.2}   {:5.2}   平均里程碑（滿分 {GOALS}）", r.mean, n.mean);
-    println!("{:5.0}   {:5.0}   平均存活步數（上限 {MAX_STEPS}）", r.steps, n.steps);
+    println!("{:5.0}   {:5.0}   平均活了幾秒（上限 {}）", r.secs, n.secs, MAX_TICKS / 20);
     println!("{:5.1}%  {:5.1}%  活到最後", r.alive * 100.0, n.alive * 100.0);
     Ok(())
 }
@@ -63,8 +63,9 @@ fn replay(seed: u64) -> std::io::Result<()> {
         let w = &s.w;
         let d: Vec<String> = (0..SIZE * SIZE).filter(|&i| kind(w, i) != kind(&prev.w, i)).map(|i| format!("[{i},{}]", kind(w, i))).collect();
         let c: Vec<String> = w.cows.iter().map(|c| format!("[{},{}]", c.0, c.1)).collect();
+        let m: Vec<String> = w.foes.iter().map(|f| format!("[{},{}]", f.x, f.y)).collect();
         let g: Vec<u8> = w.goals.iter().map(|&g| g as u8).collect();
-        format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}],{task},{}]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), d.join(","), w.z)
+        format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}],{task},{},[{}],{}]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), d.join(","), w.z, m.join(","), w.clock)
     };
     let mut frames = vec![frame(&old, &old, -1, -1)];
     let end = ppo::play(Some(&net), seed, |s, a, t| { frames.push(frame(s, &old, a as i32, t as i32)); old = s.clone(); }).w;

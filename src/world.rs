@@ -1,6 +1,6 @@
 //! 迷你世界：48×48 格、有高度的方塊世界，合成配方和礦的深度照 Java 版。
 //! `World` 是 AI 知道的事，`bot/` 也用它；`Sim` 是訓練時真正的世界。
-//! 刻意簡化：沒有洞穴、岩漿、怪物和日夜，工具不會壞，挖一下就掉，燒製不用等。
+//! 刻意簡化：沒有洞穴和岩漿，工具不會壞；怪物只在晚上的地面上出現。
 use crate::task::Near;
 use crate::rng::Rng;
 use std::collections::HashMap;
@@ -8,7 +8,8 @@ use std::collections::HashMap;
 pub const SIZE: usize = 48;
 pub const RADIUS: i32 = 4;
 const VIEW: i32 = 2 * RADIUS + 1;
-pub const MAX_STEPS: u32 = 1500;
+/// 一場最多幾 tick，一秒是 20
+pub const MAX_TICKS: u32 = 15 * 60 * 20;
 /// 一個世界最多幾隻牛。也可能一隻都沒有，AI 要學會找不到就先做別的
 const COWS: usize = 14;
 
@@ -20,12 +21,12 @@ const COWS: usize = 14;
 pub enum Block { Grass, Tree, Water, Stone, Coal, Iron, Diamond, Table, Furnace, Path, Dirt, Wall }
 pub const COW: u8 = 11;
 
-pub const ACTIONS: usize = 15;
+pub const ACTIONS: usize = 17;
 pub const ACTION_NAMES: [&str; ACTIONS] = [
     "往上", "往下", "往左", "往右", "挖／攻擊", "合成木板", "合成木棒", "放工作台",
-    "合成木鎬", "合成石鎬", "放熔爐", "燒鐵錠", "合成鐵鎬", "往腳下挖", "墊高",
+    "合成木鎬", "合成石鎬", "放熔爐", "燒鐵錠", "合成鐵鎬", "往腳下挖", "墊高", "封住頭頂", "等",
 ];
-pub const DOWN: usize = 13; pub const UP: usize = 14;
+pub const DOWN: usize = 13; pub const UP: usize = 14; pub const CAP: usize = 15; pub const WAIT: usize = 16;
 /// 上下左右各走一步的位移
 pub const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
 
@@ -35,14 +36,21 @@ pub const GOAL_NAMES: [&str; GOALS] = [
     "挖到煤", "放熔爐", "挖到鐵礦", "燒出鐵錠", "合成鐵鎬", "挖到鑽石", "吃到食物",
 ];
 
-pub const ITEMS: usize = 11;
+pub const ITEMS: usize = 12;
 pub const ITEM_NAMES: [&str; ITEMS] = [
-    "原木", "木板", "木棒", "鵝卵石", "煤", "鐵礦", "鐵錠", "鑽石", "木鎬", "石鎬", "鐵鎬",
+    "原木", "木板", "木棒", "鵝卵石", "煤", "鐵礦", "鐵錠", "鑽石", "木鎬", "石鎬", "鐵鎬", "土",
 ];
 pub const LOG: usize = 0; pub const PLANK: usize = 1; pub const STICK: usize = 2;
 pub const COBBLE: usize = 3; pub const COAL: usize = 4; pub const ORE: usize = 5;
 pub const INGOT: usize = 6; pub const DIAMOND: usize = 7;
 pub const WOOD_PICK: usize = 8; pub const STONE_PICK: usize = 9; pub const IRON_PICK: usize = 10;
+pub const DIRT: usize = 11;
+
+/// 背包裡有過就算達成的里程碑：（物品, 里程碑）。放工作台、放熔爐、吃東西看不出來，要另外記
+pub const HAD: [(usize, usize); 11] = [
+    (LOG, 0), (PLANK, 1), (STICK, 2), (WOOD_PICK, 4), (COBBLE, 5), (STONE_PICK, 6),
+    (COAL, 7), (ORE, 9), (INGOT, 10), (IRON_PICK, 11), (DIAMOND, 12),
+];
 
 /// 走進一根柱子會踩在哪個高度的方塊上：平走 -1、往下走一格 -2、往上跳一格 0。走不進去就沒有。
 /// at(0) 是腳的高度，at(1) 是頭，at(-1) 是地板；None 是身體可以穿過去
@@ -75,15 +83,25 @@ pub struct World {
     /// 腳的高度
     pub z: i32,
     pub dir: usize,
-    pub hp: i32, pub food: i32, pub steps: u32,
+    pub hp: i32, pub food: i32,
+    /// 做了幾個動作，和遊戲裡過了幾 tick
+    pub steps: u32, pub ticks: u32,
+    /// 現在幾點：0 天亮，12000 太陽下山，24000 又天亮
+    pub clock: u32,
+    /// 附近的怪物
+    pub foes: Vec<Foe>,
     pub inv: [u32; ITEMS],
     pub goals: [bool; GOALS],
     /// 現在視野裡的牛。真遊戲裡豬、羊、雞也算
     pub cows: Vec<(i32, i32)>,
+    /// 找食物找了幾 tick 都沒看到牛，和到第幾 tick 以前先不要再找
+    sought: u32, rest: u32,
     /// 往腳下挖可以挖掉的方塊，不能挖就沒有
     floor: Option<Block>,
     /// 頭頂那格，沒東西就是 None
     roof: Option<Block>,
+    /// 頭頂空著，而且旁邊有方塊可以貼著放，封得起來
+    sealable: bool,
     /// 從哪個高度開始往下挖的。回到這裡就是回到地面
     pub mouth: Option<i32>,
     /// 自己墊的鵝卵石在哪裡。只有這些可以挖回來，別的可能是別人蓋的
@@ -109,13 +127,21 @@ struct Cell {
 /// 牆頂和崖底，上下幾格以內看得到
 const SCAN: i32 = 5;
 
+/// 怪物分三種：近戰（殭屍、蜘蛛）、射箭（骷髏）、會爆炸（苦力怕）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind { Melee, Archer, Creeper }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Foe { pub kind: Kind, pub x: i32, pub y: i32, pub z: i32 }
+/// 怪物幾格以內看得到
+pub const SIGHT: i32 = 16;
+
 impl World {
     /// 什麼都還沒看過，站在正中間
     pub fn blank() -> Self {
         let c = SIZE as i32 / 2;
         World {
-            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, inv: [0; ITEMS], goals: [false; GOALS], cows: vec![],
-            floor: None, roof: None, mouth: None, mine: vec![], trail: vec![],
+            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], inv: [0; ITEMS], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
+            floor: None, roof: None, sealable: false, mouth: None, mine: vec![], trail: vec![],
             cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; SIZE * SIZE],
         }
     }
@@ -139,8 +165,12 @@ impl World {
     }
     /// 走得進去，也放得下東西
     pub fn free(&self, x: i32, y: i32) -> bool {
-        matches!(self.at(x, y), Block::Grass | Block::Path) && !self.cows.contains(&(x, y))
+        matches!(self.at(x, y), Block::Grass | Block::Path) && !self.cows.contains(&(x, y)) && !self.foe_at(x, y)
     }
+    /// 那一格站著怪物，高度也差不多
+    pub fn foe_at(&self, x: i32, y: i32) -> bool { self.foes.iter().any(|f| (f.x, f.y) == (x, y) && (f.z - self.z).abs() <= 1) }
+    /// 晚上，怪物會在地面上出現
+    pub fn night(&self) -> bool { (13188..22812).contains(&self.clock) }
     pub fn front(&self) -> (i32, i32) { (self.x + DIRS[self.dir].0, self.y + DIRS[self.dir].1) }
     pub fn near(&self, b: Block) -> bool {
         (-RADIUS..=RADIUS).any(|dy| (-RADIUS..=RADIUS).any(|dx| self.at(self.x + dx, self.y + dy) == b))
@@ -154,6 +184,36 @@ impl World {
             Block::Iron => tier >= 2,
             Block::Diamond => tier >= 3,
             _ => false,
+        }
+    }
+
+    /// 挖掉一個方塊要幾 tick，包括瞄準和等伺服器。土和木頭用手，石頭和礦用最好的鎬
+    fn dig(&self, b: Block) -> u32 {
+        let pick = if self.inv[IRON_PICK] > 0 { 6 } else if self.inv[STONE_PICK] > 0 { 4 } else { 2 };
+        let deep = if self.z < 0 { 45 } else { 0 }; // 0 以下是深板岩，更硬
+        9 + match b { Block::Dirt => 18, Block::Tree => 66, Block::Stone => (45 + deep) / pick, _ => (90 + deep) / pick }
+    }
+
+    /// 動作 a 要花幾 tick。走路是用 Azalea 的物理引擎量的，挖掘和燒製照 Java 版，其他照 `bot/` 等幾 tick 算。
+    /// bot 玩完會印出真的花多久，差太多就改這裡
+    pub fn ticks(&self, a: usize) -> u32 {
+        match a {
+            0..=3 => {
+                let (x, y) = (self.x + DIRS[a].0, self.y + DIRS[a].1);
+                if !self.free(x, y) { return 2; }
+                match self.from(x, y, self.z).unwrap().1 - self.z { 0 => 10, 1 => 14, _ => 15 }
+            }
+            4 if self.foe_at(self.front().0, self.front().1) => 17, // 打一下，等武器冷卻
+            4 if self.cows.contains(&self.front()) => 80,
+            4 => { let (x, y) = self.front(); let b = self.at(x, y); self.dig(b) + if b == Block::Dirt { 0 } else { 6 } } // 掉的東西要等一下才撿得起來
+            5 | 6 => 12,
+            7 | 10 => 25, // 先合成，再放
+            11 => 215,
+            DOWN => 10 + self.dig(self.floor.unwrap()),
+            UP => self.roof.map_or(13, |b| self.dig(b)),
+            CAP => 10,
+            WAIT => 20,
+            _ => 18, // 要開工作台
         }
     }
 
@@ -176,6 +236,8 @@ impl World {
             && [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| at(x + d.0, y + d.1, z + d.2) == Some(Block::Water));
         self.roof = at(0, 0, 2).map(|b| if wet(0, 0, 2) { Block::Water } else { b });
         self.floor = at(0, 0, -1).filter(|_| !wet(0, 0, -1) && at(0, 0, -2).is_some());
+        self.sealable = at(0, 0, 2).is_none() && DIRS.iter().any(|&(x, y)| at(x, y, 2).is_some_and(|b| b != Block::Water));
+        if self.roof == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z + 2)) { self.roof = Some(Block::Stone); }
         if self.floor == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z - 1)) { self.floor = Some(Block::Stone); }
         for y in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
             if !Self::inside(self.x + x, self.y + y) { continue; }
@@ -206,14 +268,33 @@ impl World {
             }
         }
     }
+    /// 記下視野裡的牛
+    pub fn see_cows(&mut self, cows: Vec<(i32, i32)>) {
+        if !cows.is_empty() { (self.sought, self.rest) = (0, 0); }
+        self.cows = cows;
+    }
+    /// 又花了幾 tick 找食物。找 2 分鐘都沒看到牛，接下來 5 分鐘先做別的
+    pub fn seek(&mut self, ticks: u32) {
+        self.sought += ticks;
+        if self.sought >= 2400 && self.cows.is_empty() { (self.sought, self.rest) = (0, self.ticks + 6000); }
+    }
+    /// 這附近大概沒有牛，先不要找
+    pub fn barren(&self) -> bool { self.ticks < self.rest }
+    /// 在地下，頭頂也封著
+    pub fn sealed(&self) -> bool { self.mouth.is_some() && self.roof.is_some() }
     pub fn skip(&self, x: i32, y: i32) -> bool { Self::inside(x, y) && self.cells[y as usize * SIZE + x as usize].skip > self.steps }
-    /// 往上墊之前呼叫：頭頂是空的，才會在現在站的地方放一塊
-    pub fn pillar(&mut self) { if self.roof.is_none() { self.mine.push((self.x, self.y, self.z)); } }
+    /// 往上墊或封住頭頂之前呼叫：記住自己放的鵝卵石。土不用記，本來就可以挖
+    pub fn put(&mut self, a: usize) {
+        if self.inv[DIRT] > 0 { return; }
+        if a == CAP { self.mine.push((self.x, self.y, self.z + 2)); } else if self.roof.is_none() { self.mine.push((self.x, self.y, self.z)); }
+    }
+    /// 有東西可以墊
+    fn fill(&self) -> bool { self.inv[DIRT] + self.inv[COBBLE] >= 1 }
     /// 從這裡一直往上墊會被擋住，要換個地方
     pub fn lid(&self) -> bool { self.cell(self.x, self.y).is_some_and(|c| c.lid) }
 
     /// 現在能做的動作，等同西洋棋的「合法走法」。移動永遠可以（撞牆就只轉向）。
-    pub fn legal(&self) -> u16 {
+    pub fn legal(&self) -> u32 {
         let i = &self.inv;
         let (fx, fy) = self.front();
         let table = self.near(Block::Table);
@@ -221,7 +302,7 @@ impl World {
         let put = self.free(fx, fy) && self.from(fx, fy, self.z).is_some_and(|f| f.1 >= self.z);
         let ok = [
             true, true, true, true,
-            self.cows.contains(&(fx, fy)) || self.can_mine(self.at(fx, fy)),
+            self.foe_at(fx, fy) || self.cows.contains(&(fx, fy)) || self.can_mine(self.at(fx, fy)),
             i[LOG] >= 1,
             i[PLANK] >= 2,
             i[PLANK] >= 4 && put,
@@ -231,9 +312,11 @@ impl World {
             self.near(Block::Furnace) && i[ORE] >= 1 && i[COAL] >= 1,
             table && i[INGOT] >= 3 && i[STICK] >= 2 && i[IRON_PICK] == 0,
             self.floor.is_some_and(|b| self.can_mine(b)),
-            self.roof.map_or(i[COBBLE] >= 1, |b| self.can_mine(b)),
+            self.roof.map_or(self.fill(), |b| self.can_mine(b)),
+            self.sealable && self.fill(),
+            true,
         ];
-        ok.iter().enumerate().fold(0, |m, (k, &b)| m | (b as u16) << k)
+        ok.iter().enumerate().fold(0, |m, (k, &b)| m | (b as u32) << k)
     }
 
     /// 四周 9×9 每一格是哪一種，牛是 COW。給人看的
@@ -253,6 +336,8 @@ pub struct Sim {
     pub done: bool,
     /// 所有的牛
     pub cows: Vec<(i32, i32)>,
+    body: Body,
+    mobs: Vec<Mob>,
     land: Land,
     rng: Rng,
 }
@@ -262,6 +347,38 @@ struct Land {
     /// 每根柱子原本的地面高度，和上面有沒有樹或水
     top: Vec<(i32, Option<Block>)>,
     seed: u64,
+}
+
+/// 肚子餓的規則，照 Java 版
+#[derive(Clone)]
+struct Body {
+    /// 飽和度：先扣這個，扣完才扣飽食
+    full: f32,
+    /// 累了多少，滿 4 扣一點。走路不會累
+    tired: f32,
+    /// 離上次回血或扣血幾 tick
+    wait: u32,
+}
+impl Default for Body { fn default() -> Self { Body { full: 5.0, tired: 0.0, wait: 0 } } }
+const JUMP: f32 = 0.05; const DIG: f32 = 0.005; const HIT: f32 = 0.1;
+
+impl Body {
+    /// 過一 tick。飽食 18 以上每 4 秒回 1 點血，全滿又有飽和度就更快；飽食 0 每 4 秒扣 1 點，簡單難度剩 10 點就停
+    fn tick(&mut self, hp: &mut i32, food: &mut i32) {
+        if self.tired > 4.0 {
+            self.tired -= 4.0;
+            if self.full > 0.0 { self.full = (self.full - 1.0).max(0.0); } else { *food = (*food - 1).max(0); }
+        }
+        self.wait += 1;
+        let (every, heal, cost) = match *food {
+            20 if *hp < 20 && self.full > 0.0 => (10, 1, 6.0),
+            18.. if *hp < 20 => (80, 1, 6.0),
+            0 if *hp > 10 => (80, -1, 0.0),
+            0 => (80, 0, 0.0),
+            _ => { self.wait = 0; return; }
+        };
+        if self.wait >= every { self.wait = 0; *hp += heal; self.tired += cost; }
+    }
 }
 
 /// 0 到 1 的平滑雜訊，cell 是起伏的大小
@@ -285,7 +402,26 @@ const TRUNK: i32 = 5;
 const SOIL: i32 = 3;
 const BEDROCK: i32 = -60;
 
+/// 世界裡的一隻怪物。step：再幾 tick 走下一格；wait：再幾 tick 能打，苦力怕是已經嘶嘶幾 tick；
+/// lost：幾 tick 沒看到人，超過 5 秒就不追了
+#[derive(Clone, Copy)]
+struct Mob { foe: Foe, hp: i32, step: i32, wait: i32, lost: i32 }
+/// 一天幾 tick
+pub const DAY: u32 = 24000;
+
 impl Land {
+    /// 怪物從高度 z 走進這一格會站在哪個高度：上一格以內、下三格以內
+    fn stand(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        if !World::inside(x, y) { return None; }
+        (-3..=1).rev().map(|d| z + d).find(|&z| self.at(x, y, z).is_none() && self.at(x, y, z + 1).is_none() && self.at(x, y, z - 1).is_some_and(|b| b != Block::Water))
+    }
+    /// 兩點中間沒有方塊擋住
+    fn sees(&self, a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+        let d = (b.0 - a.0, b.1 - a.1, b.2 - a.2);
+        let n = d.0.abs().max(d.1.abs()).max(d.2.abs());
+        let at = |a: i32, d: i32, i: i32| (a as f32 + d as f32 * i as f32 / n as f32).round() as i32;
+        (1..n).all(|i| self.at(at(a.0, d.0, i), at(a.1, d.1, i), at(a.2, d.2, i)).is_none())
+    }
     fn top(&self, x: i32, y: i32) -> (i32, Option<Block>) { self.top[y as usize * SIZE + x as usize] }
     /// 牛站得住的地方
     fn meadow(&self, x: i32, y: i32) -> bool {
@@ -326,9 +462,12 @@ impl Sim {
                 (64 + (steep * (big[i] + small[i] * 0.35)) as i32, on)
             }).collect();
             if top.iter().filter(|t| t.1 == Some(Block::Tree)).count() < 15 { continue; }
-            let mut s = Sim { w: World::blank(), done: false, cows: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
+            let mut s = Sim { w: World::blank(), done: false, cows: vec![], body: Body::default(), mobs: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
             (s.w.x, s.w.y) = s.random_grass();
             s.w.z = s.land.top(s.w.x, s.w.y).0;
+            // 真的開場不一定吃飽，一半的世界隨機
+            if s.rng.below(2) == 0 { (s.w.hp, s.w.food) = (6 + s.rng.below(15) as i32, 3 + s.rng.below(18) as i32); }
+            s.w.clock = s.rng.below(DAY as usize) as u32;
             for _ in 0..s.rng.below(COWS + 1) { let p = s.random_grass(); s.cows.push(p); }
             s.look();
             return s;
@@ -342,22 +481,107 @@ impl Sim {
         }
     }
 
+    /// 帶著上一場的東西開始
+    pub fn packed(mut self) -> Self {
+        for (item, most) in [(LOG, 4), (PLANK, 9), (STICK, 5), (COBBLE, 64), (COAL, 6), (INGOT, 3), (IRON_PICK, 1), (DIRT, 20)] {
+            self.w.inv[item] = self.rng.below(most + 1) as u32;
+        }
+        (self.w.inv[WOOD_PICK], self.w.inv[STONE_PICK]) = (1, 1);
+        for (item, goal) in HAD { self.w.goals[goal] = self.w.inv[item] > 0; }
+        self
+    }
+
     fn look(&mut self) {
         let (x, y, z, land) = (self.w.x, self.w.y, self.w.z, &self.land);
         self.w.look(|dx, dy, dz| land.at(x + dx, y + dy, z + dz));
-        self.w.cows = self.cows.iter().copied()
-            .filter(|c| (c.0 - x).abs() <= RADIUS && (c.1 - y).abs() <= RADIUS && (land.top(c.0, c.1).0 - z).abs() <= 1).collect();
+        self.w.foes = self.mobs.iter().map(|m| m.foe).filter(|f| (f.x - x).abs() <= SIGHT && (f.y - y).abs() <= SIGHT && (f.z - z).abs() <= SIGHT / 2).collect();
+        self.w.see_cows(self.cows.iter().copied()
+            .filter(|c| (c.0 - x).abs() <= RADIUS && (c.1 - y).abs() <= RADIUS && (land.top(c.0, c.1).0 - z).abs() <= 1).collect());
+    }
+
+    /// 怪物過一 tick：出現、曬太陽、走過來、打人。數字照 Java 版的簡單難度
+    fn mobs(&mut self) {
+        let (px, py, pz, night) = (self.w.x, self.w.y, self.w.z, self.w.night());
+        // 整個伺服器上限 70 隻，平均分在玩家四周 128 格內，這塊地大約 3 隻
+        if night && self.mobs.len() < 3 && self.rng.below(200) == 0 {
+            let (x, y) = (self.rng.below(SIZE) as i32, self.rng.below(SIZE) as i32);
+            if (x - px).pow(2) + (y - py).pow(2) >= 24 * 24 && self.land.meadow(x, y) {
+                let kind = [Kind::Melee, Kind::Melee, Kind::Archer, Kind::Creeper][self.rng.below(4)];
+                self.mobs.push(Mob { foe: Foe { kind, x, y, z: self.land.top(x, y).0 }, hp: 20, step: 0, wait: 0, lost: 100 });
+            }
+        }
+        let (mut i, mut hurt) = (0, 0);
+        while i < self.mobs.len() {
+            let Mob { mut foe, mut hp, mut step, mut wait, mut lost } = self.mobs[i];
+            let (mut dx, mut dy, dz) = (px - foe.x, py - foe.y, pz - foe.z);
+            let far = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
+            // 白天會燒起來，苦力怕不會
+            if !night && foe.kind != Kind::Creeper && self.rng.below(20) == 0 { hp -= 1; }
+            step -= 1;
+            let sees = far <= 35.0 && self.land.sees((foe.x, foe.y, foe.z + 1), (px, py, pz + 1));
+            lost = if sees && (foe.kind == Kind::Melee || far <= 16.0) { 0 } else { lost + 1 };
+            let mut go = lost < 100;
+            match foe.kind {
+                Kind::Melee => {
+                    wait = (wait - 1).max(0);
+                    let hole = (pz + 2..=foe.z).all(|z| self.land.at(px, py, z).is_none()); // 洞沒封，會掉進來
+                    if dx.abs() + dy.abs() <= 1 && (dz.abs() <= 1 || foe.z > pz && hole) { go = false; if wait == 0 { hurt += 2 + self.rng.below(2) as i32; wait = 20; } }
+                }
+                Kind::Archer => {
+                    wait = (wait - 1).max(0);
+                    if sees && far <= 15.0 { go = far > 8.0; if wait == 0 { wait = 60; if self.rng.below(10) < 7 { hurt += 2 + self.rng.below(3) as i32; } } }
+                }
+                Kind::Creeper => {
+                    if sees && far <= 3.0 { wait += 1; go = false; } else if far > 7.0 || !sees { wait = (wait - 1).max(0); } else if wait > 0 { wait += 1; }
+                    if wait >= 30 {
+                        let near = (1.0 - far / 6.0).max(0.0);
+                        let full = (near * near + near) * 21.0 + 1.0;
+                        if sees { hurt += (full / 2.0 + 1.0).min(full) as i32; }
+                        hp = 0;
+                    }
+                }
+            }
+            if lost >= 100 && step <= 0 && self.rng.below(20) == 0 { // 沒有目標就隨便走走
+                let d = DIRS[self.rng.below(4)];
+                (step, dx, dy, go) = (0, d.0, d.1, true);
+            }
+            if go && step <= 0 {
+                step = if foe.kind == Kind::Melee { 9 } else { 7 };
+                // 往比較遠的那個方向先走，擋住就換另一個
+                let (a, b) = ((dx.signum(), 0), (0, dy.signum()));
+                for (mx, my) in if dx.abs() >= dy.abs() { [a, b] } else { [b, a] } {
+                    let (x, y) = (foe.x + mx, foe.y + my);
+                    if (mx, my) == (0, 0) || (x, y) == (px, py) || self.mobs.iter().any(|m| (m.foe.x, m.foe.y) == (x, y)) { continue; }
+                    if let Some(z) = self.land.stand(x, y, foe.z) { (foe.x, foe.y, foe.z) = (x, y, z); break; }
+                }
+            }
+            if hp <= 0 { self.mobs.swap_remove(i); continue; }
+            self.mobs[i] = Mob { foe, hp, step, wait, lost };
+            i += 1;
+        }
+        if hurt > 0 { self.w.hp -= hurt; self.body.tired += HIT; }
     }
 
     fn reach(&mut self, g: usize) -> f32 {
         if self.w.goals[g] { 0.0 } else { self.w.goals[g] = true; 1.0 }
     }
 
+    /// 在自己這根柱子的高度 z 放一塊，先用土
+    fn fill(&mut self, a: usize, z: i32) {
+        self.w.put(a);
+        let (item, b) = if self.w.inv[DIRT] > 0 { (DIRT, Block::Dirt) } else { (COBBLE, Block::Wall) };
+        self.w.inv[item] -= 1;
+        self.land.changed.insert((self.w.x, self.w.y, z), Some(b));
+    }
+
     /// 拿到方塊掉的東西
     fn take(&mut self, b: Block) -> f32 {
+        self.body.tired += DIG;
         let (item, goal) = match b {
             Block::Tree => (LOG, 0), Block::Stone => (COBBLE, 5), Block::Coal => (COAL, 7),
-            Block::Iron => (ORE, 9), Block::Diamond => (DIAMOND, 12), _ => return 0.0,
+            Block::Iron => (ORE, 9), Block::Diamond => (DIAMOND, 12),
+            Block::Dirt => { self.w.inv[DIRT] += 1; return 0.0; }
+            _ => return 0.0,
         };
         self.w.inv[item] += 1;
         self.reach(goal)
@@ -367,18 +591,34 @@ impl Sim {
     pub fn step(&mut self, a: usize) -> f32 {
         debug_assert!(!self.done && self.w.legal() >> a & 1 == 1);
         let hp0 = self.w.hp;
+        let ticks = self.w.ticks(a);
         let (fx, fy) = self.w.front();
         let (x, y, z) = (self.w.x, self.w.y, self.w.z);
+        let foe = a == 4 && self.w.foe_at(fx, fy);
         let i = &mut self.w.inv;
         let r = match a {
             0..=3 => {
                 self.w.dir = a;
                 let (nx, ny) = self.w.front();
                 if self.w.free(nx, ny) { (self.w.x, self.w.y, self.w.z) = (nx, ny, self.w.from(nx, ny, z).unwrap().1); }
+                if self.w.z > z { self.body.tired += JUMP; }
+                0.0
+            }
+            4 if foe => {
+                // 沒有劍，用最好的鎬打；打中會退一格
+                let hit = if i[IRON_PICK] > 0 { 4 } else if i[STONE_PICK] > 0 { 3 } else if i[WOOD_PICK] > 0 { 2 } else { 1 };
+                let m = self.mobs.iter_mut().find(|m| (m.foe.x, m.foe.y) == (fx, fy) && (m.foe.z - z).abs() <= 1).unwrap();
+                m.hp -= hit;
+                let (bx, by) = (2 * fx - x, 2 * fy - y);
+                if let Some(bz) = self.land.stand(bx, by, m.foe.z) { (m.foe.x, m.foe.y, m.foe.z) = (bx, by, bz); }
+                self.body.tired += HIT;
                 0.0
             }
             4 => if let Some(c) = self.cows.iter().position(|&c| c == (fx, fy) && self.w.cows.contains(&c)) {
+                // 差不多兩塊生肉，真的吃要飽食 17 以下，這裡先算吃了
                 self.w.food = (self.w.food + 6).min(20);
+                self.body.full = (self.body.full + 3.6).min(self.w.food as f32);
+                self.body.tired += HIT * 3.0;
                 let p = self.random_grass();
                 self.cows[c] = p;
                 self.reach(13)
@@ -406,27 +646,29 @@ impl Sim {
                 self.w.z -= 1;
                 self.take(self.w.floor.unwrap())
             }
+            CAP => { self.fill(CAP, z + 2); 0.0 }
+            WAIT => 0.0,
             _ => match self.w.roof {
                 Some(b) => { self.land.changed.insert((x, y, z + 2), None); self.take(b) } // 頭頂有東西就先挖掉
-                None => { i[COBBLE] -= 1; self.w.pillar(); self.land.changed.insert((x, y, z), Some(Block::Wall)); self.w.z += 1; 0.0 }
+                None => { self.body.tired += JUMP; self.fill(UP, z); self.w.z += 1; 0.0 }
             },
         };
         self.w.steps += 1;
-        let w = &mut self.w;
-        if w.steps % 30 == 0 { w.food = (w.food - 1).max(0); }
-        if w.steps % 10 == 0 {
-            if w.food == 0 { w.hp -= 1; }
-            else if w.food >= 18 && w.hp < 20 { w.hp += 1; }
+        self.w.ticks += ticks;
+        for _ in 0..ticks {
+            self.w.clock = (self.w.clock + 1) % DAY;
+            self.body.tick(&mut self.w.hp, &mut self.w.food);
+            self.mobs();
         }
-        for c in 0..self.cows.len() {
-            if self.rng.below(8) == 0 {
-                let d = DIRS[self.rng.below(4)];
-                let (nx, ny) = (self.cows[c].0 + d.0, self.cows[c].1 + d.1);
-                if self.land.meadow(nx, ny) && !self.cows.contains(&(nx, ny)) && (nx, ny) != (self.w.x, self.w.y) { self.cows[c] = (nx, ny); }
-            }
-        }
+        // 牛平均 100 tick 走一格
+        for c in 0..self.cows.len() { for _ in 0..(ticks + 6) / 12 {
+            if self.rng.below(8) > 0 { continue; }
+            let d = DIRS[self.rng.below(4)];
+            let (nx, ny) = (self.cows[c].0 + d.0, self.cows[c].1 + d.1);
+            if self.land.meadow(nx, ny) && !self.cows.contains(&(nx, ny)) && (nx, ny) != (self.w.x, self.w.y) { self.cows[c] = (nx, ny); }
+        } }
         self.look();
-        self.done = self.w.hp <= 0 || self.w.steps >= MAX_STEPS;
+        self.done = self.w.hp <= 0 || self.w.ticks >= MAX_TICKS;
         r + 0.1 * (self.w.hp - hp0) as f32
     }
 }
@@ -440,6 +682,7 @@ mod tests {
         let mut s = Sim::new(1);
         s.land.top.fill((64, None));
         s.cows.clear();
+        (s.w.hp, s.w.food, s.w.clock) = (20, 20, 0);
         (s.w.x, s.w.y, s.w.z, s.w.dir) = (20, 20, 64, 0);
         s.look();
         s
@@ -486,7 +729,8 @@ mod tests {
         let mut s = flat();
         for _ in 0..SOIL { s.step(DOWN); }
         assert!(!can(&s, DOWN), "空手挖不了石頭");
-        assert!(!can(&s, UP), "沒有鵝卵石墊不起來");
+        s.w.inv[DIRT] = 0;
+        assert!(!can(&s, UP), "沒有東西墊不起來");
         s.w.inv[WOOD_PICK] = 1;
         for _ in 0..3 { s.step(DOWN); }
         assert_eq!((s.w.z, s.w.inv[COBBLE], s.w.mouth), (58, 3, Some(63)), "挖第一格還走得出去，不算在洞裡");
@@ -512,18 +756,62 @@ mod tests {
         let mut s = flat();
         s.w.inv[WOOD_PICK] = 1;
         for _ in 0..12 { s.step(DOWN); }
-        s.w.inv[COBBLE] = 64;
+        (s.w.inv[COBBLE], s.w.inv[DIRT]) = (64, 0);
         for z in 55..60 { for (x, y) in [(18, 20), (22, 20), (20, 18), (20, 22)] { put(&mut s, x, y, z, Some(Block::Water)); } }
         put(&mut s, 20, 20, 60, Some(Block::Water));
         for _ in 0..8 { crate::ppo::run(&mut s, 5, |_, _, _| {}); }
         assert_eq!(s.w.mouth, None, "還在洞裡，高度 {}", s.w.z);
     }
 
+    /// 晚上怪物靠近：躲進地下、封住頭頂，之後打不到；沒躲就會受傷
     #[test]
-    fn starving_kills() {
+    fn hides_from_monsters() {
+        for hide in [true, false] { for kind in [Kind::Melee, Kind::Archer, Kind::Creeper] {
+            let mut s = flat();
+            s.w.clock = 14000;
+            s.mobs.push(Mob { foe: Foe { kind, x: 36, y: 20, z: 64 }, hp: 20, step: 0, wait: 0, lost: 0 });
+            s.look();
+            while hide && !s.w.sealed() {
+                let a = crate::task::guard(&s.w, s.w.legal()).expect("要躲");
+                s.step(a);
+                s.mobs.truncate(1); // 只看這一隻
+            }
+            let hp = s.w.hp;
+            for _ in 0..900 { s.mobs(); s.mobs.truncate(1); }
+            assert_eq!(s.w.hp == hp, hide, "{kind:?} 躲 {hide}：血 {hp} 變 {}", s.w.hp);
+            assert!(!hide || hp >= 14, "{kind:?} 躲好之前就剩 {hp}");
+        } }
+    }
+
+    /// 走一整場不會餓；飽食 0 每 4 秒扣 1 點，剩 10 點就停；飽食 18 以上才回血，回血會變餓
+    #[test]
+    fn hunger_like_java() {
         let mut s = flat();
-        while !s.done { s.step(0); }
-        assert!(s.w.hp <= 0 && s.w.steps < MAX_STEPS);
+        while !s.done { s.w.clock = 0; s.step(0); }
+        assert_eq!((s.w.hp, s.w.food), (20, 20), "走路不耗飽食");
+
+        let after = |hp, food, ticks| {
+            let (mut b, mut hp, mut food) = (Body { full: 0.0, tired: 0.0, wait: 0 }, hp, food);
+            for _ in 0..ticks { b.tick(&mut hp, &mut food); }
+            (hp, food)
+        };
+        assert_eq!(after(20, 0, 400), (15, 0));
+        assert_eq!(after(20, 0, 4000), (10, 0));
+        assert_eq!(after(12, 17, 4000), (12, 17));
+        assert_eq!(after(12, 20, 4000), (15, 16), "回 3 點血用掉 4 點飽食");
+    }
+
+    /// 挖掘時間跟 Java 版一樣（扣掉 9 tick 的準備）：石頭用木鎬 1.15 秒、鐵鎬 0.4 秒，土用手 0.9 秒
+    #[test]
+    fn digging_takes_time() {
+        let mut w = flat().w;
+        assert_eq!(w.dig(Block::Dirt) - 9, 18);
+        w.inv[WOOD_PICK] = 1;
+        assert_eq!(w.dig(Block::Stone) - 9, 22);
+        w.inv[IRON_PICK] = 1;
+        assert_eq!(w.dig(Block::Stone) - 9, 7);
+        w.z = -10;
+        assert_eq!(w.dig(Block::Diamond) - 9, 22);
     }
 
     #[test]

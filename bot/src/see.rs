@@ -2,10 +2,10 @@
 //! 哪些動作能做、任務怎麼拆，都直接用訓練時的 `legal` 和 `task`，不抄第二份。
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::{entity::Entity, query::{Or, QueryFilter, With}};
-use azalea::entity::{Position, metadata::{AbstractAgeableBaby, Chicken, Cow, CustomName, Pig, Sheep}};
+use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Chicken, Cow, CustomName, Pig, Sheep}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
-use azalea::registry::{holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
+use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
 use azalea::{BlockPos, EntityRef, Vec3, world::WorldName};
 use mc_self_learn::world::*;
 use std::collections::HashMap;
@@ -46,10 +46,24 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
             if fence.out(p) { Some(Block::Wall) } else { cell_at(|p| world.get_block_state(p), p) }
         });
     }
-    w.cows.clear();
+    let mut seen = vec![];
     for cow in cows {
         let d = block_at(cow.position()?) - me;
-        if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { w.cows.push((w.x + d.x, w.y + d.z)); }
+        if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { seen.push((w.x + d.x, w.y + d.z)); }
+    }
+    w.see_cows(seen);
+    w.clock = crate::clock();
+    let night = w.night();
+    w.foes.clear();
+    for (foe, kind) in foes(bot)? {
+        let at = block_at(foe.position()?);
+        let d = at - me;
+        if d.x.abs() > SIGHT || d.z.abs() > SIGHT || d.y.abs() > SIGHT / 2 { continue; }
+        // 蜘蛛白天不會主動打人，沉屍白天只打水裡的人
+        if !night && matches!(foe.kind()?, EntityKind::Spider | EntityKind::CaveSpider | EntityKind::Drowned) { continue; }
+        let world = bot.world()?;
+        let world = world.read();
+        if threat(|p| world.get_block_state(p), me, at) { w.foes.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
     }
     w.dir = facing(bot.direction()?.y_rot());
     w.hp = bot.health()?.ceil() as i32;
@@ -69,6 +83,32 @@ pub fn near<F: QueryFilter>(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
     };
     found.sort_by(|a, b| a.1.total_cmp(&b.1));
     Ok(found.into_iter().map(|e| bot.entity_ref_for(e.0)).collect())
+}
+
+/// 附近的怪物，近的排前面，和算哪一種。終界使者和豬布林這些不惹就不打人，不算
+pub fn foes(bot: &Client) -> azalea::Result<Vec<(EntityRef, Kind)>> {
+    use EntityKind::*;
+    let mut all = vec![];
+    for e in near::<With<AbstractMonster>>(bot)? {
+        let kind = match e.kind()? {
+            EntityKind::Creeper => Kind::Creeper,
+            Skeleton | Stray | Bogged | Parched | Pillager | Witch => Kind::Archer,
+            Enderman | ZombifiedPiglin | Piglin => continue,
+            _ => Kind::Melee,
+        };
+        all.push((e, kind));
+    }
+    Ok(all)
+}
+
+/// 站在 foe 的怪物要不要管：在露天的地方，或中間沒有方塊擋住。
+/// 迷你世界的怪物都在地面上；關在洞穴裡的打不到人，算進去的話白天也會一直躲
+fn threat(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, foe: BlockPos) -> bool {
+    let clear = |p: BlockPos| at(p).is_none_or(space);
+    let (a, d) = (me.up(1), foe - me);
+    let n = d.x.abs().max(d.y.abs()).max(d.z.abs());
+    let part = |d: i32, i: i32| (d as f32 * i as f32 / n as f32).round() as i32;
+    (2..=SIGHT).all(|y| clear(foe.up(y))) || (1..n).all(|i| clear(a + BlockPos::new(part(d.x, i), part(d.y, i), part(d.z, i))))
 }
 
 /// 可以打來吃的動物，近的排前面。幼獸沒有肉；有名字的是別人養的
@@ -156,6 +196,7 @@ pub fn item(k: ItemKind) -> Option<usize> {
         ItemKind::WoodenPickaxe => WOOD_PICK,
         ItemKind::StonePickaxe => STONE_PICK,
         ItemKind::IronPickaxe => IRON_PICK,
+        ItemKind::Dirt | ItemKind::CoarseDirt => DIRT,
         _ if VANILLA_TAGS[items::LOGS].contains(&k) => LOG,
         _ if VANILLA_TAGS[items::PLANKS].contains(&k) => PLANK,
         _ if VANILLA_TAGS[items::COALS].contains(&k) => COAL,
@@ -225,6 +266,21 @@ mod tests {
             let got = draw(&w);
             assert!(got == want, "{name}\n要：\n{want}\n得到：\n{got}");
         }
+    }
+
+    /// 地面上的和看得到的怪物要管，關在洞穴裡的不用
+    #[test]
+    fn ignores_monsters_in_caves() {
+        use BlockKind::*;
+        let on = |put: Vec<_>, me, foe| { let at = world(put); threat(|p| Some(at(p)), me, foe) };
+        let (me, down) = (BlockPos::new(0, 0, 0), BlockPos::new(0, -3, 0));
+        let cave = |x: i32| (x..=6).flat_map(|x| [(x, -5, 0, Air), (x, -4, 0, Air)]).collect::<Vec<_>>();
+        assert!(on(vec![], me, BlockPos::new(9, 0, 4)), "平地上");
+        assert!(on(vec![], down, BlockPos::new(2, 0, 0)), "躲在地下，牠在上面");
+        assert!(on(vec![(5, 0, 0, Stone), (5, 1, 0, Stone)], me, BlockPos::new(9, 0, 0)), "牆後面，但在露天");
+        assert!(on(vec![(9, 4, 0, OakLeaves)], me, BlockPos::new(9, 0, 0)), "樹下，看得到");
+        assert!(!on(cave(3), me, BlockPos::new(5, -5, 0)), "腳下的洞穴");
+        assert!(on(cave(0), BlockPos::new(0, -5, 0), BlockPos::new(5, -5, 0)), "跟牠在同一個洞穴");
     }
 
     /// 可以往下挖的地板、旁邊有岩漿的牆
@@ -319,7 +375,7 @@ mod tests {
         use ItemKind::*;
         for (k, want) in [(OakLog, Some(LOG)), (CherryPlanks, Some(PLANK)), (Stick, Some(STICK)), (Cobblestone, Some(COBBLE)), (CobbledDeepslate, Some(COBBLE)),
             (Coal, Some(COAL)), (Charcoal, Some(COAL)), (RawIron, Some(ORE)), (IronIngot, Some(INGOT)), (ItemKind::Diamond, Some(DIAMOND)),
-            (WoodenPickaxe, Some(WOOD_PICK)), (StonePickaxe, Some(STONE_PICK)), (IronPickaxe, Some(IRON_PICK)), (Dirt, None), (Air, None)] {
+            (WoodenPickaxe, Some(WOOD_PICK)), (StonePickaxe, Some(STONE_PICK)), (IronPickaxe, Some(IRON_PICK)), (Dirt, Some(DIRT)), (Air, None)] {
             assert_eq!(item(k), want, "{k:?}");
         }
     }

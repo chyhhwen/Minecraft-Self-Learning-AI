@@ -9,7 +9,8 @@ const ENVS: usize = 128;
 const HORIZON: usize = 128;
 const EPOCHS: usize = 4;
 const BATCH: usize = 2048;
-const GAMMA: f32 = 0.997;
+/// 晚一 tick 拿到的獎勵值幾成
+const GAMMA: f32 = 0.99975;
 const LAMBDA: f32 = 0.95;
 const CLIP: f32 = 0.2;
 const LR: f32 = 5e-4;
@@ -37,7 +38,9 @@ pub fn sample(p: &[f32; TASKS], legal: u16, rng: &mut Rng) -> usize {
 pub fn run(s: &mut Sim, t: usize, mut each: impl FnMut(&Sim, usize, f32)) {
     for _ in 0..task::LIMIT {
         let Some((a, last)) = task::next(&s.w, &Near::of(&s.w, t), s.w.legal(), t) else { return };
+        let t0 = s.w.ticks;
         let r = s.step(a);
+        if t == task::COW { s.w.seek(s.w.ticks - t0); }
         each(s, a, r);
         if last || s.done { return; }
     }
@@ -50,6 +53,9 @@ fn see(w: &World, obs: &mut Obs) -> u16 {
     task::legal(w, &near, w.legal())
 }
 
+/// 訓練的世界。每四個有一個帶著上一場的東西開始，真的玩常常這樣
+fn fresh(seed: u64) -> Sim { if seed % 4 == 0 { Sim::new(seed).packed() } else { Sim::new(seed) } }
+
 /// 回傳每次選任務的紀錄，和總共走了幾步
 fn rollout(net: &Net, e: &mut Env, ended: &mut Vec<(usize, u32)>) -> (Vec<Step>, u64) {
     let mut s = Vec::with_capacity(HORIZON);
@@ -60,11 +66,12 @@ fn rollout(net: &Net, e: &mut Env, ended: &mut Vec<(usize, u32)>) -> (Vec<Step>,
         let a = net.forward(&obs, legal);
         let act = sample(&a.p, legal, &mut e.rng);
         let (mut r, mut keep) = (0.0, 1.0);
-        run(&mut e.sim, act, |_, _, x| { r += keep * x; keep *= GAMMA; steps += 1; });
+        let t0 = e.sim.w.ticks;
+        run(&mut e.sim, act, |s, _, x| { keep = GAMMA.powi((s.w.ticks - t0) as i32); r += keep * x; steps += 1; });
         let done = e.sim.done;
         if done {
-            ended.push((e.sim.w.goals.iter().filter(|&&g| g).count(), e.sim.w.steps));
-            e.sim = Sim::new(e.next_seed);
+            ended.push((e.sim.w.goals.iter().filter(|&&g| g).count(), e.sim.w.ticks / 20));
+            e.sim = fresh(e.next_seed);
             e.next_seed += ENVS as u64;
         }
         s.push(Step { obs, legal, act: act as u8, logp: a.logp[act], v: a.v, r, keep, done, adv: 0.0, ret: 0.0 });
@@ -106,12 +113,12 @@ fn grad(net: &Net, data: &[Step], idx: &[u32], mean: f32, std: f32, ent: f32, n:
     g
 }
 
-/// total：總共要走幾步。每 LOG 輪呼叫一次 report(步數, 平均里程碑, 平均存活步數, 網路)。
+/// total：總共要走幾步。每 LOG 輪呼叫一次 report(步數, 平均里程碑, 平均活了幾秒, 網路)。
 pub fn train(net: &mut Net, total: u64, seed: u64, threads: usize, mut report: impl FnMut(u64, f32, f32, &Net)) {
     let mut rng = Rng::new(seed);
     let base = TRAIN_SEED * (seed + 1);
     let mut envs: Vec<Env> = (0..ENVS).map(|i| Env {
-        sim: Sim::new(base + i as u64), rng: Rng::new(seed * 1000 + i as u64), next_seed: base + (ENVS + i) as u64,
+        sim: fresh(base + i as u64), rng: Rng::new(seed * 1000 + i as u64), next_seed: base + (ENVS + i) as u64,
     }).collect();
     let (mut m, mut v) = (vec![0f32; PARAMS], vec![0f32; PARAMS]);
     let mut t = 0;
@@ -171,11 +178,11 @@ pub fn train(net: &mut Net, total: u64, seed: u64, threads: usize, mut report: i
     }
 }
 
-pub struct Score { pub rate: [f32; GOALS], pub mean: f32, pub steps: f32, pub alive: f32 }
+pub struct Score { pub rate: [f32; GOALS], pub mean: f32, pub secs: f32, pub alive: f32 }
 
 /// 在訓練沒看過的世界（編號 0 開始）測試。net 給 None 就是亂按。
 pub fn evaluate(net: Option<&Net>, games: u64) -> Score {
-    let mut s = Score { rate: [0.0; GOALS], mean: 0.0, steps: 0.0, alive: 0.0 };
+    let mut s = Score { rate: [0.0; GOALS], mean: 0.0, secs: 0.0, alive: 0.0 };
     let threads = thread::available_parallelism().map_or(1, |n| n.get()) as u64;
     let ends: Vec<Sim> = thread::scope(|s| {
         let hs: Vec<_> = (0..threads).map(|k| s.spawn(move || (k..games).step_by(threads as usize).map(|seed| play(net, seed, |_, _, _| {})).collect::<Vec<_>>())).collect();
@@ -184,7 +191,7 @@ pub fn evaluate(net: Option<&Net>, games: u64) -> Score {
     for Sim { w, .. } in ends {
         let n = games as f32;
         for g in 0..GOALS { if w.goals[g] { s.rate[g] += 1.0 / n; s.mean += 1.0 / n; } }
-        s.steps += w.steps as f32 / n;
+        s.secs += w.ticks as f32 / 20.0 / n;
         if w.hp > 0 { s.alive += 1.0 / n; }
     }
     s

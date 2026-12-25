@@ -13,15 +13,15 @@ const OLD: u32 = 100;
 
 /// 找得到的東西，排在前面的 6 種剛好是前 6 個任務要找的
 const NEAR: usize = 11;
-const TREE: usize = 0; const COW: usize = 5; const TABLE: usize = 6; const FURNACE: usize = 7;
+const TREE: usize = 0; pub const COW: usize = 5; const TABLE: usize = 6; const FURNACE: usize = 7;
 const UNSEEN: usize = 8; const ODD: usize = 9; const STALE: usize = 10;
 
 /// 要找的方塊，和附近沒有的話要往下挖到多深。樹不用挖，石頭一直挖就有；礦照 Java 版的分布，鑽石再下去岩漿太多
 const DEEP: [i32; 5] = [i32::MAX, i32::MIN, 50, 16, -50];
 const FIND: [Block; 5] = [Block::Tree, Block::Stone, Block::Coal, Block::Iron, Block::Diamond];
 
-/// 每種東西最近的多遠、物品數量、達成過的里程碑、血、飽食、時間、高度、離地面多深
-pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 5;
+/// 每種東西最近的多遠、物品數量、達成過的里程碑、血、飽食、時間、高度、離地面多深、幾點、怪物多近、有沒有封住
+pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 10;
 pub type Obs = Vec<(u16, f32)>;
 
 /// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
@@ -95,9 +95,24 @@ impl Near {
     pub fn target(&self, w: &World) -> Option<(i32, i32)> { self.unknown(w).map(|k| self.1[k]) }
 }
 
+/// 保命規則，比任務優先。怪物貼上來就打；在地面上看到怪物就挖洞躲進去，封住頭頂。
+/// 走路比怪物慢，跑不掉。沒有危險就是 None
+pub fn guard(w: &World, can: u32) -> Option<usize> {
+    let ok = |a: usize| can >> a & 1 == 1;
+    if let Some(d) = (0..4).find(|&d| w.foe_at(w.x + DIRS[d].0, w.y + DIRS[d].1)) {
+        return Some(if w.dir == d { 4 } else { d }).filter(|&a| ok(a));
+    }
+    if w.sealed() || !danger(w, SIGHT) { return None; }
+    if w.mouth.is_some() && ok(CAP) { return Some(CAP); }
+    ok(DOWN).then_some(DOWN)
+}
+/// 幾格以內有怪物
+fn danger(w: &World, far: i32) -> bool { w.foes.iter().any(|f| (f.x - w.x).abs().max((f.y - w.y).abs()) <= far && (f.z - w.z).abs() <= 6) }
+
 /// 任務 t 的下一個動作，和做完這個動作任務算不算完成。做不了就是 None。
 /// can 是現在能做的動作，bot 會先拿掉真的做不到的
-pub fn next(w: &World, near: &Near, can: u16, t: usize) -> Option<(usize, bool)> {
+pub fn next(w: &World, near: &Near, can: u32, t: usize) -> Option<(usize, bool)> {
+    if let Some(a) = guard(w, can) { return Some((a, false)); }
     let ok = |a: usize| can >> a & 1 == 1;
     let last = |a: usize| Some((a, true));
     let more = |a: Option<usize>| a.map(|a| (a, false));
@@ -106,6 +121,8 @@ pub fn next(w: &World, near: &Near, can: u16, t: usize) -> Option<(usize, bool)>
     let stick = if i[STICK] < 2 { 2 } else { 0 };
     let bench = if table { 0 } else { 4 };
     let act = match t {
+        // 上面還有怪物就先不要出去
+        TREE | COW if w.sealed() && danger(w, 10) => return if t == COW { more(Some(WAIT)) } else { None },
         0..=5 => {
             if t < COW && !w.can_mine(FIND[t]) { return None; }
             let hit = if t == COW { w.cows.contains(&w.front()) } else { w.at(w.front().0, w.front().1) == FIND[t] };
@@ -140,7 +157,7 @@ pub fn next(w: &World, near: &Near, can: u16, t: usize) -> Option<(usize, bool)>
 }
 
 /// 石鎬和鐵鎬：先湊木棒，再到工作台旁邊做
-fn tool(w: &World, near: &Near, can: u16, make: usize) -> Option<(usize, bool)> {
+fn tool(w: &World, near: &Near, can: u32, make: usize) -> Option<(usize, bool)> {
     if can >> make & 1 == 1 { return Some((make, true)); }
     let a = if w.inv[STICK] < 2 { planks(&w.inv, 2).or(Some(6)) } else { bring(w, near, can, Block::Table) };
     a.map(|a| (a, false))
@@ -150,7 +167,7 @@ fn tool(w: &World, near: &Near, can: u16, make: usize) -> Option<(usize, bool)> 
 fn planks(i: &[u32; ITEMS], n: u32) -> Option<usize> { (i[PLANK] < n).then_some(5) }
 
 /// 讓身邊有工作台或熔爐：材料夠就放新的，不夠就走去用以前放的
-fn bring(w: &World, near: &Near, can: u16, what: Block) -> Option<usize> {
+fn bring(w: &World, near: &Near, can: u32, what: Block) -> Option<usize> {
     let i = &w.inv;
     let (put, old, enough) = match what {
         Block::Table => (7, TABLE, i[PLANK] + i[LOG] * 4 >= 4),
@@ -167,9 +184,11 @@ fn bring(w: &World, near: &Near, can: u16, what: Block) -> Option<usize> {
     (0..4).find(open).or((can >> 4 & 1 == 1).then_some(4)).or_else(|| near.explore(w))
 }
 
-/// 現在可以選的任務
-pub fn legal(w: &World, near: &Near, can: u16) -> u16 {
-    (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t)
+/// 現在可以選的任務。附近找不到牛就先不找食物，除非沒有別的可以做
+pub fn legal(w: &World, near: &Near, can: u32) -> u16 {
+    let all = (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t);
+    let rest = all & !(1 << COW);
+    if w.barren() && rest != 0 { rest } else { all }
 }
 
 /// AI 選任務的時候知道的事
@@ -193,9 +212,17 @@ pub fn observe(w: &World, near: &Near, o: &mut Obs) {
     for g in w.goals { if g { o.push((p, 1.0)); } p += 1; }
     o.push((p, w.hp as f32 / 20.0));
     o.push((p + 1, w.food as f32 / 20.0));
-    o.push((p + 2, w.steps as f32 / MAX_STEPS as f32));
+    o.push((p + 2, w.ticks as f32 / MAX_TICKS as f32));
     o.push((p + 3, w.z as f32 / 64.0));
     o.push((p + 4, w.mouth.map_or(0.0, |m| (m - w.z) as f32 / 64.0)));
+    let hour = w.clock as f32 / DAY as f32 * std::f32::consts::TAU;
+    o.push((p + 5, hour.sin()));
+    o.push((p + 6, hour.cos()));
+    if let Some(far) = w.foes.iter().map(|f| (f.x - w.x).abs().max((f.y - w.y).abs())).min() {
+        o.push((p + 7, 1.0));
+        o.push((p + 8, 4.0 / (4.0 + far as f32)));
+    }
+    if w.sealed() { o.push((p + 9, 1.0)); }
 }
 
 #[cfg(test)]
@@ -212,7 +239,7 @@ mod tests {
             s.cows.clear();
             let mut been = vec![];
             while !s.done {
-                s.w.food = 20;
+                (s.w.food, s.w.clock) = (20, 0);
                 let Some((a, _)) = next(&s.w, &Near::of(&s.w, COW), s.w.legal(), COW) else { break };
                 s.step(a);
                 been.push((s.w.x, s.w.y, s.w.z));
@@ -222,6 +249,23 @@ mod tests {
             }
         }
         assert!(back * 1000 < all, "{all} 步裡有 {back} 步在來回走");
+    }
+
+    /// 附近沒有牛：找 2 分鐘就先不能再選找食物，5 分鐘後再試；看到牛就馬上可以
+    #[test]
+    fn gives_up_on_food() {
+        let mut s = Sim::new(3);
+        s.cows.clear();
+        s.w.clock = 0;
+        s.w.see_cows(vec![]);
+        let food = |w: &World| legal(w, &Near::new(w), w.legal()) >> COW & 1 == 1;
+        while food(&s.w) { ppo::run(&mut s, COW, |_, _, _| {}); }
+        assert!((2400..3400).contains(&s.w.ticks), "找了 {} tick 才放棄", s.w.ticks);
+        let mut w = s.w.clone();
+        w.ticks += 6000;
+        assert!(food(&w), "過 5 分鐘要再試");
+        s.w.see_cows(vec![(s.w.x + 1, s.w.y)]);
+        assert!(food(&s.w), "看到牛了");
     }
 
     /// 亂選任務玩 20 場：選得到的任務一定做得了，輸入不會超出範圍
@@ -237,7 +281,7 @@ mod tests {
                 observe(w, &near, &mut o);
                 assert!(o.iter().all(|&(i, _)| (i as usize) < INPUTS));
                 let m = legal(w, &near, w.legal());
-                assert!(m >> COW & 1 == 1, "找食物永遠可以選");
+                assert!(m != 0, "永遠有任務可以選");
                 let t = loop { let t = rng.below(TASKS); if m >> t & 1 == 1 { break t; } };
                 let before = w.steps;
                 ppo::run(&mut s, t, |_, _, _| {});

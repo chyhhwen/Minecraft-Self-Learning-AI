@@ -1,24 +1,19 @@
-//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或做滿 1500 步。
-use crate::{Log, State, act, online, see};
+//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿 15 分鐘。
+use crate::{Log, State, TICKS, act, online, see};
 use azalea::prelude::*;
 use mc_self_learn::{net::Net, ppo::sample, rng::Rng, task::{self, Near, TASK_NAMES}, world::*};
-use std::{collections::BTreeMap, time::{Duration, Instant, SystemTime}};
+use std::{collections::BTreeMap, sync::atomic::Ordering::Relaxed, time::{Duration, Instant, SystemTime}};
 
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 /// 試過不行的格子要避開幾步
 const SHUT: u32 = 30;
 /// 一步裡同一種東西多出超過這麼多，就不是自己挖或做的。自己一次最多做 4 個，順路多撿幾個也不會到
 const GIFT: i32 = 16;
-/// 背包裡有過就算達成的里程碑：（物品, 里程碑）。放工作台、放熔爐、吃東西看不出來，要另外記
-const HAD: [(usize, usize); 11] = [
-    (LOG, 0), (PLANK, 1), (STICK, 2), (WOOD_PICK, 4), (COBBLE, 5), (STONE_PICK, 6),
-    (COAL, 7), (ORE, 9), (INGOT, 10), (IRON_PICK, 11), (DIAMOND, 12),
-];
 
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
-        r = game(&bot, &state) => r.map_or_else(|e| format!("玩不下去：{e}"), |_| format!("做滿 {MAX_STEPS} 步")),
+        r = game(&bot, &state) => r.map_or_else(|e| format!("玩不下去：{e}"), |_| format!("玩滿 {} 分鐘", MAX_TICKS / 1200)),
         _ = died(&state) => "死了".into(),
     };
     end(&mut state.0.lock().unwrap(), &why);
@@ -36,6 +31,9 @@ pub fn end(log: &mut Log, why: &str) {
     log.doing = format!("這場結束（{why}）");
     let got: Vec<&str> = (0..GOALS).filter(|&g| log.goals[g]).map(|g| GOAL_NAMES[g]).collect();
     println!("[{}] 這場結束：{why}，{} 步，里程碑 {}/{GOALS}：{}", online(log), log.steps, got.len(), got.join("、"));
+    for (a, (n, real, mini)) in log.spent.iter().enumerate().filter(|s| s.1.0 > 0) {
+        println!("        {} {n} 次，平均 {} tick，迷你世界算 {} tick", ACTION_NAMES[a], real / n, mini / n);
+    }
 }
 
 async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -49,9 +47,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut w = World::blank(); // 這場看過的地方都記在這裡
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
-    for step in 0..=MAX_STEPS {
+    let begin = TICKS.load(Relaxed);
+    for step in 0.. {
         // 打牛留下的肉，餓了就吃
-        if hungry {
+        if hungry && (w.foes.is_empty() || w.sealed()) {
             match act::eat(bot).await {
                 Ok(ate) => state.0.lock().unwrap().goals[13] |= ate,
                 Err(e) => { println!("        {e}，這場不再試"); hungry = false; }
@@ -67,7 +66,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             if bot.health()? <= 4. { return Err("快淹死了，先離線".into()); }
         }
         let me = see::block_at(bot.position()?);
-        (w.x, w.y, w.z, w.steps) = (me.x - home.x + c, me.z - home.z + c, me.y, step);
+        (w.x, w.y, w.z) = (me.x - home.x + c, me.z - home.z + c, me.y);
+        (w.steps, w.ticks) = (step, TICKS.load(Relaxed) - begin);
         if !World::inside(w.x, w.y) { return Err("被帶到活動範圍外面了".into()); }
         see::update(bot, &fence, &mut w)?;
         if w.inv != had {
@@ -82,7 +82,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         {
             let mut log = state.0.lock().unwrap();
             for (item, goal) in HAD { log.goals[goal] |= had[item] > 0; }
-            if step == MAX_STEPS { break; }
+            if w.ticks >= MAX_TICKS { break; }
             (w.goals, log.steps) = (log.goals, step + 1);
         }
         // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有肉就先當作吃過，不然會一直殺牛
@@ -107,16 +107,21 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         {
             let mut log = state.0.lock().unwrap();
             log.doing = format!("{}：{}", TASK_NAMES[t], ACTION_NAMES[a]);
-            println!("[{}] 第 {} 步  {}  血 {:.1} 飽食 {} 座標 {} {} {}", online(&log), step + 1, log.doing, bot.health()?, bot.hunger()?.food, me.x, me.y, me.z);
+            println!("[{}] 第 {} 步  {}  血 {:.1} 飽食 {} 座標 {} {} {} 時間 {}{}", online(&log), step + 1, log.doing, bot.health()?, bot.hunger()?.food, me.x, me.y, me.z, w.clock, if w.foes.is_empty() { String::new() } else { format!(" 怪物 {} 隻", w.foes.len()) });
         }
-        let start = Instant::now();
+        let (start, t0) = (Instant::now(), TICKS.load(Relaxed));
         let did = act::act(bot, &w, &fence, a).await;
         let mut log = state.0.lock().unwrap();
+        if t == task::COW { w.seek(TICKS.load(Relaxed) - t0); }
         no = 0;
+        if did.is_ok() {
+            let (n, real, mini) = &mut log.spent[a];
+            (*n, *real, *mini) = (*n + 1, *real + TICKS.load(Relaxed) - t0, *mini + w.ticks(a));
+        }
         match did {
             Ok(()) if a == 7 => log.goals[3] = true,
             Ok(()) if a == 10 => log.goals[8] = true,
-            Ok(()) if a == UP => w.pillar(),
+            Ok(()) if a == UP || a == CAP => w.put(a),
             Ok(()) => {}
             Err(f) => {
                 println!("        沒做成（{:.1} 秒）：{}", start.elapsed().as_secs_f32(), f.why);

@@ -10,9 +10,10 @@ mod see;
 mod web;
 
 use azalea::prelude::*;
-use azalea::protocol::address::{ResolvedAddr, ServerAddr};
+use azalea::protocol::{address::{ResolvedAddr, ServerAddr}, packets::game::ClientboundGamePacket};
+use azalea::registry::data::WorldClock;
 use azalea::{DefaultPlugins, app::PluginGroup, bot::DefaultBotPlugins, logging::LogPlugin};
-use mc_self_learn::world::GOALS;
+use mc_self_learn::world::{ACTIONS, DAY, GOALS};
 use std::collections::BTreeMap;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex, atomic::{AtomicU32, Ordering::Relaxed}};
@@ -22,6 +23,10 @@ use std::time::{Duration, Instant};
 const LOCAL: &str = "127.0.0.1";
 /// 遊戲時鐘走了幾下
 static TICKS: AtomicU32 = AtomicU32::new(0);
+/// 伺服器說的時間，減掉那時的 TICKS。伺服器還沒說就當成中午
+static CLOCK: AtomicU32 = AtomicU32::new(6000);
+/// 現在幾點：0 天亮，12000 太陽下山
+fn clock() -> u32 { CLOCK.load(Relaxed).wrapping_add(TICKS.load(Relaxed)) % DAY }
 
 #[derive(Clone, Component, Default)]
 struct State(Arc<Mutex<Log>>);
@@ -31,6 +36,8 @@ struct Log {
     since: Option<Instant>, ticks: u32, last: String, map: String,
     /// 這幾個是 AI 在玩的時候才有
     doing: String, steps: u32, goals: [bool; GOALS], fence: see::Fence, dead: bool, over: bool,
+    /// 每種動作做成幾次、真的花了幾 tick、迷你世界算幾 tick
+    spent: [(u32, u32, u32); ACTIONS],
 }
 
 #[tokio::main]
@@ -72,6 +79,11 @@ fn resolve(server: &str) -> ResolvedAddr {
 
 async fn handle(bot: Client, event: Event, state: State) {
     if let Event::Tick = event { TICKS.fetch_add(1, Relaxed); }
+    if let Event::Packet(p) = &event && let ClientboundGamePacket::SetTime(t) = &**p {
+        if let Some(c) = t.clock_updates.get(&WorldClock::Overworld) {
+            CLOCK.store((c.total_ticks % DAY as u64) as u32 + DAY - TICKS.load(Relaxed) % DAY, Relaxed);
+        }
+    }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {

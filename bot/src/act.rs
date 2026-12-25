@@ -43,7 +43,7 @@ pub async fn act(bot: &Client, w: &World, fence: &Fence, a: usize) -> Result<(),
 
 /// 照規則可以、但真的做不到的動作：工作台或熔爐點不到；前面比較低，放下去會變成地板，AI 看不到；
 /// 前面有火把、花這類東西，要先弄壞才放得下，那可能是別人放的
-pub fn cannot(bot: &Client, w: &World) -> azalea::Result<u16> {
+pub fn cannot(bot: &Client, w: &World) -> azalea::Result<u32> {
     let mut m = 0;
     if station(bot, w, Block::Table)?.is_none() { m |= 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12; }
     if station(bot, w, Block::Furnace)?.is_none() { m |= 1 << 11; }
@@ -60,7 +60,7 @@ pub fn cannot(bot: &Client, w: &World) -> azalea::Result<u16> {
 fn spot(bot: &Client, w: &World, a: usize) -> azalea::Result<Option<BlockPos>> {
     Ok(match a {
         0..=3 => Some(front(bot, a)?),
-        4 if w.cows.contains(&w.front()) => None, // 牛會跑，不是那一格的問題
+        4 if w.cows.contains(&w.front()) || w.foe_at(w.front().0, w.front().1) => None, // 牠們會跑，不是那一格的問題
         4 | 7 | 10 => Some(front(bot, w.dir)?),
         8 | 9 | 12 => station(bot, w, Block::Table)?,
         11 => station(bot, w, Block::Furnace)?,
@@ -77,6 +77,7 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
             walk(bot, to.up(ground(bot, to)?.ok_or("前面走不過去")? + 1)).await
         }
         0..=3 => Ok(()), // 前面有東西就只轉身，面向最後一起轉
+        4 if w.foe_at(x, y) => fight(bot, front(bot, w.dir)?).await,
         4 if w.cows.contains(&(x, y)) => hunt(bot, fence, front(bot, w.dir)?).await,
         4 => dig(bot, fence, to()?, w.at(x, y)).await,
         5 => craft(bot, items::PLANKS, None).await,
@@ -95,6 +96,8 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
         11 => smelt(bot, to()?).await,
         DOWN => down(bot).await,
         UP => up(bot).await,
+        CAP => cap(bot).await,
+        WAIT => { bot.wait_ticks(20).await; Ok(()) }
         _ => craft(bot, ItemKind::IronPickaxe, Some(to()?)).await,
     }
 }
@@ -198,12 +201,42 @@ pub async fn down(bot: &Client) -> Try {
     Ok(())
 }
 
-/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊鵝卵石
+/// 拿著要墊的東西，跟迷你世界一樣先用土
+fn hold_fill(bot: &Client) -> Try {
+    if bot.hold(dirt()).is_err() { bot.hold(items::STONE_TOOL_MATERIALS)?; }
+    Ok(())
+}
+pub fn dirt() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt].into() }
+
+/// 封住頭頂：貼著旁邊的牆，在頭上那格放一塊
+async fn cap(bot: &Client) -> Try {
+    let me = see::block_at(bot.position()?);
+    walk(bot, me).await?;
+    let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
+    let (wall, point) = hook(&bot.world()?.read().chunks, eye, reach, me.up(2)).ok_or("頭頂旁邊沒有牆可以貼")?;
+    hold_fill(bot)?;
+    face(bot, point).await?;
+    bot.block_interact(wall);
+    for _ in 0..20 {
+        bot.wait_ticks(1).await;
+        if see::solid(block(bot, me.up(2))?).is_some() { return Ok(()); }
+    }
+    Err("伺服器沒讓它封起來".into())
+}
+/// 要在 at 放東西，可以點旁邊哪一塊、點哪裡。點的那一面要朝著 at
+fn hook(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<(BlockPos, Vec3)> {
+    DIRS.iter().map(|&(x, z)| (at + BlockPos::new(x, 0, z), at.center() + Vec3::new(x as f64 * 0.51, 0., z as f64 * 0.51))).find(|&(wall, p)| {
+        let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
+        !hit.miss && hit.block_pos == wall && hit.block_pos.offset_with_direction(hit.direction) == at
+    })
+}
+
+/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊
 pub async fn up(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
     walk(bot, at).await?;
-    bot.hold(items::STONE_TOOL_MATERIALS)?;
+    hold_fill(bot)?;
     bot.set_direction(0., 90.);
     bot.wait_ticks(2).await;
     bot.set_jumping(true);
@@ -215,6 +248,21 @@ pub async fn up(bot: &Client) -> Try {
 }
 /// 腳離開那一格了，放方塊才不會卡到自己
 fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }
+
+/// 打一下 at 那格的怪物
+async fn fight(bot: &Client, at: BlockPos) -> Try {
+    let here = |p: Vec3| { let d = see::block_at(p) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 };
+    let Some((foe, _)) = see::foes(bot)?.into_iter().find(|(e, _)| e.position().is_ok_and(here)) else { return Err("怪物走開了".into()) };
+    PICKS.iter().any(|&p| bot.hold(p).is_ok());
+    while bot.has_attack_cooldown() { bot.wait_ticks(1).await; }
+    let (eye, body) = (bot.eye_position()?, foe.position()?.up(foe.dimensions()?.height as f64 / 2.));
+    let (d, far) = (direction_looking_at(eye, body), eye.distance_to(body));
+    if far >= 3. || !reaches(bot, d, far)? { return Err("打不到怪物".into()); }
+    bot.set_direction(d.y_rot(), d.x_rot());
+    foe.attack();
+    bot.wait_ticks(1).await;
+    Ok(())
+}
 
 /// 追面前 at 那格的動物、打死、撿肉。不能挑最近的，那可能是別人圈在柵欄裡的。吃是另外一件事，餓了才吃得下
 async fn hunt(bot: &Client, fence: &Fence, at: BlockPos) -> Try {
@@ -495,6 +543,20 @@ mod tests {
             let corner = x.abs() == RADIUS && z.abs() == RADIUS;
             assert_eq!(sees(&[(x, 0, z, CraftingTable)], (x, 0, z), false), !corner, "工作台在 {x} {z}");
         } }
+    }
+
+    /// 挖下去三格深就封得住頭頂；才兩格深的話，頭上那格旁邊是空的，沒有牆可以貼
+    #[test]
+    fn caps_from_inside_a_hole() {
+        for deep in 1..=4 {
+            let mut put = vec![];
+            for y in -deep - 1..0 { for (x, z) in DIRS.into_iter().chain([(0, 0)]) {
+                put.push((x, y, z, if (x, z) != (0, 0) || y == -deep - 1 { BlockKind::Stone } else { BlockKind::Air }));
+            } }
+            let (world, feet) = (flat(&put), 70 - deep);
+            let eye = Vec3::new(8.5, feet as f64 + 1.62, 8.5);
+            assert_eq!(hook(&world.1, eye, 4.5, BlockPos::new(8, feet + 2, 8)).is_some(), deep >= 3, "{deep} 格深");
+        }
     }
 
     /// 放東西只會取代雜草，不會弄壞可能是別人放的東西
