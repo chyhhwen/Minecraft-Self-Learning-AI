@@ -26,14 +26,15 @@ pub type Obs = Vec<(u16, f32)>;
 
 /// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
 /// 只用看過的地方算；擋路的可以挖過去，算三步。不知道長怎樣的格子也算一種東西：探索就是往那裡走
-pub struct Near([Option<(u32, usize)>; NEAR]);
+/// 後面那個是最近的各在哪一格
+pub struct Near([Option<(u32, usize)>; NEAR], [(i32, i32); NEAR]);
 
 impl Near {
     pub fn new(w: &World) -> Self { Self::until(w, NEAR) }
     /// 只給任務 t 用的：要找的東西一找到就停，比較快
     pub fn of(w: &World, t: usize) -> Self { Self::until(w, if t <= COW { t } else { NEAR }) }
     fn until(w: &World, stop: usize) -> Self {
-        let mut near = [None; NEAR];
+        let (mut near, mut spot) = ([None; NEAR], [(0, 0); NEAR]);
         let mut been = [false; SIZE * SIZE];
         // 每一格最多花 3，所以排四排輪流用就會照遠近走
         let mut rows: [Vec<(i32, i32, i32, usize)>; 4] = Default::default();
@@ -46,7 +47,8 @@ impl Near {
                 if cost > 0 {
                     let Some((b, to)) = w.from(x, y, from) else {
                         // 從沒看過，或是從差很多的高度看過，不知道從這裡看是什麼
-                        near[if w.age(x, y).is_none() { UNSEEN } else { ODD }].get_or_insert((cost, first));
+                        let k = if w.age(x, y).is_none() { UNSEEN } else { ODD };
+                        if near[k].is_none() && !w.skip(x, y) { (near[k], spot[k]) = (Some((cost, first)), (x, y)); }
                         continue;
                     };
                     let (cow, age) = (w.cows.contains(&(x, y)), w.age(x, y));
@@ -55,12 +57,12 @@ impl Near {
                         Block::Tree => Some(TREE), Block::Stone => Some(1), Block::Coal => Some(2),
                         Block::Iron => Some(3), Block::Diamond => Some(4),
                         Block::Table => Some(TABLE), Block::Furnace => Some(FURNACE),
-                        _ if age.is_some_and(|a| a > OLD) => Some(STALE),
+                        _ if age.is_some_and(|a| a > OLD) && !w.skip(x, y) => Some(STALE),
                         _ => None,
                     };
                     if let Some(k) = what {
-                        near[k].get_or_insert((cost, first));
-                        if k == stop { return Near(near); }
+                        if near[k].is_none() { (near[k], spot[k]) = (Some((cost, first)), (x, y)); }
+                        if k == stop { return Near(near, spot); }
                     }
                     if cow || !matches!(b, Block::Grass | Block::Path) && !w.can_mine(b) { continue; }
                     z = to;
@@ -74,7 +76,7 @@ impl Near {
             }
             cost += 1;
         }
-        Near(near)
+        Near(near, spot)
     }
 
     /// 往那種東西走的下一個動作：前面是空的就走過去，擋著就先面向它再挖
@@ -83,11 +85,14 @@ impl Near {
         Some(if w.dir == d && !w.free(w.x + DIRS[d].0, w.y + DIRS[d].1) { 4 } else { d })
     }
     /// 在洞裡往最近的不知道的地方挖。在地面上先去沒看過的，不然會在高低差旁邊來回走
-    fn explore(&self, w: &World) -> Option<usize> {
+    fn explore(&self, w: &World) -> Option<usize> { self.go(w, self.unknown(w)?) }
+    fn unknown(&self, w: &World) -> Option<usize> {
         let cost = |k: usize| self.0[k].map_or(u32::MAX, |n| n.0);
         let first = if w.mouth.is_some() && cost(ODD) < cost(UNSEEN) { ODD } else { UNSEEN };
-        self.go(w, first).or_else(|| self.go(w, STALE)).or_else(|| self.go(w, ODD))
+        [first, STALE, ODD].into_iter().find(|&k| self.0[k].is_some())
     }
+    /// 探索正要去的那一格
+    pub fn target(&self, w: &World) -> Option<(i32, i32)> { self.unknown(w).map(|k| self.1[k]) }
 }
 
 /// 任務 t 的下一個動作，和做完這個動作任務算不算完成。做不了就是 None。
@@ -197,6 +202,27 @@ pub fn observe(w: &World, near: &Near, o: &mut Obs) {
 mod tests {
     use super::*;
     use crate::{ppo, rng::Rng};
+
+    /// 沒有牛的時候一直找食物：要到處看，不能在兩格之間來回走
+    #[test]
+    fn never_paces_back_and_forth() {
+        let (mut all, mut back) = (0, 0);
+        for seed in 0..40 {
+            let mut s = Sim::new(seed);
+            s.cows.clear();
+            let mut been = vec![];
+            while !s.done {
+                s.w.food = 20;
+                let Some((a, _)) = next(&s.w, &Near::of(&s.w, COW), s.w.legal(), COW) else { break };
+                s.step(a);
+                been.push((s.w.x, s.w.y, s.w.z));
+                let n = been.len();
+                all += 1;
+                if n > 12 && been[n - 1] != been[n - 2] && (n - 10..n).all(|i| been[i] == been[i - 2]) { back += 1; }
+            }
+        }
+        assert!(back * 1000 < all, "{all} 步裡有 {back} 步在來回走");
+    }
 
     /// 亂選任務玩 20 場：選得到的任務一定做得了，輸入不會超出範圍
     #[test]

@@ -1,6 +1,7 @@
 //! 迷你世界：48×48 格、有高度的方塊世界，合成配方和礦的深度照 Java 版。
 //! `World` 是 AI 知道的事，`bot/` 也用它；`Sim` 是訓練時真正的世界。
 //! 刻意簡化：沒有洞穴、岩漿、怪物和日夜，工具不會壞，挖一下就掉，燒製不用等。
+use crate::task::Near;
 use crate::rng::Rng;
 use std::collections::HashMap;
 
@@ -8,6 +9,7 @@ pub const SIZE: usize = 48;
 pub const RADIUS: i32 = 4;
 const VIEW: i32 = 2 * RADIUS + 1;
 pub const MAX_STEPS: u32 = 1500;
+/// 一個世界最多幾隻牛。也可能一隻都沒有，AI 要學會找不到就先做別的
 const COWS: usize = 14;
 
 /// 一個方塊，或是 AI 眼中的一根柱子。
@@ -76,7 +78,7 @@ pub struct World {
     pub hp: i32, pub food: i32, pub steps: u32,
     pub inv: [u32; ITEMS],
     pub goals: [bool; GOALS],
-    /// 現在視野裡的牛
+    /// 現在視野裡的牛。真遊戲裡豬、羊、雞也算
     pub cows: Vec<(i32, i32)>,
     /// 往腳下挖可以挖掉的方塊，不能挖就沒有
     floor: Option<Block>,
@@ -86,6 +88,8 @@ pub struct World {
     pub mouth: Option<i32>,
     /// 自己墊的鵝卵石在哪裡。只有這些可以挖回來，別的可能是別人蓋的
     mine: Vec<(i32, i32, i32)>,
+    /// 最近走過的格子，看有沒有在來回走
+    trail: Vec<(i32, i32)>,
     cells: Vec<Cell>,
 }
 /// 看過的一根柱子
@@ -99,6 +103,8 @@ struct Cell {
     seen: u32,
     /// 在洞裡從這裡往上墊過，被水或牆擋住
     lid: bool,
+    /// 到第幾步以前都不要去探索這裡
+    skip: u32,
 }
 /// 牆頂和崖底，上下幾格以內看得到
 const SCAN: i32 = 5;
@@ -109,7 +115,8 @@ impl World {
         let c = SIZE as i32 / 2;
         World {
             x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, inv: [0; ITEMS], goals: [false; GOALS], cows: vec![],
-            floor: None, roof: None, mouth: None, mine: vec![], cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false }; SIZE * SIZE],
+            floor: None, roof: None, mouth: None, mine: vec![], trail: vec![],
+            cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; SIZE * SIZE],
         }
     }
     pub fn inside(x: i32, y: i32) -> bool { (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&y) }
@@ -181,7 +188,7 @@ impl World {
             };
             // 太遠看不到的，之前記的還算數
             let old = cell.stand.filter(|s| (s - self.z).abs() > SCAN);
-            *cell = Cell { block, z: self.z, stand: stand.map(|n| self.z + n).or(old), seen: self.steps + 1, lid: cell.lid };
+            *cell = Cell { block, z: self.z, stand: stand.map(|n| self.z + n).or(old), seen: self.steps + 1, lid: cell.lid, skip: cell.skip };
         } }
         // 自己和旁邊走得過去的地方，上面都沒有東西，也是回到地面了。山坡上不一定要墊到原來那麼高
         let sky = |x: i32, y: i32| (1..=SCAN).all(|z| far(x, y, z).is_none());
@@ -190,7 +197,16 @@ impl World {
         if self.mouth.is_some() && matches!(self.roof, Some(Block::Water | Block::Wall | Block::Table | Block::Furnace)) {
             self.cells[self.y as usize * SIZE + self.x as usize].lid = true;
         }
+        // 一直回到同一格，就是換個高度看，想去的地方又變了。放棄那個地方，去別的
+        if self.trail.last() != Some(&(self.x, self.y)) {
+            self.trail.push((self.x, self.y));
+            if self.trail.len() > 40 { self.trail.remove(0); }
+            if self.trail.iter().filter(|&&p| p == (self.x, self.y)).count() >= 4 {
+                if let Some((x, y)) = Near::new(self).target(self) { self.cells[y as usize * SIZE + x as usize].skip = self.steps + 200; }
+            }
+        }
     }
+    pub fn skip(&self, x: i32, y: i32) -> bool { Self::inside(x, y) && self.cells[y as usize * SIZE + x as usize].skip > self.steps }
     /// 往上墊之前呼叫：頭頂是空的，才會在現在站的地方放一塊
     pub fn pillar(&mut self) { if self.roof.is_none() { self.mine.push((self.x, self.y, self.z)); } }
     /// 從這裡一直往上墊會被擋住，要換個地方
@@ -313,7 +329,7 @@ impl Sim {
             let mut s = Sim { w: World::blank(), done: false, cows: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
             (s.w.x, s.w.y) = s.random_grass();
             s.w.z = s.land.top(s.w.x, s.w.y).0;
-            for _ in 0..COWS { let p = s.random_grass(); s.cows.push(p); }
+            for _ in 0..s.rng.below(COWS + 1) { let p = s.random_grass(); s.cows.push(p); }
             s.look();
             return s;
         }

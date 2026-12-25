@@ -5,7 +5,7 @@ use azalea::bot::direction_looking_at;
 use azalea::container::handle::ContainerHandle;
 use azalea::core::direction::Direction;
 use azalea::ecs::query::With;
-use azalea::entity::{LookDirection, metadata::{Cow, Item, ItemItem}};
+use azalea::entity::{LookDirection, metadata::{Item, ItemItem}};
 use azalea::interact::pick::pick_block;
 use azalea::inventory::Menu;
 use azalea::mining::StopMiningBlockEvent;
@@ -77,7 +77,7 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
             walk(bot, to.up(ground(bot, to)?.ok_or("前面走不過去")? + 1)).await
         }
         0..=3 => Ok(()), // 前面有東西就只轉身，面向最後一起轉
-        4 if w.cows.contains(&(x, y)) => hunt(bot, fence).await,
+        4 if w.cows.contains(&(x, y)) => hunt(bot, fence, front(bot, w.dir)?).await,
         4 => dig(bot, fence, to()?, w.at(x, y)).await,
         5 => craft(bot, items::PLANKS, None).await,
         6 => craft(bot, ItemKind::Stick, None).await,
@@ -216,9 +216,10 @@ pub async fn up(bot: &Client) -> Try {
 /// 腳離開那一格了，放方塊才不會卡到自己
 fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }
 
-/// 追牛、打死、撿肉。吃是另外一件事，餓了才吃得下
-async fn hunt(bot: &Client, fence: &Fence) -> Try {
-    let Some(cow) = see::near::<With<Cow>>(bot)?.first().cloned() else { return Err("牛不見了".into()) };
+/// 追面前 at 那格的動物、打死、撿肉。不能挑最近的，那可能是別人圈在柵欄裡的。吃是另外一件事，餓了才吃得下
+async fn hunt(bot: &Client, fence: &Fence, at: BlockPos) -> Try {
+    let here = |p: Vec3| { let d = see::block_at(p) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 };
+    let Some(cow) = see::animals(bot)?.into_iter().find(|e| e.position().is_ok_and(here)) else { return Err("動物走開了".into()) };
     PICKS.iter().any(|&p| bot.hold(p).is_ok()); // 沒有劍，鎬打起來也比空手快
     let before = count(bot, &meat())?;
     while let (true, Ok(feet), Ok(size)) = (cow.is_alive(), cow.position(), cow.dimensions()) {
@@ -241,7 +242,10 @@ async fn hunt(bot: &Client, fence: &Fence) -> Try {
     Err("沒拿到肉".into())
 }
 
-fn meat() -> Kinds { vec![ItemKind::Beef, ItemKind::CookedBeef].into() }
+fn meat() -> Kinds {
+    use ItemKind::*;
+    vec![Beef, CookedBeef, Porkchop, CookedPorkchop, Mutton, CookedMutton, Chicken, CookedChicken].into()
+}
 pub fn has_meat(bot: &Client) -> bool { count(bot, &meat()).is_ok_and(|n| n > 0) }
 
 /// 有肉又吃得下就吃一塊，回傳有沒有吃到

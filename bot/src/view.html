@@ -573,7 +573,7 @@ function frame(t) {
 
 // ---------- 旁邊的資料
 const COL = ['#6f9f4a', '#2f5a2a', '#3d78b5', '#85878a', '#2b2c30', '#d9a679', '#5fe0e0', '#a8692f', '#4b4038', '#5d5f60', '#8a6a45', '#f3efe6'];
-const KEY = ['草地', '樹', '過不去', '石頭', '煤', '鐵礦', '鑽石', '工作台', '熔爐', '石頭地', '土牆', '牛'];
+const KEY = ['草地', '樹', '過不去', '石頭', '煤', '鐵礦', '鑽石', '工作台', '熔爐', '石頭地', '土牆', '動物'];
 const put = (id, html) => { if ($(id).shown !== html) $(id).innerHTML = $(id).shown = html; };
 const row = async (n, name, [none, half, full]) => {
   const [a, b, c] = await Promise.all([none, half, full].map(p => picture('gui/sprites/hud/' + p)));

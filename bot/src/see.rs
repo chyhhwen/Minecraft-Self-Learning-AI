@@ -1,8 +1,8 @@
 //! 把真遊戲裡看到的東西填進迷你世界的 `World`。
 //! 哪些動作能做、任務怎麼拆，都直接用訓練時的 `legal` 和 `task`，不抄第二份。
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
-use azalea::ecs::{entity::Entity, query::{QueryFilter, With}};
-use azalea::entity::{Position, metadata::Cow};
+use azalea::ecs::{entity::Entity, query::{Or, QueryFilter, With}};
+use azalea::entity::{Position, metadata::{AbstractAgeableBaby, Chicken, Cow, CustomName, Pig, Sheep}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::registry::{holder::{default::VANILLA_TAGS, tags::key::TagKey}, tags::blocks as tag};
@@ -36,7 +36,7 @@ pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
 /// 把現在看到的填進 w，以前看過的地方留著。w.x、w.y、w.z、w.steps 要先設好
 pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> {
     let me = block_at(bot.position()?);
-    let cows = near::<With<Cow>>(bot)?;
+    let cows = animals(bot)?;
     {
         let world = bot.world()?;
         let world = world.read();
@@ -69,6 +69,13 @@ pub fn near<F: QueryFilter>(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
     };
     found.sort_by(|a, b| a.1.total_cmp(&b.1));
     Ok(found.into_iter().map(|e| bot.entity_ref_for(e.0)).collect())
+}
+
+/// 可以打來吃的動物，近的排前面。幼獸沒有肉；有名字的是別人養的
+pub fn animals(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
+    let mut all = near::<Or<(With<Cow>, With<Pig>, With<Sheep>, With<Chicken>)>>(bot)?;
+    all.retain(|e| !e.get_component::<AbstractAgeableBaby>().is_some_and(|b| b.0) && !e.get_component::<CustomName>().is_some_and(|n| n.0.is_some()));
+    Ok(all)
 }
 
 /// 背包裡迷你世界認得的東西各有幾個

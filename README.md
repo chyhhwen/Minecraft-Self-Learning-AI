@@ -27,11 +27,13 @@ powershell -ExecutionPolicy Bypass -File bot/server.ps1
 cd bot
 cargo run --release
 cargo run --release -- play
+cargo run --release -- go 10 64 -20
 ```
 
 - 第一個是本機測試伺服器，只有這台電腦連得到。第一次會先下載，同意 EULA 後再執行一次。打 `stop` 關掉。
-- 第二個是 bot，兩行選一行，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
+- 第二個是 bot，三行選一行，按 Ctrl+C 結束。第一次會自動裝 nightly 並編譯，要等幾分鐘。
 - `play` 用 `runs/model.bin` 的模型，從角色現在站的地方開始，死掉或做滿 1,500 步就離線。只在起點四周 48×48 格內活動。
+- `go` 走到指定的座標就離線，被埋住會自己挖出來，泡在水裡會先游上岸。只挖起點附近的土、石頭和礦。把 `go` 換成 `way` 就只印路線。
 - **起點四周 48×48 格內不要有房子。** 原木牆它會當成樹，石頭牆、土牆會直接挖掉。
 - 它會往腳下挖很深去找石頭和礦，再用鵝卵石墊回來，地上會留下洞和石柱。
 - 平坦世界的地底只有兩層土，沒有石頭可以挖，要自己擺，或換成一般生成的世界。
@@ -49,8 +51,9 @@ cargo run --release -- play
 - `src/lib.rs`：讓 `bot/` 共用上面這些
 - `bot/src/main.rs`：連進真伺服器的 bot
 - `bot/src/see.rs`：把真的方塊分成迷你世界的種類
-- `bot/src/act.rs`：把動作做出來：走路、挖、往下挖、墊高、合成、放東西、燒、打牛
+- `bot/src/act.rs`：把動作做出來：走路、挖、往下挖、墊高、合成、放東西、燒、打動物
 - `bot/src/play.rs`：讓 AI 玩一場，每一步印「任務：動作」
+- `bot/src/go.rs`：走到指定的座標、掉進水裡游上岸
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景
 - `bot/src/web.rs`：把 bot 的狀態和四周的方塊送給瀏覽器
 - `bot/src/view.html`：看畫面的網頁
