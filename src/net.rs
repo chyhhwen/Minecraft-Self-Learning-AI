@@ -1,6 +1,6 @@
-//! 神經網路：兩層隱藏層，輸出「每個動作的分數」和「這個局面值多少」。
+//! 神經網路：兩層隱藏層，輸出「每個任務的分數」和「這個局面值多少」。
 use crate::rng::Rng;
-use crate::world::{Obs, ACTIONS, INPUTS};
+use crate::task::{Obs, INPUTS, TASKS};
 use std::io::{Error, ErrorKind, Read, Write};
 
 pub const H: usize = 192;
@@ -9,7 +9,7 @@ const B1: usize = W1 + INPUTS * H;
 const W2: usize = B1 + H;
 const B2: usize = W2 + H * H;
 const W3: usize = B2 + H;
-const OUT: usize = ACTIONS + 1;
+const OUT: usize = TASKS + 1;
 const B3: usize = W3 + OUT * H;
 pub const PARAMS: usize = B3 + OUT;
 
@@ -22,7 +22,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     s.iter().sum() // H 是 16 的倍數，不會漏
 }
 
-pub struct Act { h1: [f32; H], h2: [f32; H], pub p: [f32; ACTIONS], pub logp: [f32; ACTIONS], pub v: f32 }
+pub struct Act { h1: [f32; H], h2: [f32; H], pub p: [f32; TASKS], pub logp: [f32; TASKS], pub v: f32 }
 
 #[derive(Clone)]
 pub struct Net { pub w: Vec<f32> }
@@ -32,8 +32,8 @@ impl Net {
         let mut w = vec![0.0; PARAMS];
         for x in &mut w[W1..B1] { *x = rng.normal() * 0.1; }
         for x in &mut w[W2..B2] { *x = rng.normal() * (2.0 / H as f32).sqrt(); }
-        for x in &mut w[W3..W3 + ACTIONS * H] { *x = rng.normal() * 0.001; }
-        for x in &mut w[W3 + ACTIONS * H..B3] { *x = rng.normal() * 0.05; }
+        for x in &mut w[W3..W3 + TASKS * H] { *x = rng.normal() * 0.001; }
+        for x in &mut w[W3 + TASKS * H..B3] { *x = rng.normal() * 0.05; }
         Net { w }
     }
 
@@ -49,16 +49,16 @@ impl Net {
         }
         for x in &mut h2 { *x = x.max(0.0); }
         let out = |k: usize| dot(&h2, &w[W3 + k * H..][..H]) + w[B3 + k];
-        let mut logp = [f32::NEG_INFINITY; ACTIONS];
-        for k in 0..ACTIONS { if legal >> k & 1 == 1 { logp[k] = out(k); } }
+        let mut logp = [f32::NEG_INFINITY; TASKS];
+        for k in 0..TASKS { if legal >> k & 1 == 1 { logp[k] = out(k); } }
         let m = logp.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
         let z = m + logp.iter().map(|l| (l - m).exp()).sum::<f32>().ln();
-        let mut p = [0.0; ACTIONS];
-        for k in 0..ACTIONS { logp[k] -= z; p[k] = logp[k].exp(); }
-        Act { h1, h2, p, logp, v: out(ACTIONS) }
+        let mut p = [0.0; TASKS];
+        for k in 0..TASKS { logp[k] -= z; p[k] = logp[k].exp(); }
+        Act { h1, h2, p, logp, v: out(TASKS) }
     }
 
-    /// d：損失對 13 個動作分數和 1 個價值的微分
+    /// d：損失對每個任務分數和 1 個價值的微分
     pub fn backward(&self, o: &Obs, a: &Act, d: &[f32; OUT], g: &mut [f32]) {
         let w = &self.w;
         let mut d2 = [0f32; H];
@@ -102,7 +102,7 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::World;
+    use crate::{task, world::Sim};
 
     /// 反向傳播算出來的斜率，要跟「真的動一下參數」量到的一樣
     #[test]
@@ -110,16 +110,16 @@ mod tests {
         let mut rng = Rng::new(5);
         let mut n = Net::new(&mut rng);
         for x in &mut n.w[W3..] { *x += rng.normal() * 0.1; }
-        let w = World::new(2);
+        let w = Sim::new(2).w;
         let mut o = vec![];
-        w.observe(&mut o);
-        let legal = 0b0_0001_1011_1111u16;
+        task::observe(&w, &task::Near::new(&w), &mut o);
+        let legal = 0b11_1011_1111u16;
         let loss = |n: &Net| { let a = n.forward(&o, legal); (-a.logp[2] + a.v * 0.7) as f64 };
         let a = n.forward(&o, legal);
         let mut d = [0f32; OUT];
-        for k in 0..ACTIONS { d[k] = a.p[k]; }
+        for k in 0..TASKS { d[k] = a.p[k]; }
         d[2] -= 1.0;
-        d[ACTIONS] = 0.7;
+        d[TASKS] = 0.7;
         let mut g = vec![0f32; PARAMS];
         n.backward(&o, &a, &d, &mut g);
         let mut checked = 0;

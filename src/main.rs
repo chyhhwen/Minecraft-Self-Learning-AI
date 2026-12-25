@@ -1,4 +1,4 @@
-use mc_self_learn::{net::{self, Net}, ppo, rng, world::*};
+use mc_self_learn::{net::{self, Net}, ppo, rng, task::TASK_NAMES, world::*};
 use std::{env, fs, time::Instant};
 
 const MODEL: &str = "runs/model.bin";
@@ -55,20 +55,21 @@ fn eval(games: u64) -> std::io::Result<()> {
 
 fn replay(seed: u64) -> std::io::Result<()> {
     let net = Net::load(MODEL)?;
-    let mut old = World::new(seed);
-    let ids = |w: &World| w.map.iter().map(|&b| (b as u8).to_string()).collect::<String>();
-    let frame = |w: &World, prev: &World, act: i32| {
-        let d: Vec<String> = (0..w.map.len()).filter(|&i| w.map[i] != prev.map[i])
-            .map(|i| format!("[{i},{}]", w.map[i] as u8)).collect();
+    let mut old = Sim::new(seed);
+    // 只畫 AI 知道的，沒看過的是 c
+    let kind = |w: &World, i: usize| { let (x, y) = ((i % SIZE) as i32, (i / SIZE) as i32); w.age(x, y).map_or(12, |_| w.at(x, y) as u8) };
+    let map: String = (0..SIZE * SIZE).map(|i| format!("{:x}", kind(&old.w, i))).collect();
+    let frame = |s: &Sim, prev: &Sim, act: i32, task: i32| {
+        let w = &s.w;
+        let d: Vec<String> = (0..SIZE * SIZE).filter(|&i| kind(w, i) != kind(&prev.w, i)).map(|i| format!("[{i},{}]", kind(w, i))).collect();
         let c: Vec<String> = w.cows.iter().map(|c| format!("[{},{}]", c.0, c.1)).collect();
         let g: Vec<u8> = w.goals.iter().map(|&g| g as u8).collect();
-        format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}]]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), d.join(","))
+        format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}],{task},{}]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), d.join(","), w.z)
     };
-    let map = ids(&old);
-    let mut frames = vec![frame(&old, &old, -1)];
-    let end = ppo::play(Some(&net), seed, |w, a| { frames.push(frame(w, &old, a as i32)); old = w.clone(); });
+    let mut frames = vec![frame(&old, &old, -1, -1)];
+    let end = ppo::play(Some(&net), seed, |s, a, t| { frames.push(frame(s, &old, a as i32, t as i32)); old = s.clone(); }).w;
     let data = format!(
-        "{{seed:{seed},size:{SIZE},map:\"{map}\",actions:{ACTION_NAMES:?},goals:{GOAL_NAMES:?},items:{ITEM_NAMES:?},frames:[{}]}}",
+        "{{seed:{seed},size:{SIZE},map:\"{map}\",actions:{ACTION_NAMES:?},tasks:{TASK_NAMES:?},goals:{GOAL_NAMES:?},items:{ITEM_NAMES:?},frames:[{}]}}",
         frames.join(","));
     fs::write("runs/replay.html", include_str!("replay.html").replace("/*DATA*/null", &data))?;
     println!("runs/replay.html：世界 {seed}，{} 步，里程碑 {}/{GOALS}", end.steps, end.goals.iter().filter(|&&g| g).count());

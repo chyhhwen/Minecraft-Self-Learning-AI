@@ -29,7 +29,7 @@ const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, Ite
 /// 做動作 a。w 是 AI 選的當下看到的樣子
 pub async fn act(bot: &Client, w: &World, fence: &Fence, a: usize) -> Result<(), Fail> {
     let spot = spot(bot, w, a).unwrap_or(None);
-    let secs = match a { 0..=3 => 4, 4 => 20, 11 => 16, _ => 8 };
+    let secs = match a { 0..=3 => 4, 4 | DOWN | UP => 20, 11 => 16, _ => 8 };
     let did = tokio::time::timeout(Duration::from_secs(secs), run(bot, w, fence, a, spot)).await;
     // 不管成不成都把手腳放開，面向轉回 AI 以為的方向
     bot.walk(WalkDirection::None);
@@ -93,6 +93,8 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
         8 => craft(bot, ItemKind::WoodenPickaxe, Some(to()?)).await,
         9 => craft(bot, ItemKind::StonePickaxe, Some(to()?)).await,
         11 => smelt(bot, to()?).await,
+        DOWN => down(bot).await,
+        UP => up(bot).await,
         _ => craft(bot, ItemKind::IronPickaxe, Some(to()?)).await,
     }
 }
@@ -153,24 +155,66 @@ fn closer(me: BlockPos, to: Vec3, way: impl Fn(BlockPos) -> Option<i32>) -> Bloc
 /// 挖掉前面的方塊，把掉的東西撿起來
 async fn dig(bot: &Client, fence: &Fence, column: BlockPos, kind: Block) -> Try {
     let at = find(bot, column, kind)?.ok_or("那裡沒有東西可以挖")?;
-    let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
-    if kind != Block::Tree { PICKS.iter().any(|&p| bot.hold(p).is_ok()); } // 拿最好的鎬
-    let item = match kind { Block::Tree => LOG, Block::Stone => COBBLE, Block::Coal => COAL, Block::Iron => ORE, _ => DIAMOND };
-    let before = see::bag(bot)?[item];
-    face(bot, point).await?;
-    bot.start_mining(at);
-    bot.wait_ticks(2).await;
-    while bot.is_mining() { bot.wait_ticks(1).await; }
+    let (had, before) = (see::bag(bot)?, block(bot, at)?);
+    break_block(bot, at).await?;
+    let Some(item) = drops(kind) else { return Ok(()) };
     for t in 0..60 {
-        if see::bag(bot)?[item] > before { return Ok(()); }
+        if see::bag(bot)?[item] > had[item] { return Ok(()); }
         // 伺服器不同意的話，方塊會變回來
-        if t == 15 && find(bot, column, kind)? == Some(at) { return Err("伺服器沒讓它挖掉".into()); }
+        if t == 15 && block(bot, at)? == before { return Err("伺服器沒讓它挖掉".into()); }
         if t >= 15 { fetch(bot, fence, |k| see::item(k) == Some(item))?; }
         bot.wait_ticks(1).await;
     }
     println!("        挖掉了，但東西沒撿到");
     Ok(())
 }
+
+/// 挖了會拿到什麼。土不用撿
+fn drops(kind: Block) -> Option<usize> {
+    Some(match kind { Block::Tree => LOG, Block::Stone => COBBLE, Block::Coal => COAL, Block::Iron => ORE, Block::Diamond => DIAMOND, _ => return None })
+}
+
+/// 挖掉一個方塊
+async fn break_block(bot: &Client, at: BlockPos) -> Try {
+    let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
+    let before = block(bot, at)?;
+    // 石頭和礦拿最好的鎬；土和木頭不要用鎬，會白白磨損
+    if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
+    face(bot, point).await?;
+    bot.start_mining(at);
+    bot.wait_ticks(2).await;
+    while bot.is_mining() { bot.wait_ticks(1).await; }
+    bot.wait_ticks(4).await; // 伺服器不同意的話，方塊會變回來
+    if block(bot, at)? == before { Err("伺服器沒讓它挖掉".into()) } else { Ok(()) }
+}
+
+/// 往腳下挖一格，掉下去站好
+async fn down(bot: &Client) -> Try {
+    let at = see::block_at(bot.position()?);
+    walk(bot, at).await?; // 站在正中央才掉得下去
+    break_block(bot, at.down(1)).await?;
+    while !bot.physics()?.on_ground() || see::block_at(bot.position()?).y >= at.y { bot.wait_ticks(1).await; }
+    bot.wait_ticks(10).await; // 東西剛掉的時候撿不起來
+    Ok(())
+}
+
+/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊鵝卵石
+async fn up(bot: &Client) -> Try {
+    let at = see::block_at(bot.position()?);
+    if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
+    walk(bot, at).await?;
+    bot.hold(items::STONE_TOOL_MATERIALS)?;
+    bot.set_direction(0., 90.);
+    bot.wait_ticks(2).await;
+    bot.set_jumping(true);
+    while !clear(bot.position()?.y, at.y) { bot.wait_ticks(1).await; }
+    bot.block_interact(at.down(1));
+    bot.set_jumping(false);
+    while !bot.physics()?.on_ground() { bot.wait_ticks(1).await; }
+    if see::block_at(bot.position()?).y > at.y { Ok(()) } else { Err("伺服器沒讓它墊上去".into()) }
+}
+/// 腳離開那一格了，放方塊才不會卡到自己
+fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }
 
 /// 追牛、打死、撿肉。吃是另外一件事，餓了才吃得下
 async fn hunt(bot: &Client, fence: &Fence) -> Try {
@@ -322,6 +366,9 @@ fn block(bot: &Client, at: BlockPos) -> azalea::Result<BlockState> {
     Ok(bot.world()?.read().get_block_state(at).unwrap_or_default())
 }
 
+/// 用鎬挖才快的
+fn stony(s: BlockState) -> bool { VANILLA_TAGS[tag::MINEABLE_PICKAXE].contains(&s.into()) }
+
 /// 空氣、雜草這些，放東西會直接取代掉
 fn replaceable(s: BlockState) -> bool { VANILLA_TAGS[tag::REPLACEABLE].contains(&s.into()) }
 
@@ -333,14 +380,14 @@ fn front(bot: &Client, dir: usize) -> azalea::Result<BlockPos> {
 fn ground(bot: &Client, column: BlockPos) -> azalea::Result<Option<i32>> {
     let world = bot.world()?;
     let world = world.read();
-    Ok(see::ground(|y| world.get_block_state(column.up(y)).unwrap_or_default()))
+    Ok(mc_self_learn::world::ground(|y| see::solid(world.get_block_state(column.up(y)).unwrap_or_default())))
 }
 
 /// 這根柱子裡 AI 看到的那個方塊：先看頭的高度，再看腳
 fn find(bot: &Client, column: BlockPos, kind: Block) -> azalea::Result<Option<BlockPos>> {
     let world = bot.world()?;
     let world = world.read();
-    Ok([1, 0].map(|y| column.up(y)).into_iter().find(|&p| world.get_block_state(p).and_then(see::known) == Some(kind)))
+    Ok([1, 0].map(|y| column.up(y)).into_iter().find(|&p| world.get_block_state(p).and_then(see::solid) == Some(kind)))
 }
 
 /// 視野裡最近又點得到的工作台或熔爐
@@ -548,5 +595,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 用 Azalea 的物理引擎墊高和往下挖：跳起來放一塊，要剛好站在上面；挖掉腳下，要剛好低一格
+    #[test]
+    fn pillar_up_and_drop_down() {
+        let at = BlockPos::new(8, 70, 8);
+        let (_keep, chunks) = flat(&[(0, -2, 0, BlockKind::Stone)]);
+        // 四面都是牆，跟在洞裡一樣
+        for (x, z) in DIRS { for y in 0..4 { chunks.set_block_state(at + BlockPos::new(x, y, z), BlockKind::Stone.into()); } }
+        let land = |sim: &mut Simulation| { for t in 0..40 { tick(sim, (None, false)); if t > 2 && sim.component::<Physics>().on_ground() { return; } } panic!("沒落地"); };
+        let mut sim = Simulation::new(chunks.clone(), SimulatedPlayerBundle::new(at.center_bottom()));
+        land(&mut sim);
+        let mut t = 0;
+        while !clear(sim.position().y, at.y) { tick(&mut sim, (None, true)); t += 1; assert!(t < 12, "跳不到放得下的高度"); }
+        chunks.set_block_state(at, BlockKind::Cobblestone.into());
+        land(&mut sim);
+        assert_eq!(see::block_at(sim.position()), at.up(1));
+        for y in [0, -1] { chunks.set_block_state(at.up(y), BlockState::AIR); }
+        land(&mut sim);
+        assert_eq!(see::block_at(sim.position()), at.down(1));
     }
 }

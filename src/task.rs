@@ -1,0 +1,218 @@
+//! 任務：AI 選「去找鐵」，這裡把它拆成一個一個動作。
+//! 迷你世界和 `bot/` 都用這一份，所以真遊戲裡做的跟訓練時一樣。
+use crate::world::*;
+
+pub const TASKS: usize = 10;
+pub const TASK_NAMES: [&str; TASKS] = [
+    "找樹", "找石頭", "找煤", "找鐵礦", "找鑽石", "找食物", "做木鎬", "做石鎬", "燒鐵錠", "做鐵鎬",
+];
+/// 一個任務最多做幾步。找不到就停下來，讓 AI 重新選
+pub const LIMIT: u32 = 40;
+/// 看過超過這麼多步的地方，牛可能又走回來了，值得再去看一次
+const OLD: u32 = 100;
+
+/// 找得到的東西，排在前面的 6 種剛好是前 6 個任務要找的
+const NEAR: usize = 11;
+const TREE: usize = 0; const COW: usize = 5; const TABLE: usize = 6; const FURNACE: usize = 7;
+const UNSEEN: usize = 8; const ODD: usize = 9; const STALE: usize = 10;
+
+/// 要找的方塊，和附近沒有的話要往下挖到多深。樹不用挖，石頭一直挖就有；礦照 Java 版的分布，鑽石再下去岩漿太多
+const DEEP: [i32; 5] = [i32::MAX, i32::MIN, 50, 16, -50];
+const FIND: [Block; 5] = [Block::Tree, Block::Stone, Block::Coal, Block::Iron, Block::Diamond];
+
+/// 每種東西最近的多遠、物品數量、達成過的里程碑、血、飽食、時間、高度、離地面多深
+pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 5;
+pub type Obs = Vec<(u16, f32)>;
+
+/// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
+/// 只用看過的地方算；擋路的可以挖過去，算三步。不知道長怎樣的格子也算一種東西：探索就是往那裡走
+pub struct Near([Option<(u32, usize)>; NEAR]);
+
+impl Near {
+    pub fn new(w: &World) -> Self { Self::until(w, NEAR) }
+    /// 只給任務 t 用的：要找的東西一找到就停，比較快
+    pub fn of(w: &World, t: usize) -> Self { Self::until(w, if t <= COW { t } else { NEAR }) }
+    fn until(w: &World, stop: usize) -> Self {
+        let mut near = [None; NEAR];
+        let mut been = [false; SIZE * SIZE];
+        // 每一格最多花 3，所以排四排輪流用就會照遠近走
+        let mut rows: [Vec<(i32, i32, i32, usize)>; 4] = Default::default();
+        let mut cost = 0;
+        rows[0].push((w.x, w.y, w.z, 4));
+        while rows.iter().any(|r| !r.is_empty()) {
+            for (x, y, from, first) in std::mem::take(&mut rows[cost as usize % 4]) {
+                if std::mem::replace(&mut been[y as usize * SIZE + x as usize], true) { continue; }
+                let mut z = from;
+                if cost > 0 {
+                    let Some((b, to)) = w.from(x, y, from) else {
+                        // 從沒看過，或是從差很多的高度看過，不知道從這裡看是什麼
+                        near[if w.age(x, y).is_none() { UNSEEN } else { ODD }].get_or_insert((cost, first));
+                        continue;
+                    };
+                    let (cow, age) = (w.cows.contains(&(x, y)), w.age(x, y));
+                    let what = match b {
+                        _ if cow => Some(COW),
+                        Block::Tree => Some(TREE), Block::Stone => Some(1), Block::Coal => Some(2),
+                        Block::Iron => Some(3), Block::Diamond => Some(4),
+                        Block::Table => Some(TABLE), Block::Furnace => Some(FURNACE),
+                        _ if age.is_some_and(|a| a > OLD) => Some(STALE),
+                        _ => None,
+                    };
+                    if let Some(k) = what {
+                        near[k].get_or_insert((cost, first));
+                        if k == stop { return Near(near); }
+                    }
+                    if cow || !matches!(b, Block::Grass | Block::Path) && !w.can_mine(b) { continue; }
+                    z = to;
+                }
+                for (d, (dx, dy)) in DIRS.into_iter().enumerate() {
+                    let (x, y) = (x + dx, y + dy);
+                    if !World::inside(x, y) || been[y as usize * SIZE + x as usize] { continue; }
+                    let more = if w.from(x, y, z).is_some_and(|f| w.can_mine(f.0)) { 3 } else { 1 };
+                    rows[(cost + more) as usize % 4].push((x, y, z, if cost == 0 { d } else { first }));
+                }
+            }
+            cost += 1;
+        }
+        Near(near)
+    }
+
+    /// 往那種東西走的下一個動作：前面是空的就走過去，擋著就先面向它再挖
+    fn go(&self, w: &World, what: usize) -> Option<usize> {
+        let (_, d) = self.0[what]?;
+        Some(if w.dir == d && !w.free(w.x + DIRS[d].0, w.y + DIRS[d].1) { 4 } else { d })
+    }
+    /// 在洞裡往最近的不知道的地方挖。在地面上先去沒看過的，不然會在高低差旁邊來回走
+    fn explore(&self, w: &World) -> Option<usize> {
+        let cost = |k: usize| self.0[k].map_or(u32::MAX, |n| n.0);
+        let first = if w.mouth.is_some() && cost(ODD) < cost(UNSEEN) { ODD } else { UNSEEN };
+        self.go(w, first).or_else(|| self.go(w, STALE)).or_else(|| self.go(w, ODD))
+    }
+}
+
+/// 任務 t 的下一個動作，和做完這個動作任務算不算完成。做不了就是 None。
+/// can 是現在能做的動作，bot 會先拿掉真的做不到的
+pub fn next(w: &World, near: &Near, can: u16, t: usize) -> Option<(usize, bool)> {
+    let ok = |a: usize| can >> a & 1 == 1;
+    let last = |a: usize| Some((a, true));
+    let more = |a: Option<usize>| a.map(|a| (a, false));
+    let (i, table) = (&w.inv, near.0[TABLE].is_some());
+    let wood = i[PLANK] + i[LOG] * 4;
+    let stick = if i[STICK] < 2 { 2 } else { 0 };
+    let bench = if table { 0 } else { 4 };
+    let act = match t {
+        0..=5 => {
+            if t < COW && !w.can_mine(FIND[t]) { return None; }
+            let hit = if t == COW { w.cows.contains(&w.front()) } else { w.at(w.front().0, w.front().1) == FIND[t] };
+            match near.go(w, t) {
+                Some(4) if hit => last(4),
+                Some(a) => more(Some(a)),
+                // 樹和牛在地面上，在洞裡就先墊回去；其他的還不夠深就往下挖
+                None if (t == TREE || t == COW) && w.mouth.is_some() && ok(UP) => more(Some(UP)),
+                None if t < COW && w.z > DEEP[t] && ok(DOWN) => more(Some(DOWN)),
+                None if t == COW => more(near.explore(w).or(Some(w.dir))),
+                None => more(near.explore(w)),
+            }
+        }
+        6 if i[WOOD_PICK] == 0 && wood >= 3 + stick + bench => {
+            if ok(8) { last(8) }
+            else if stick > 0 { more(planks(i, 2).or(Some(6))) }
+            else if !w.near(Block::Table) { more(bring(w, near, can, Block::Table)) }
+            else { more(planks(i, 3)) }
+        }
+        7 if i[STONE_PICK] == 0 && i[COBBLE] >= 3 && wood >= stick + bench => tool(w, near, can, 9),
+        9 if i[IRON_PICK] == 0 && i[INGOT] >= 3 && wood >= stick + bench => tool(w, near, can, 12),
+        8 if i[ORE] >= 1 && i[COAL] >= 1 && (near.0[FURNACE].is_some() || i[COBBLE] >= 8 && wood >= bench) => {
+            if ok(11) { last(11) } else { more(bring(w, near, can, Block::Furnace)) }
+        }
+        _ => None,
+    };
+    act.filter(|&(a, _)| ok(a))
+}
+
+/// 石鎬和鐵鎬：先湊木棒，再到工作台旁邊做
+fn tool(w: &World, near: &Near, can: u16, make: usize) -> Option<(usize, bool)> {
+    if can >> make & 1 == 1 { return Some((make, true)); }
+    let a = if w.inv[STICK] < 2 { planks(&w.inv, 2).or(Some(6)) } else { bring(w, near, can, Block::Table) };
+    a.map(|a| (a, false))
+}
+
+/// 木板不到 n 片就先把原木做成木板
+fn planks(i: &[u32; ITEMS], n: u32) -> Option<usize> { (i[PLANK] < n).then_some(5) }
+
+/// 讓身邊有工作台或熔爐：材料夠就放新的，不夠就走去用以前放的
+fn bring(w: &World, near: &Near, can: u16, what: Block) -> Option<usize> {
+    let i = &w.inv;
+    let (put, old, enough) = match what {
+        Block::Table => (7, TABLE, i[PLANK] + i[LOG] * 4 >= 4),
+        _ => (10, FURNACE, i[COBBLE] >= 8),
+    };
+    // 走幾步就到的話，不用浪費材料
+    if near.0[old].is_some_and(|n| !enough || n.0 <= 10) { return near.go(w, old); }
+    if !enough { return None; }
+    if put == 7 { if let Some(a) = planks(i, 4) { return Some(a); } }
+    if put == 10 && !w.near(Block::Table) { return bring(w, near, can, Block::Table); }
+    if can >> put & 1 == 1 { return Some(put); }
+    // 前面放不下：往前面還有空位的方向走一步，走完前面就是空的
+    let open = |d: &usize| [1, 2].iter().all(|n| w.free(w.x + DIRS[*d].0 * n, w.y + DIRS[*d].1 * n));
+    (0..4).find(open).or((can >> 4 & 1 == 1).then_some(4)).or_else(|| near.explore(w))
+}
+
+/// 現在可以選的任務
+pub fn legal(w: &World, near: &Near, can: u16) -> u16 {
+    (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t)
+}
+
+/// AI 選任務的時候知道的事
+pub fn observe(w: &World, near: &Near, o: &mut Obs) {
+    o.clear();
+    let mut p = 0;
+    for n in near.0 {
+        if let Some((cost, _)) = n {
+            o.push((p, 1.0));
+            o.push((p + 1, 8.0 / (8.0 + cost as f32)));
+        }
+        p += 2;
+    }
+    for n in w.inv {
+        if n > 0 {
+            o.push((p, (n as f32 / 8.0).min(2.0)));
+            o.push((p + 1, 1.0));
+        }
+        p += 2;
+    }
+    for g in w.goals { if g { o.push((p, 1.0)); } p += 1; }
+    o.push((p, w.hp as f32 / 20.0));
+    o.push((p + 1, w.food as f32 / 20.0));
+    o.push((p + 2, w.steps as f32 / MAX_STEPS as f32));
+    o.push((p + 3, w.z as f32 / 64.0));
+    o.push((p + 4, w.mouth.map_or(0.0, |m| (m - w.z) as f32 / 64.0)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ppo, rng::Rng};
+
+    /// 亂選任務玩 20 場：選得到的任務一定做得了，輸入不會超出範圍
+    #[test]
+    fn legal_tasks_always_start() {
+        let mut o = vec![];
+        for seed in 0..20 {
+            let mut s = Sim::new(seed);
+            let mut rng = Rng::new(seed);
+            while !s.done {
+                let w = &s.w;
+                let near = Near::new(w);
+                observe(w, &near, &mut o);
+                assert!(o.iter().all(|&(i, _)| (i as usize) < INPUTS));
+                let m = legal(w, &near, w.legal());
+                assert!(m >> COW & 1 == 1, "找食物永遠可以選");
+                let t = loop { let t = rng.below(TASKS); if m >> t & 1 == 1 { break t; } };
+                let before = w.steps;
+                ppo::run(&mut s, t, |_, _, _| {});
+                assert!(s.w.steps > before, "世界 {seed}：{} 沒有動", TASK_NAMES[t]);
+            }
+        }
+    }
+}

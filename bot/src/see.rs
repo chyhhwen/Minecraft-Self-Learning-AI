@@ -1,5 +1,5 @@
 //! 把真遊戲裡看到的東西填進迷你世界的 `World`。
-//! 視野怎麼排、哪些動作能做，都直接用訓練時的 `observe` 和 `legal`，不抄第二份。
+//! 哪些動作能做、任務怎麼拆，都直接用訓練時的 `legal` 和 `task`，不抄第二份。
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::{entity::Entity, query::{QueryFilter, With}};
 use azalea::entity::{Position, metadata::Cow};
@@ -29,14 +29,25 @@ impl Fence {
 /// bot 周圍現在的樣子。上是北，右是東。里程碑和步數要玩的時候才知道，這裡不填
 pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
     let mut w = World::blank();
+    update(bot, fence, &mut w)?;
+    Ok(w)
+}
+
+/// 把現在看到的填進 w，以前看過的地方留著。w.x、w.y、w.z、w.steps 要先設好
+pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> {
     let me = block_at(bot.position()?);
+    let cows = near::<With<Cow>>(bot)?;
     {
         let world = bot.world()?;
         let world = world.read();
-        // 還沒載入的、不能去的地方都當成過不去
-        terrain(&mut w, |p| world.get_block_state(me + p).filter(|_| !fence.out(me + p)).unwrap_or(BlockKind::Water.into()));
+        // 還沒載入的、不能去的地方都當成牆：過不去，也不要挖
+        w.look(|x, y, z| {
+            let p = me + BlockPos::new(x, z, y);
+            world.get_block_state(p).filter(|_| !fence.out(p)).map_or(Some(Block::Wall), solid)
+        });
     }
-    for cow in near::<With<Cow>>(bot)? {
+    w.cows.clear();
+    for cow in cows {
         let d = block_at(cow.position()?) - me;
         if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { w.cows.push((w.x + d.x, w.y + d.z)); }
     }
@@ -44,7 +55,7 @@ pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
     w.hp = bot.health()?.ceil() as i32;
     w.food = bot.hunger()?.food as i32;
     w.inv = bag(bot)?;
-    Ok(w)
+    Ok(())
 }
 
 /// 四周的生物和掉在地上的東西，近的排前面。
@@ -80,59 +91,7 @@ fn facing(yaw: f32) -> usize {
     [1, 2, 0, 3][(yaw / 90.0).round().rem_euclid(4.0) as usize]
 }
 
-/// 填周圍 9×9 的地形。at 的座標以腳站的那格為準：東、上、南
-fn terrain(w: &mut World, at: impl Fn(BlockPos) -> BlockState) {
-    let roof = !space(at(BlockPos::new(0, 2, 0))); // 頭頂有東西就跳不起來
-    for z in -RADIUS..=RADIUS {
-        for x in -RADIUS..=RADIUS {
-            let column = |y| at(BlockPos::new(x, y, z));
-            let stuck = roof && x.abs() + z.abs() == 1 && ground(&column) == Some(0);
-            let b = match cell(&column) {
-                Block::Grass | Block::Path if stuck => Block::Water,
-                b => b,
-            };
-            w.set(w.x + x, w.y + z, b);
-        }
-    }
-}
-
-/// 一根柱子變成一格。at(0) 是腳的高度，at(1) 是頭，at(-1) 是地板
-fn cell(at: impl Fn(i32) -> BlockState) -> Block {
-    // 擋在前面的兩格裡有認得的東西就是它。礦排前面，才不會被同一柱的石頭蓋掉
-    let front = [known(at(0)), known(at(1))];
-    let order = [Block::Diamond, Block::Iron, Block::Coal, Block::Table, Block::Furnace, Block::Tree, Block::Stone];
-    if let Some(b) = order.into_iter().find(|&b| front.contains(&Some(b))) { return b; }
-    match ground(&at) {
-        Some(y) => if tagged(at(y), tag::BASE_STONE_OVERWORLD) { Block::Path } else { Block::Grass },
-        None => Block::Water, // 不認得又擋路的也算在這裡，AI 才不會去挖別人蓋的東西
-    }
-}
-
-/// 走進這根柱子會踩在哪個高度：平走 -1、往下走一格 -2、往上跳一格 0。走不進去就沒有
-pub fn ground(at: impl Fn(i32) -> BlockState) -> Option<i32> {
-    let y = if space(at(0)) && space(at(1)) {
-        [-1, -2].into_iter().find(|&y| !space(at(y)))
-    } else {
-        Some(0).filter(|_| space(at(1)) && space(at(2)))
-    };
-    y.filter(|&y| stand(at(y)))
-}
-
 fn tagged(s: BlockState, t: &TagKey<BlockKind>) -> bool { VANILLA_TAGS[t].contains(&s.into()) }
-
-/// 迷你世界認得的方塊
-pub fn known(s: BlockState) -> Option<Block> {
-    Some(match BlockKind::from(s) {
-        BlockKind::Stone | BlockKind::Deepslate => Block::Stone,
-        BlockKind::CraftingTable => Block::Table,
-        BlockKind::Furnace => Block::Furnace,
-        _ if tagged(s, tag::LOGS) => Block::Tree,
-        _ if tagged(s, tag::COAL_ORES) => Block::Coal,
-        _ if tagged(s, tag::IRON_ORES) => Block::Iron,
-        _ if tagged(s, tag::DIAMOND_ORES) => Block::Diamond,
-        _ => return None,
-    })
-}
 
 /// 水、岩漿，或是碰到會受傷、會卡住的東西
 fn harmful(s: BlockState) -> bool {
@@ -146,6 +105,26 @@ fn space(s: BlockState) -> bool { s.is_collision_shape_empty() && !harmful(s) }
 /// 可以站在上面。柵欄和牆高 1.5 格，跳不上去
 fn stand(s: BlockState) -> bool {
     !s.is_collision_shape_empty() && !harmful(s) && s.base_collision_shape().bounds().max.y <= 1.0
+}
+
+/// 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None
+pub fn solid(s: BlockState) -> Option<Block> {
+    use BlockKind::*;
+    if space(s) { return None; }
+    let k = BlockKind::from(s);
+    Some(match k {
+        Stone | Deepslate => Block::Stone,
+        CraftingTable => Block::Table,
+        Furnace => Block::Furnace,
+        _ if tagged(s, tag::LOGS) => Block::Tree,
+        _ if tagged(s, tag::COAL_ORES) => Block::Coal,
+        _ if tagged(s, tag::IRON_ORES) => Block::Iron,
+        _ if tagged(s, tag::DIAMOND_ORES) => Block::Diamond,
+        _ if !stand(s) => Block::Water,
+        Dirt | GrassBlock | CoarseDirt | RootedDirt | Podzol | Mycelium | Mud | Clay | Gravel | Sand | RedSand | SnowBlock => Block::Dirt,
+        _ if tagged(s, tag::BASE_STONE_OVERWORLD) => Block::Dirt, // 花崗岩這些掉的東西用不到，當成土挖開就好
+        _ => Block::Wall,
+    })
 }
 
 /// 背包裡的東西算迷你世界的哪一種
@@ -175,7 +154,7 @@ pub fn draw(w: &World) -> String {
                 match w.at(x, y) {
                     Block::Grass => '．', Block::Tree => '樹', Block::Water => '擋', Block::Stone => '石',
                     Block::Coal => '煤', Block::Iron => '鐵', Block::Diamond => '鑽', Block::Table => '桌',
-                    Block::Furnace => '爐', Block::Path => '路',
+                    Block::Furnace => '爐', Block::Path => '路', Block::Dirt => '土', Block::Wall => '牆',
                 }
             });
         }
@@ -188,7 +167,6 @@ pub fn draw(w: &World) -> String {
 mod tests {
     use super::*;
     use crate::scenes::{Scene, scenes};
-    use mc_self_learn::rng::Rng;
     use std::collections::HashMap;
 
     /// 平坦草地，再擺上這些方塊
@@ -200,62 +178,40 @@ mod tests {
         let at = world(column.iter().map(|&(y, k)| (0, y, 0, k)).collect());
         cell(|y| at(BlockPos::new(0, y, 0)))
     }
+    /// 東邊那根柱子換成這樣，AI 看到什麼
+    fn cell(column: impl Fn(i32) -> BlockState) -> Block {
+        let flat = world(vec![]);
+        let w = seen(|p| if (p.x, p.z) == (1, 0) { column(p.y) } else { flat(p) });
+        w.at(w.x + 1, w.y)
+    }
+    fn seen(at: impl Fn(BlockPos) -> BlockState) -> World {
+        let mut w = World::blank();
+        w.look(|x, y, z| solid(at(BlockPos::new(x, z, y))));
+        w
+    }
 
     #[test]
     fn ten_scenes() {
         assert_eq!(scenes().len(), 10);
         for Scene { name, put, want } in scenes() {
-            let mut w = World::blank();
-            terrain(&mut w, world(put));
+            let w = seen(world(put));
             let got = draw(&w);
             assert!(got == want, "{name}\n要：\n{want}\n得到：\n{got}");
         }
     }
 
-    /// 同樣的地形，從真的方塊轉過來，跟迷你世界自己看到的，AI 的輸入和能做的動作要一模一樣
+    /// 可以往下挖的地板、旁邊有岩漿的牆
     #[test]
-    fn same_input_as_training() {
-        let mut rng = Rng::new(9);
-        let mut kinds = [0; 10];
-        for seed in 0..50 {
-            let mut mini = World::new(seed);
-            mini.cows.clear();
-            for _ in 0..60 {
-                let m = mini.legal();
-                let a = loop { let k = rng.below(ACTIONS); if m >> k & 1 == 1 { break k; } };
-                mini.step(a);
-                mini.cows.clear();
-            }
-            // 這三種很少遇到，自己擺；往地圖中間擺才不會出界
-            let inward = |v: i32| if v < SIZE as i32 / 2 { 1 } else { -1 };
-            let (x, y) = (mini.x + inward(mini.x), mini.y + 2 * inward(mini.y));
-            mini.set(x, y, Block::Table);
-            mini.set(x + inward(mini.x), y, Block::Furnace);
-            mini.set(x, y + inward(mini.y), Block::Path);
-            let mut put = vec![];
-            for z in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
-                let b = mini.at(mini.x + x, mini.y + z);
-                kinds[b as usize] += 1;
-                let (y, k) = match b {
-                    Block::Grass => continue,
-                    Block::Tree => (0, BlockKind::BirchLog), Block::Water => (-1, BlockKind::Water),
-                    Block::Stone => (0, BlockKind::Stone), Block::Coal => (0, BlockKind::DeepslateCoalOre),
-                    Block::Iron => (0, BlockKind::IronOre), Block::Diamond => (0, BlockKind::DeepslateDiamondOre),
-                    Block::Table => (0, BlockKind::CraftingTable), Block::Furnace => (0, BlockKind::Furnace),
-                    Block::Path => (-1, BlockKind::Stone),
-                };
-                put.push((x, y, z, k));
-            } }
-            let mut real = World::blank();
-            (real.dir, real.hp, real.food, real.steps, real.inv, real.goals) = (mini.dir, mini.hp, mini.food, mini.steps, mini.inv, mini.goals);
-            terrain(&mut real, world(put));
-            let (mut a, mut b) = (vec![], vec![]);
-            mini.observe(&mut a);
-            real.observe(&mut b);
-            assert_eq!(a, b, "世界 {seed}");
-            assert_eq!(mini.legal(), real.legal(), "世界 {seed}");
+    fn digs_only_where_safe() {
+        use BlockKind::*;
+        let down = |put| seen(world(put)).legal() >> DOWN & 1 == 1;
+        assert!(down(vec![]), "泥土地");
+        for k in [OakPlanks, Cobblestone, OakLeaves] { assert!(!down(vec![(0, -1, 0, k)]), "{k:?} 不要挖"); }
+        for (x, y, z, k) in [(0, -2, 0, Lava), (0, -2, 0, Air), (1, -1, 0, Lava), (0, -1, 1, Water)] { assert!(!down(vec![(x, y, z, k)]), "{x} {y} {z} 是 {k:?}"); }
+        for (near, want) in [(Stone, Block::Dirt), (Lava, Block::Water)] {
+            let w = seen(world(vec![(1, 0, 0, Dirt), (1, 1, 0, Dirt), (2, 1, 0, near)]));
+            assert_eq!(w.at(w.x + 1, w.y), want, "土牆後面是 {near:?}");
         }
-        assert!(kinds.iter().all(|&n| n > 0), "每種方塊都要測到：{kinds:?}");
     }
 
     #[test]
@@ -319,9 +275,8 @@ mod tests {
 
         // 北邊高一格、東邊平的、西邊低一格
         let hill = vec![(0, 0, -1, BlockKind::Dirt), (-1, -1, 0, BlockKind::Air)];
-        for (roof, north) in [(BlockKind::Air, Block::Grass), (BlockKind::OakLeaves, Block::Water)] {
-            let mut w = World::blank();
-            terrain(&mut w, world(hill.iter().copied().chain([(0, 2, 0, roof)]).collect()));
+        for (roof, north) in [(BlockKind::Air, Block::Grass), (BlockKind::OakLeaves, Block::Dirt)] {
+            let w = seen(world(hill.iter().copied().chain([(0, 2, 0, roof)]).collect()));
             assert_eq!([w.at(w.x, w.y - 1), w.at(w.x + 1, w.y), w.at(w.x - 1, w.y)], [north, Block::Grass, Block::Grass], "頭頂是 {roof:?}");
         }
     }

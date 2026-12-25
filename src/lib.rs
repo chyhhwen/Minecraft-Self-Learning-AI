@@ -2,4 +2,5 @@
 pub mod net;
 pub mod ppo;
 pub mod rng;
+pub mod task;
 pub mod world;

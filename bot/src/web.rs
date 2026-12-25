@@ -5,7 +5,7 @@ use azalea::entity::{EntityKindComponent, LocalEntity, LookDirection, Position, 
 use azalea::entity::metadata::{AbstractAgeableBaby, AbstractCubeMobSize, ItemItem, ZombieBaby};
 use azalea::player::GameProfileComponent;
 use azalea::{BlockPos, block::BlockState, prelude::*};
-use mc_self_learn::world::{GOAL_NAMES, KINDS, VIEW};
+use mc_self_learn::world::GOAL_NAMES;
 use serde_json::json;
 use std::{io, path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -60,10 +60,8 @@ fn now(bot: &Client, log: &State) -> azalea::Result<String> {
         let log = log.0.lock().unwrap();
         (online(&log), log.doing.clone(), log.steps, log.goals, log.fence.clone())
     };
-    // 直接拿 AI 的輸入來畫，每格一個十六進位數字，所以網頁顯示的就是 AI 看到的
-    let mut o = vec![];
-    see::look(bot, &fence)?.observe(&mut o);
-    let view: String = o[..VIEW * VIEW].iter().map(|&(i, _)| format!("{:x}", i as usize % KINDS)).collect();
+    // 拆任務的程式也是看這個，每格一個十六進位數字
+    let view: String = see::look(bot, &fence)?.view().iter().map(|k| format!("{k:x}")).collect();
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死

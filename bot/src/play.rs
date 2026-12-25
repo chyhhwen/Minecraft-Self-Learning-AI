@@ -1,7 +1,7 @@
-//! 讓 AI 玩一場：看四周、選動作、做，直到死掉或做滿 1500 步。
+//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或做滿 1500 步。
 use crate::{Log, State, act, online, see};
 use azalea::prelude::*;
-use mc_self_learn::{net::Net, ppo::sample, rng::Rng, world::*};
+use mc_self_learn::{net::Net, ppo::sample, rng::Rng, task::{self, Near, TASK_NAMES}, world::*};
 use std::time::{Duration, Instant, SystemTime};
 
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
@@ -44,6 +44,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     println!("只在這個範圍活動：x {} 到 {}，z {} 到 {}", home.x - c, home.x + c - 1, home.z - c, home.z + c - 1);
     state.0.lock().unwrap().fence.home = Some(home);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
+    let mut w = World::blank(); // 這場看過的地方都記在這裡
+    let mut job = None; // 正在做的任務，和最多再做幾步
     for step in 0..=MAX_STEPS {
         // 打牛留下的肉，餓了就吃
         if hungry {
@@ -57,7 +59,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             log.fence.shut.retain(|_, left| { *left -= 1; *left > 0 });
             log.fence.clone()
         };
-        let mut w = see::look(bot, &fence)?;
+        let me = see::block_at(bot.position()?);
+        (w.x, w.y, w.z, w.steps) = (me.x - home.x + c, me.z - home.z + c, me.y, step);
+        if !World::inside(w.x, w.y) { return Err("被帶到活動範圍外面了".into()); }
+        see::update(bot, &fence, &mut w)?;
         if w.inv != had {
             had = w.inv;
             let bag: Vec<String> = (0..ITEMS).filter(|&i| had[i] > 0).map(|i| format!("{}×{}", ITEM_NAMES[i], had[i])).collect();
@@ -67,18 +72,31 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let mut log = state.0.lock().unwrap();
             for (item, goal) in HAD { log.goals[goal] |= had[item] > 0; }
             if step == MAX_STEPS { break; }
-            (w.goals, w.steps, log.steps) = (log.goals, step, step + 1);
+            (w.goals, log.steps) = (log.goals, step + 1);
         }
         // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有肉就先當作吃過，不然會一直殺牛
         w.goals[13] |= act::has_meat(bot);
         // 剛剛沒做成的先不要再試，換一個
-        let legal = w.legal() & !act::cannot(bot, &w)? & !no;
-        w.observe(&mut o);
-        let a = sample(&net.forward(&o, legal).p, legal, &mut rng);
+        let can = w.legal() & !act::cannot(bot, &w)? & !no;
+        let more = job.filter(|j: &(usize, u32)| j.1 > 0).and_then(|(t, left)| Some((t, left, task::next(&w, &Near::of(&w, t), can, t)?)));
+        // 做完了或做不下去，就讓 AI 選下一個任務
+        let (t, left, (a, last)) = match more {
+            Some(m) => m,
+            None => {
+                let near = Near::new(&w);
+                let legal = task::legal(&w, &near, can);
+                task::observe(&w, &near, &mut o);
+                let t = sample(&net.forward(&o, legal).p, legal, &mut rng);
+                // 只有剛失敗的那一步會一個都不能選，先隨便轉個方向
+                (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
+            }
+        };
+        if a == DOWN { w.mouth.get_or_insert(w.z); }
+        job = (!last).then_some((t, left - 1));
         {
             let mut log = state.0.lock().unwrap();
-            log.doing = ACTION_NAMES[a].into();
-            println!("[{}] 第 {} 步  {}", online(&log), step + 1, ACTION_NAMES[a]);
+            log.doing = format!("{}：{}", TASK_NAMES[t], ACTION_NAMES[a]);
+            println!("[{}] 第 {} 步  {}", online(&log), step + 1, log.doing);
         }
         let start = Instant::now();
         let did = act::act(bot, &w, &fence, a).await;
@@ -90,7 +108,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             Ok(()) => {}
             Err(f) => {
                 println!("        沒做成（{:.1} 秒）：{}", start.elapsed().as_secs_f32(), f.why);
-                no = 1 << a;
+                (no, job) = (1 << a, None);
                 if let Some(p) = f.shut { log.fence.shut.insert((p.x, p.z), SHUT); }
             }
         }

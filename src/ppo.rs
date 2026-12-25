@@ -1,27 +1,30 @@
 //! PPO：玩一批 → 看哪些動作比預期好 → 讓那些動作更常出現 → 再玩一批。
 use crate::net::{Net, PARAMS};
 use crate::rng::Rng;
-use crate::world::{Obs, World, ACTIONS, GOALS};
+use crate::task::{self, Near, Obs, TASKS};
+use crate::world::{Sim, World, GOALS};
 use std::thread;
 
 const ENVS: usize = 128;
 const HORIZON: usize = 128;
 const EPOCHS: usize = 4;
 const BATCH: usize = 2048;
-const GAMMA: f32 = 0.99;
+const GAMMA: f32 = 0.997;
 const LAMBDA: f32 = 0.95;
 const CLIP: f32 = 0.2;
 const LR: f32 = 5e-4;
+const LOG: usize = 5;
 /// 訓練的世界從這裡開始編號；評估用小編號，兩邊不會重複
 const TRAIN_SEED: u64 = 1 << 32;
 
-struct Step { obs: Obs, legal: u16, act: u8, logp: f32, v: f32, r: f32, done: bool, adv: f32, ret: f32 }
-struct Env { world: World, rng: Rng, next_seed: u64 }
+/// 選一次任務。keep 是做完之後的獎勵還剩幾成：任務花越多步，後面的獎勵折越多
+struct Step { obs: Obs, legal: u16, act: u8, logp: f32, v: f32, r: f32, keep: f32, done: bool, adv: f32, ret: f32 }
+struct Env { sim: Sim, rng: Rng, next_seed: u64 }
 
-pub fn sample(p: &[f32; ACTIONS], legal: u16, rng: &mut Rng) -> usize {
+pub fn sample(p: &[f32; TASKS], legal: u16, rng: &mut Rng) -> usize {
     let mut u = rng.f32();
     let mut last = 0;
-    for k in 0..ACTIONS {
+    for k in 0..TASKS {
         if legal >> k & 1 == 0 { continue; }
         last = k;
         u -= p[k];
@@ -30,35 +33,54 @@ pub fn sample(p: &[f32; ACTIONS], legal: u16, rng: &mut Rng) -> usize {
     last
 }
 
-fn rollout(net: &Net, e: &mut Env, ended: &mut Vec<(usize, u32)>) -> Vec<Step> {
+/// 把一個任務做到完成、做不下去或做滿 LIMIT 步。each 每做一個動作叫一次
+pub fn run(s: &mut Sim, t: usize, mut each: impl FnMut(&Sim, usize, f32)) {
+    for _ in 0..task::LIMIT {
+        let Some((a, last)) = task::next(&s.w, &Near::of(&s.w, t), s.w.legal(), t) else { return };
+        let r = s.step(a);
+        each(s, a, r);
+        if last || s.done { return; }
+    }
+}
+
+/// 看一次現在的狀況：AI 的輸入和可以選的任務
+fn see(w: &World, obs: &mut Obs) -> u16 {
+    let near = Near::new(w);
+    task::observe(w, &near, obs);
+    task::legal(w, &near, w.legal())
+}
+
+/// 回傳每次選任務的紀錄，和總共走了幾步
+fn rollout(net: &Net, e: &mut Env, ended: &mut Vec<(usize, u32)>) -> (Vec<Step>, u64) {
     let mut s = Vec::with_capacity(HORIZON);
+    let mut steps = 0;
     for _ in 0..HORIZON {
-        let mut obs = Vec::with_capacity(120);
-        e.world.observe(&mut obs);
-        let legal = e.world.legal();
+        let mut obs = Vec::with_capacity(60);
+        let legal = see(&e.sim.w, &mut obs);
         let a = net.forward(&obs, legal);
         let act = sample(&a.p, legal, &mut e.rng);
-        let r = e.world.step(act);
-        let done = e.world.done;
+        let (mut r, mut keep) = (0.0, 1.0);
+        run(&mut e.sim, act, |_, _, x| { r += keep * x; keep *= GAMMA; steps += 1; });
+        let done = e.sim.done;
         if done {
-            ended.push((e.world.goals.iter().filter(|&&g| g).count(), e.world.steps));
-            e.world = World::new(e.next_seed);
+            ended.push((e.sim.w.goals.iter().filter(|&&g| g).count(), e.sim.w.steps));
+            e.sim = Sim::new(e.next_seed);
             e.next_seed += ENVS as u64;
         }
-        s.push(Step { obs, legal, act: act as u8, logp: a.logp[act], v: a.v, r, done, adv: 0.0, ret: 0.0 });
+        s.push(Step { obs, legal, act: act as u8, logp: a.logp[act], v: a.v, r, keep, done, adv: 0.0, ret: 0.0 });
     }
     let mut obs = vec![];
-    e.world.observe(&mut obs);
-    let mut next = net.forward(&obs, e.world.legal()).v;
+    let legal = see(&e.sim.w, &mut obs);
+    let mut next = net.forward(&obs, legal).v;
     let mut adv = 0.0;
     for t in s.iter_mut().rev() {
         let live = if t.done { 0.0 } else { 1.0 };
-        adv = t.r + GAMMA * next * live - t.v + GAMMA * LAMBDA * live * adv;
+        adv = t.r + t.keep * next * live - t.v + t.keep * LAMBDA * live * adv;
         t.adv = adv;
         t.ret = adv + t.v;
         next = t.v;
     }
-    s
+    (s, steps)
 }
 
 fn grad(net: &Net, data: &[Step], idx: &[u32], mean: f32, std: f32, ent: f32, n: f32) -> Vec<f32> {
@@ -71,44 +93,45 @@ fn grad(net: &Net, data: &[Step], idx: &[u32], mean: f32, std: f32, ent: f32, n:
         let ratio = (a.logp[act] - s.logp).exp();
         let clipped = (adv > 0.0 && ratio > 1.0 + CLIP) || (adv < 0.0 && ratio < 1.0 - CLIP);
         let pg = if clipped { 0.0 } else { -adv * ratio };
-        let h: f32 = -(0..ACTIONS).filter(|&k| a.p[k] > 0.0).map(|k| a.p[k] * a.logp[k]).sum::<f32>();
-        let mut d = [0f32; ACTIONS + 1];
-        for k in 0..ACTIONS {
+        let h: f32 = -(0..TASKS).filter(|&k| a.p[k] > 0.0).map(|k| a.p[k] * a.logp[k]).sum::<f32>();
+        let mut d = [0f32; TASKS + 1];
+        for k in 0..TASKS {
             if a.p[k] <= 0.0 { continue; }
             let hit = if k == act { 1.0 } else { 0.0 };
             d[k] = (pg * (hit - a.p[k]) + ent * a.p[k] * (a.logp[k] + h)) / n;
         }
-        d[ACTIONS] = 0.5 * (a.v - s.ret) / n;
+        d[TASKS] = 0.5 * (a.v - s.ret) / n;
         net.backward(&s.obs, &a, &d, &mut g);
     }
     g
 }
 
-/// total：總共要走幾步。每 log_every 輪呼叫一次 report(步數, 平均里程碑, 平均存活步數, 網路)。
+/// total：總共要走幾步。每 LOG 輪呼叫一次 report(步數, 平均里程碑, 平均存活步數, 網路)。
 pub fn train(net: &mut Net, total: u64, seed: u64, threads: usize, mut report: impl FnMut(u64, f32, f32, &Net)) {
     let mut rng = Rng::new(seed);
     let base = TRAIN_SEED * (seed + 1);
     let mut envs: Vec<Env> = (0..ENVS).map(|i| Env {
-        world: World::new(base + i as u64), rng: Rng::new(seed * 1000 + i as u64), next_seed: base + (ENVS + i) as u64,
+        sim: Sim::new(base + i as u64), rng: Rng::new(seed * 1000 + i as u64), next_seed: base + (ENVS + i) as u64,
     }).collect();
     let (mut m, mut v) = (vec![0f32; PARAMS], vec![0f32; PARAMS]);
     let mut t = 0;
-    let updates = total.div_ceil((ENVS * HORIZON) as u64);
+    let (mut done, mut u) = (0, 0); // 走了幾步、訓練了幾輪
     let mut recent: Vec<(usize, u32)> = vec![];
-    for u in 0..updates {
-        let left = 1.0 - u as f32 / updates as f32;
+    while done < total {
+        let left = 1.0 - done as f32 / total as f32;
         let (lr, ent) = (LR * left.max(0.05), 0.003 + 0.007 * left);
         let n: &Net = net;
         let parts: Vec<_> = thread::scope(|s| {
             let hs: Vec<_> = envs.chunks_mut(ENVS.div_ceil(threads)).map(|es| s.spawn(move || {
                 let mut ended = vec![];
-                let d: Vec<Step> = es.iter_mut().flat_map(|e| rollout(n, e, &mut ended)).collect();
-                (d, ended)
+                let mut steps = 0;
+                let d: Vec<Step> = es.iter_mut().flat_map(|e| { let (d, k) = rollout(n, e, &mut ended); steps += k; d }).collect();
+                (d, ended, steps)
             })).collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         let mut data = vec![];
-        for (d, e) in parts { data.extend(d); recent.extend(e); }
+        for (d, e, k) in parts { data.extend(d); recent.extend(e); done += k; }
         let cnt = data.len() as f32;
         let mean = data.iter().map(|s| s.adv).sum::<f32>() / cnt;
         let std = (data.iter().map(|s| (s.adv - mean).powi(2)).sum::<f32>() / cnt).sqrt() + 1e-6;
@@ -137,11 +160,12 @@ pub fn train(net: &mut Net, total: u64, seed: u64, threads: usize, mut report: i
                 }
             }
         }
-        if (u + 1) % 20 == 0 || u + 1 == updates {
+        u += 1;
+        if u % LOG == 0 || done >= total {
             let k = recent.len().max(1) as f32;
             let g = recent.iter().map(|r| r.0 as f32).sum::<f32>() / k;
             let l = recent.iter().map(|r| r.1 as f32).sum::<f32>() / k;
-            report((u + 1) * (ENVS * HORIZON) as u64, g, l, net);
+            report(done, g, l, net);
             recent.clear();
         }
     }
@@ -152,8 +176,12 @@ pub struct Score { pub rate: [f32; GOALS], pub mean: f32, pub steps: f32, pub al
 /// 在訓練沒看過的世界（編號 0 開始）測試。net 給 None 就是亂按。
 pub fn evaluate(net: Option<&Net>, games: u64) -> Score {
     let mut s = Score { rate: [0.0; GOALS], mean: 0.0, steps: 0.0, alive: 0.0 };
-    for seed in 0..games {
-        let w = play(net, seed, |_, _| {});
+    let threads = thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+    let ends: Vec<Sim> = thread::scope(|s| {
+        let hs: Vec<_> = (0..threads).map(|k| s.spawn(move || (k..games).step_by(threads as usize).map(|seed| play(net, seed, |_, _, _| {})).collect::<Vec<_>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    for Sim { w, .. } in ends {
         let n = games as f32;
         for g in 0..GOALS { if w.goals[g] { s.rate[g] += 1.0 / n; s.mean += 1.0 / n; } }
         s.steps += w.steps as f32 / n;
@@ -162,19 +190,19 @@ pub fn evaluate(net: Option<&Net>, games: u64) -> Score {
     s
 }
 
-pub fn play(net: Option<&Net>, seed: u64, mut each: impl FnMut(&World, usize)) -> World {
-    let mut w = World::new(seed);
+/// 玩一場。each 每做一個動作叫一次，拿到（做完的樣子, 動作, 任務）
+pub fn play(net: Option<&Net>, seed: u64, mut each: impl FnMut(&Sim, usize, usize)) -> Sim {
+    let mut s = Sim::new(seed);
     let mut rng = Rng::new(seed ^ 0xABCD);
     let mut o = vec![];
-    while !w.done {
-        let legal = w.legal();
+    while !s.done {
+        let legal = see(&s.w, &mut o);
         let p = match net {
-            Some(n) => { w.observe(&mut o); n.forward(&o, legal).p }
-            None => [1.0 / legal.count_ones() as f32; ACTIONS],
+            Some(n) => n.forward(&o, legal).p,
+            None => [1.0 / legal.count_ones() as f32; TASKS],
         };
-        let a = sample(&p, legal, &mut rng);
-        w.step(a);
-        each(&w, a);
+        let t = sample(&p, legal, &mut rng);
+        run(&mut s, t, |s, a, _| each(s, a, t));
     }
-    w
+    s
 }
