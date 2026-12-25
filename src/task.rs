@@ -35,14 +35,14 @@ impl Near {
     pub fn of(w: &World, t: usize) -> Self { Self::until(w, if t <= COW { t } else { NEAR }) }
     fn until(w: &World, stop: usize) -> Self {
         let (mut near, mut spot) = ([None; NEAR], [(0, 0); NEAR]);
-        let mut been = [false; SIZE * SIZE];
+        let mut been = vec![false; w.area()];
         // 每一格最多花 15，所以排十六排輪流用就會照遠近走
         let mut rows: [Vec<(i32, i32, i32, usize)>; 16] = Default::default();
         let mut cost = 0;
         rows[0].push((w.x, w.y, w.z, 4));
         while rows.iter().any(|r| !r.is_empty()) {
             for (x, y, from, first) in std::mem::take(&mut rows[cost as usize % 16]) {
-                if std::mem::replace(&mut been[y as usize * SIZE + x as usize], true) { continue; }
+                if w.index(x, y).is_none_or(|i| std::mem::replace(&mut been[i], true)) { continue; }
                 let mut z = from;
                 if cost > 0 {
                     let Some((b, to)) = w.from(x, y, from) else {
@@ -69,7 +69,7 @@ impl Near {
                 }
                 for (d, (dx, dy)) in DIRS.into_iter().enumerate() {
                     let (x, y) = (x + dx, y + dy);
-                    if !World::inside(x, y) || been[y as usize * SIZE + x as usize] { continue; }
+                    if w.index(x, y).is_none_or(|i| been[i]) { continue; }
                     let more = match w.from(x, y, z) { Some((b, _)) if w.can_mine(b) => 3, Some((b, _)) if w.can_dig(b) => 15, _ => 1 };
                     rows[(cost + more) as usize % 16].push((x, y, z, if cost == 0 { d } else { first }));
                 }

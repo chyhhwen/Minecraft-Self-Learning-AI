@@ -8,27 +8,28 @@ use azalea::prelude::*;
 use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}}, tags::blocks as tag};
 use azalea::{BlockPos, EntityRef, Vec3, world::WorldName};
 use mc_self_learn::world::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
+
+/// 記得住的範圍邊長幾格，會跟著 bot 走
+pub const AREA: usize = 96;
+/// 離別人蓋的東西幾格以內不要挖，也不要打那裡的動物
+const HOME: i32 = 5;
 
 /// bot 不能去的地方，AI 會看成過不去
 #[derive(Clone, Default)]
 pub struct Fence {
-    /// 活動範圍的中心，範圍跟迷你世界一樣大。沒設就不限制
-    pub home: Option<BlockPos>,
     /// 剛剛試過不行的格子，還要避開幾步
     pub shut: HashMap<(i32, i32), u32>,
 }
 impl Fence {
     pub fn out(&self, p: BlockPos) -> bool {
-        let c = SIZE as i32 / 2;
         self.shut.contains_key(&(p.x, p.z))
-            || self.home.is_some_and(|h| [p.x - h.x, p.z - h.z].iter().any(|d| !(-c..c).contains(d)))
     }
 }
 
 /// bot 周圍現在的樣子。上是北，右是東。里程碑和步數要玩的時候才知道，這裡不填
 pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
-    let mut w = World::blank();
+    let mut w = World::sized(AREA);
     update(bot, fence, &mut w)?;
     Ok(w)
 }
@@ -37,18 +38,23 @@ pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
 pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> {
     let me = block_at(bot.position()?);
     let cows = animals(bot)?;
+    let built;
     {
         let world = bot.world()?;
         let world = world.read();
-        // 還沒載入的、不能去的地方都當成牆：過不去，也不要挖
+        built = buildings(|p| world.get_block_state(p), me);
+        // 還沒載入的、不能去的地方、別人家旁邊的都當成牆：不要挖
         w.look(|x, y, z| {
             let p = me + BlockPos::new(x, z, y);
-            if fence.out(p) { Some(Block::Wall) } else { cell_at(|p| world.get_block_state(p), p) }
+            if fence.out(p) { return Some(Block::Wall); }
+            guarded(cell_at(|p| world.get_block_state(p), p), p, &built)
         });
     }
     let mut seen = vec![];
     for cow in cows {
-        let d = block_at(cow.position()?) - me;
+        let at = block_at(cow.position()?);
+        if fence.out(at) || close(at, &built) { continue; } // 別人家旁邊的可能是養的
+        let d = at - me;
         if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { seen.push((w.x + d.x, w.y + d.z)); }
     }
     w.see_cows(seen);
@@ -71,6 +77,30 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     w.food = bot.hunger()?.food as i32;
     (w.inv, w.left) = (bag(bot)?, left(bot)?);
     Ok(())
+}
+
+/// 一看就是人蓋的方塊。工作台、熔爐和鵝卵石不算，bot 自己也會放。
+/// 只用原木和石頭蓋的房子認不出來
+fn made(s: BlockState) -> bool {
+    static MADE: LazyLock<Vec<bool>> = LazyLock::new(|| (0..=BlockState::MAX_ID).map(|id| BlockState::try_from(id).is_ok_and(|s| {
+        let k = BlockKind::from(s);
+        let k = k.to_str().trim_start_matches("minecraft:");
+        !k.contains("moss") && (["planks", "glass", "brick", "door", "fence", "stairs", "slab", "wool", "carpet", "chest", "torch", "lantern", "sign", "banner",
+            "concrete", "glazed", "polished", "stripped", "shelf", "rail", "candle", "shulker_box", "chiseled"].iter().any(|w| k.contains(w))
+            || k.ends_with("_bed") || k.ends_with("_wall") || ["barrel", "hopper", "farmland", "hay_block", "ladder", "scaffolding", "anvil", "campfire", "composter",
+            "wheat", "carrots", "potatoes", "beetroots", "smooth_stone", "beacon", "enchanting_table", "smoker", "blast_furnace", "bell", "flower_pot", "iron_block", "gold_block", "diamond_block"].contains(&k))
+    })).collect());
+    MADE[s.id() as usize]
+}
+/// 四周有哪些人蓋的方塊
+fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos) -> Vec<BlockPos> {
+    let r = RADIUS + 1 + HOME;
+    (-r..=r).flat_map(|x| (-3 - HOME..=6 + HOME).flat_map(move |y| (-r..=r).map(move |z| me + BlockPos::new(x, y, z)))).filter(|&p| at(p).is_some_and(made)).collect()
+}
+fn close(p: BlockPos, built: &[BlockPos]) -> bool { built.iter().any(|b| (b.x - p.x).abs().max((b.y - p.y).abs()).max((b.z - p.z).abs()) <= HOME) }
+/// 別人家旁邊的方塊當成牆：站得上去，但不要挖
+fn guarded(b: Option<Block>, p: BlockPos, built: &[BlockPos]) -> Option<Block> {
+    b.map(|b| if b != Block::Water && close(p, built) { Block::Wall } else { b })
 }
 
 /// 四周的生物和掉在地上的東西，近的排前面。
@@ -309,6 +339,22 @@ mod tests {
         assert!(on(cave(0), BlockPos::new(0, -5, 0), BlockPos::new(5, -5, 0)), "跟牠在同一個洞穴");
     }
 
+    /// 別人家旁邊的牆、樹和地板都不挖；自己放的東西和天然的不算別人家
+    #[test]
+    fn leaves_houses_alone() {
+        use BlockKind::*;
+        for k in [OakPlanks, Glass, OakDoor, Chest, RedBed, WallTorch, StoneBricks, CobblestoneWall, Farmland, OakFence] { assert!(made(k.into()), "{k:?}"); }
+        for k in [Air, Stone, Dirt, GrassBlock, OakLog, OakLeaves, Cobblestone, CraftingTable, Furnace, Bedrock, Water, MossCarpet, PlayerHead, IronOre, SmoothBasalt, Sandstone] { assert!(!made(k.into()), "{k:?}"); }
+        // 東邊是原木牆，再過去幾格有一扇門
+        for (door, want) in [(6, Block::Water), (7, Block::Tree)] {
+            let at = world(vec![(1, 0, 0, OakLog), (1, 1, 0, OakLog), (door, 0, 0, OakDoor)]);
+            let built = buildings(|p| Some(at(p)), BlockPos::new(0, 0, 0));
+            let mut w = World::blank();
+            w.look(|x, y, z| { let p = BlockPos::new(x, z, y); guarded(cell_at(|p| Some(at(p)), p), p, &built) });
+            assert_eq!((w.at(w.x + 1, w.y), w.at(w.x, w.y + 1)), (want, Block::Grass), "門在 {door} 格外");
+        }
+    }
+
     /// 可以往下挖的地板、旁邊有岩漿的牆
     #[test]
     fn digs_only_where_safe() {
@@ -375,10 +421,7 @@ mod tests {
     /// 範圍外面和剛試過不行的格子要看成過不去；頭頂有東西就跳不上去
     #[test]
     fn fence_and_roof() {
-        let mut f = Fence { home: Some(BlockPos::new(100, 64, -50)), ..Default::default() };
-        for (x, z, out) in [(100, -50, false), (76, -74, false), (123, -27, false), (75, -50, true), (124, -50, true), (100, -75, true), (100, -26, true)] {
-            assert_eq!(f.out(BlockPos::new(x, 64, z)), out, "{x} {z}");
-        }
+        let mut f = Fence::default();
         f.shut.insert((101, -50), 3);
         assert!(f.out(BlockPos::new(101, 70, -50)) && !Fence::default().out(BlockPos::new(9999, 0, 9999)));
 

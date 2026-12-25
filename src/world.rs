@@ -81,6 +81,8 @@ fn column(at: impl Fn(i32) -> Option<Block>, roof: bool) -> (Block, i32) {
 /// AI 知道的事：自己的狀況、四周 9×9，還有以前看過的地方
 #[derive(Clone)]
 pub struct World {
+    /// 記得住的範圍，邊長幾格。迷你世界是 SIZE，真遊戲裡可以更大
+    size: usize,
     pub x: i32, pub y: i32,
     /// 腳的高度
     pub z: i32,
@@ -147,17 +149,42 @@ const WARY: u32 = 600;
 
 impl World {
     /// 什麼都還沒看過，站在正中間
-    pub fn blank() -> Self {
-        let c = SIZE as i32 / 2;
+    pub fn blank() -> Self { Self::sized(SIZE) }
+    pub fn sized(size: usize) -> Self {
+        let c = size as i32 / 2;
         World {
+            size,
             x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
             floor: None, roof: None, cover: false, sealable: false, mouth: None, mine: vec![], trail: vec![],
-            cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; SIZE * SIZE],
+            cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; size * size],
         }
     }
-    pub fn inside(x: i32, y: i32) -> bool { (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&y) }
+    /// 每一格排成一列，(x, y) 是第幾個。範圍外就沒有
+    pub fn index(&self, x: i32, y: i32) -> Option<usize> {
+        let n = self.size as i32;
+        ((0..n).contains(&x) && (0..n).contains(&y)).then(|| (y * n + x) as usize)
+    }
+    pub fn area(&self) -> usize { self.size * self.size }
+    /// 真遊戲裡沒有邊界：快走到記得住的範圍邊緣，就把整張圖搬過來，讓自己回到正中間，太遠的忘掉。
+    /// 回傳搬了幾格
+    pub fn follow(&mut self) -> (i32, i32) {
+        let (n, c) = (self.size as i32, self.size as i32 / 2);
+        let (dx, dy) = (self.x - c, self.y - c);
+        if dx.abs().max(dy.abs()) < c / 2 { return (0, 0); }
+        let mut old = Self::sized(self.size).cells;
+        std::mem::swap(&mut old, &mut self.cells);
+        for y in 0..n { for x in 0..n {
+            if let Some(i) = self.index(x + dx, y + dy) { self.cells[(y * n + x) as usize] = old[i]; }
+        } }
+        (self.x, self.y) = (c, c);
+        for p in &mut self.trail { *p = (p.0 - dx, p.1 - dy); }
+        for p in &mut self.mine { *p = (p.0 - dx, p.1 - dy, p.2); }
+        for p in &mut self.cows { *p = (p.0 - dx, p.1 - dy); }
+        for f in &mut self.foes { (f.x, f.y) = (f.x - dx, f.y - dy); }
+        (dx, dy)
+    }
     fn cell(&self, x: i32, y: i32) -> Option<&Cell> {
-        Self::inside(x, y).then(|| &self.cells[y as usize * SIZE + x as usize]).filter(|c| c.seen > 0)
+        self.index(x, y).map(|i| &self.cells[i]).filter(|c| c.seen > 0)
     }
     /// 最後一次看到的樣子。沒看過和世界外面都當成過不去
     pub fn at(&self, x: i32, y: i32) -> Block { self.cell(x, y).map_or(Block::Water, |c| c.block) }
@@ -255,10 +282,10 @@ impl World {
         if self.roof == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z + 2)) { self.roof = Some(Block::Stone); }
         if self.floor == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z - 1)) { self.floor = Some(Block::Stone); }
         for y in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
-            if !Self::inside(self.x + x, self.y + y) { continue; }
+            let Some(i) = self.index(self.x + x, self.y + y) else { continue };
             let (mut block, up) = column(|z| at(x, y, z), self.roof.is_some() && x.abs() + y.abs() == 1);
             if matches!(block, Block::Dirt | Block::Stone | Block::Coal | Block::Iron | Block::Diamond) && (wet(x, y, 0) || wet(x, y, 1)) { block = Block::Water; }
-            let cell = &mut self.cells[(self.y + y) as usize * SIZE + (self.x + x) as usize];
+            let cell = &mut self.cells[i];
             // 過不去的話，看看牆頂或崖底站不站得住，之後繞路才知道
             let stand = if matches!(block, Block::Grass | Block::Path) { Some(up) } else {
                 (2..=SCAN).flat_map(|n| [n, -n]).find(|&n| far(x, y, n).is_none() && far(x, y, n + 1).is_none() && far(x, y, n - 1).is_some_and(|b| b != Block::Water))
@@ -272,14 +299,14 @@ impl World {
         let out = sky(0, 0) && DIRS.iter().any(|&(x, y)| self.free(self.x + x, self.y + y) && sky(x, y));
         if out || self.mouth.is_some_and(|m| self.z >= m) { self.mouth = None; }
         if self.mouth.is_some() && matches!(self.roof, Some(Block::Water | Block::Wall | Block::Table | Block::Furnace)) {
-            self.cells[self.y as usize * SIZE + self.x as usize].lid = true;
+            if let Some(i) = self.index(self.x, self.y) { self.cells[i].lid = true; }
         }
         // 一直回到同一格，就是換個高度看，想去的地方又變了。放棄那個地方，去別的
         if self.trail.last() != Some(&(self.x, self.y)) {
             self.trail.push((self.x, self.y));
             if self.trail.len() > 40 { self.trail.remove(0); }
             if self.trail.iter().filter(|&&p| p == (self.x, self.y)).count() >= 4 {
-                if let Some((x, y)) = Near::new(self).target(self) { self.cells[y as usize * SIZE + x as usize].skip = self.steps + 200; }
+                if let Some(i) = Near::new(self).target(self).and_then(|(x, y)| self.index(x, y)) { self.cells[i].skip = self.steps + 200; }
             }
         }
     }
@@ -308,7 +335,7 @@ impl World {
     pub fn sealed(&self) -> bool { self.mouth.is_some() && self.roof.is_some() }
     /// 在地下，上面有東西蓋著，怪物掉不進來
     pub fn covered(&self) -> bool { self.mouth.is_some() && self.cover }
-    pub fn skip(&self, x: i32, y: i32) -> bool { Self::inside(x, y) && self.cells[y as usize * SIZE + x as usize].skip > self.steps }
+    pub fn skip(&self, x: i32, y: i32) -> bool { self.index(x, y).is_some_and(|i| self.cells[i].skip > self.steps) }
     /// 往上墊或封住頭頂之前呼叫：記住自己放的鵝卵石。土不用記，本來就可以挖
     pub fn put(&mut self, a: usize) {
         if self.inv[DIRT] > 0 { return; }
@@ -437,10 +464,13 @@ struct Mob { foe: Foe, hp: i32, step: i32, wait: i32, lost: i32 }
 /// 一天幾 tick
 pub const DAY: u32 = 24000;
 
+/// 在迷你世界的範圍裡
+fn inside(x: i32, y: i32) -> bool { (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&y) }
+
 impl Land {
     /// 怪物從高度 z 走進這一格會站在哪個高度：上一格以內、下三格以內
     fn stand(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        if !World::inside(x, y) { return None; }
+        if !inside(x, y) { return None; }
         (-3..=1).rev().map(|d| z + d).find(|&z| self.at(x, y, z).is_none() && self.at(x, y, z + 1).is_none() && self.at(x, y, z - 1).is_some_and(|b| b != Block::Water))
     }
     /// 兩點中間沒有方塊擋住
@@ -453,7 +483,7 @@ impl Land {
     fn top(&self, x: i32, y: i32) -> (i32, Option<Block>) { self.top[y as usize * SIZE + x as usize] }
     /// 牛站得住的地方
     fn meadow(&self, x: i32, y: i32) -> bool {
-        World::inside(x, y) && {
+        inside(x, y) && {
             let (z, on) = self.top(x, y);
             on.is_none() && self.at(x, y, z).is_none() && self.at(x, y, z - 1).is_some()
         }
@@ -461,7 +491,7 @@ impl Land {
 
     /// 真正的方塊。世界外面是不能碰的牆
     fn at(&self, x: i32, y: i32, z: i32) -> Option<Block> {
-        if !World::inside(x, y) || z <= BEDROCK { return Some(Block::Wall); }
+        if !inside(x, y) || z <= BEDROCK { return Some(Block::Wall); }
         if let Some(&b) = self.changed.get(&(x, y, z)) { return b; }
         let (top, on) = self.top(x, y);
         if z >= top { return on.filter(|&b| b == Block::Tree && z < top + TRUNK); }
@@ -882,6 +912,19 @@ mod tests {
             assert!(s.mobs.len() == 1, "白天不會燒死");
             assert_eq!(s.w.hp > 0, hide, "血 {}", s.w.hp);
         }
+    }
+
+    /// 沒有邊界：搬圖之後，看過的地方跟自己的相對位置不變
+    #[test]
+    fn map_follows_the_player() {
+        let mut w = World::sized(96);
+        w.x = 60;
+        w.look(|x, _, z| (z < 0 || (x, z) == (2, 0)).then_some(Block::Stone));
+        w.mine.push((61, 48, 5));
+        assert_eq!((w.at(62, 48), w.follow()), (Block::Stone, (0, 0)), "還不用搬");
+        w.x = 73;
+        assert_eq!((w.follow(), w.x, w.y), ((25, 0), 48, 48));
+        assert_eq!((w.at(37, 48), w.age(37, 48), w.age(90, 48), w.mine[0]), (Block::Stone, Some(0), None, (36, 48, 5)));
     }
 
     /// 走一整場不會餓；飽食 0 每 4 秒扣 1 點，剩 10 點就停；飽食 18 以上才回血，回血會變餓

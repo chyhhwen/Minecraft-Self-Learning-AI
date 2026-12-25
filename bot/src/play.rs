@@ -40,11 +40,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let net = Net::load(MODEL).map_err(|e| format!("讀不到模型 {MODEL}：{e}。先在專案根目錄練一個：cargo run --release -- train 15"))?;
     let mut rng = Rng::new(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos() as u64);
     bot.wait_ticks(40).await; // 等四周載入
-    let (home, c) = (see::block_at(bot.position()?), SIZE as i32 / 2);
-    println!("只在這個範圍活動：x {} 到 {}，z {} 到 {}", home.x - c, home.x + c - 1, home.z - c, home.z + c - 1);
-    state.0.lock().unwrap().fence.home = Some(home);
+    let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
+    println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
-    let mut w = World::blank(); // 這場看過的地方都記在這裡
+    let mut w = World::sized(see::AREA); // 這場看過的地方都記在這裡
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
     let begin = TICKS.load(Relaxed);
@@ -68,7 +67,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let me = see::block_at(bot.position()?);
         (w.x, w.y, w.z) = (me.x - home.x + c, me.z - home.z + c, me.y);
         (w.steps, w.ticks) = (step, TICKS.load(Relaxed) - begin);
-        if !World::inside(w.x, w.y) { return Err("被帶到活動範圍外面了".into()); }
+        if w.index(w.x, w.y).is_none() { return Err("一下子跑到很遠的地方，可能是被傳送了".into()); }
+        let (dx, dz) = w.follow();
+        (home.x, home.z) = (home.x + dx, home.z + dz);
         see::update(bot, &fence, &mut w)?;
         if w.inv != had {
             had = w.inv;
