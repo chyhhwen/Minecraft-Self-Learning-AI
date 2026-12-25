@@ -1,0 +1,260 @@
+//! 走到指定的座標，被埋住就自己挖出來。給人把角色移到定點用的，AI 玩的時候只用到游上岸。
+//! 只挖天然的土、石頭和礦，還有自己腳下那根鵝卵石柱；不挖旁邊有水的，也只在起點附近挖。
+use crate::{State, act, see::{self, Fence}};
+use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
+use azalea::physics::collision::BlockWithShape;
+use azalea::prelude::*;
+use azalea::bot::direction_looking_at;
+use azalea::{BlockPos, WalkDirection};
+use mc_self_learn::world::Block;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::time::Duration;
+
+/// 離起點幾格以內可以挖
+const DIG: i32 = 12;
+/// 找路的時候，離起點和終點最遠看到幾格外
+const ROOM: i32 = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way { Walk, Down, Up, Swim }
+/// 走一步：先挖掉 dig（照順序），再到 to
+#[derive(Clone, Debug)]
+struct Move { way: Way, dig: Vec<BlockPos>, to: BlockPos }
+
+/// 指令是 go 就走過去，是 way 就只印出打算怎麼走。做完就離線
+pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
+    let r = tokio::select! {
+        r = tokio::time::timeout(Duration::from_secs(300), travel(&bot, to, really)) => r.unwrap_or_else(|_| Err("5 分鐘內沒走到".into())),
+        _ = crate::play::died(&state) => Err("死了".into()),
+    };
+    println!("{}", r.map_or_else(|e| format!("沒走到：{e}"), |_| if really { "走到了".into() } else { "只看路線，沒有動".into() }));
+    bot.disconnect();
+}
+
+async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    rise(bot).await?; // 泡在水裡會一直扣血，不能等
+    bot.wait_ticks(40).await; // 等四周載入
+    let start = see::block_at(bot.position()?);
+    for _ in 0..10 {
+        let me = see::block_at(bot.position()?);
+        let path = {
+            let world = bot.world()?;
+            let world = world.read();
+            plan(|p| world.get_block_state(p), start, me, to, |p| (p.x, p.z) == (to.x, to.z) && (p.y - to.y).abs() <= 2).ok_or("找不到路")?
+        };
+        println!("從 {} {} {} 走 {} 步，要挖 {} 格：", me.x, me.y, me.z, path.len(), path.iter().map(|m| m.dig.len()).sum::<usize>());
+        for m in path.iter().filter(|m| m.way != Way::Walk || !m.dig.is_empty()) {
+            let dig: Vec<String> = m.dig.iter().map(|&p| format!("{} {} {}（{}）", p.x, p.y, p.z, name(bot, p))).collect();
+            println!("        {:?} 到 {} {} {}，挖 {}", m.way, m.to.x, m.to.y, m.to.z, dig.join("、"));
+        }
+        if !really { return Ok(()); }
+        match follow(bot, &path).await {
+            Ok(()) => return Ok(()),
+            Err(e) => println!("        {e}，重新找路"),
+        }
+        bot.walk(WalkDirection::None);
+        bot.set_jumping(false);
+        rise(bot).await?;
+        bot.wait_ticks(10).await;
+    }
+    Err("重找 10 次路還是走不到".into())
+}
+
+/// 頭在水裡就先游到水面。上不去就馬上放棄，離線才不會繼續扣血
+async fn rise(bot: &Client) -> act::Try {
+    let look = |p| -> azalea::Result<Option<BlockState>> { Ok(bot.world()?.read().get_block_state(p)) };
+    let mut me = see::block_at(bot.position()?);
+    while look(me.up(2))?.is_none() || look(me)?.is_none() { bot.wait_ticks(1).await; me = see::block_at(bot.position()?); }
+    let mut under = false;
+    for _ in 0..200 {
+        let eye = bot.eye_position()?;
+        let head = BlockPos::new(eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
+        if !look(head)?.is_some_and(wet) { if under { println!("        頭出水了，高度 {:.1}，血 {}", eye.y, bot.health()?); } return Ok(()); }
+        under = true;
+        if bot.health()? <= 4. { return Err("快淹死了，先離線".into()); }
+        if look(head.up(1))?.is_none_or(|s| !s.is_collision_shape_empty()) { return Err("頭在水裡，上面又被擋住".into()); }
+        bot.set_jumping(true);
+        bot.wait_ticks(1).await;
+    }
+    Err("10 秒還沒游到水面".into())
+}
+/// AI 玩的時候泡進水裡：游到水面，再到最近的岸上。沒有泡水就什麼都不做
+pub async fn ashore(bot: &Client, fence: &Fence) -> act::Try {
+    if !bot.physics()?.is_in_water() { return Ok(()); }
+    println!("        掉進水裡了，先游上岸");
+    let r = async {
+        rise(bot).await?;
+        let me = see::block_at(bot.position()?);
+        let path = {
+            let world = bot.world()?;
+            let world = world.read();
+            let get = |p| world.get_block_state(p);
+            plan(get, me, me, me, |p| !fence.out(p) && !get(p).is_some_and(wet)).ok_or("附近沒有岸可以上")?
+        };
+        follow(bot, &path).await
+    }.await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    r
+}
+
+/// 可以游過去的水
+fn wet(s: BlockState) -> bool { s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Water }
+
+/// 浮在水面往隔壁那格游，或爬上岸
+async fn swim(bot: &Client, to: BlockPos) -> act::Try {
+    let shore = !bot.world()?.read().get_block_state(to).is_some_and(wet);
+    loop {
+        let (at, c) = (bot.position()?, to.center_bottom());
+        let far = (c - at).horizontal_distance();
+        if far > 2.5 { return Err("被沖走了".into()); }
+        if if shore { bot.physics()?.on_ground() && see::block_at(at) == to } else { far < 0.35 } { return Ok(()); }
+        bot.set_direction(direction_looking_at(at, c).y_rot(), 0.);
+        bot.walk(if far > 0.1 { WalkDirection::Forward } else { WalkDirection::None });
+        bot.set_jumping(true);
+        bot.wait_ticks(1).await;
+    }
+}
+
+fn name(bot: &Client, p: BlockPos) -> String {
+    bot.world().ok().and_then(|w| w.read().get_block_state(p)).map_or("沒載入".into(), |s| format!("{:?}", BlockKind::from(s)))
+}
+
+async fn follow(bot: &Client, path: &[Move]) -> act::Try {
+    for m in path {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            if m.way != Way::Swim { bot.walk(WalkDirection::None); bot.set_jumping(false); }
+            for &p in &m.dig { act::break_block(bot, p).await?; }
+            match m.way {
+                Way::Walk => act::walk(bot, m.to).await,
+                Way::Down => act::down(bot).await,
+                Way::Up => act::up(bot).await,
+                Way::Swim => return swim(bot, m.to).await,
+            }
+        }).await.map_err(|_| "這一步 20 秒沒做完")??;
+        if m.way != Way::Swim { bot.set_jumping(false); }
+        if m.way != Way::Swim && see::block_at(bot.position()?) != m.to { return Err("停在別的地方".into()); }
+    }
+    Ok(())
+}
+
+/// 找最省力的路，走到 done 說可以的地方。start 是最早的位置，只能在它附近挖；goal 只用來決定找多遠
+fn plan(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: BlockPos, goal: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> {
+    use BlockKind::*;
+    let kind = |p| at(p).map_or(Some(Block::Water), see::solid); // 沒載入的當成過不去
+    let is = |p, any: &[BlockKind]| at(p).is_some_and(|s| any.contains(&s.into()));
+    let near = |p: BlockPos, d: i32| [-1, 1].iter().flat_map(|&n| [p + BlockPos::new(n * d, 0, 0), p.up(n * d), p + BlockPos::new(0, 0, n * d)]).collect::<Vec<_>>();
+    // 這些格子要清空，得挖掉哪些。清不掉就是 None
+    let open = |cells: &[BlockPos]| -> Option<Vec<BlockPos>> {
+        let dig: Vec<BlockPos> = cells.iter().copied().filter(|&p| kind(p).is_some()).collect();
+        dig.iter().all(|&p| {
+            let natural = matches!(kind(p), Some(Block::Stone | Block::Dirt | Block::Coal | Block::Iron | Block::Diamond));
+            let mine = (p.x, p.z) == (start.x, start.z) && p.y < start.y && is(p, &[Cobblestone, CobbledDeepslate]);
+            let loose = !dig.contains(&p.up(1)) && is(p.up(1), &[Gravel, Sand, RedSand]);
+            (natural || mine) && !loose
+                && (p.x - start.x).abs() <= DIG && (p.z - start.z).abs() <= DIG
+                && near(p, 1).iter().all(|&n| kind(n) != Some(Block::Water))
+        }).then_some(dig)
+    };
+    let floor = |p: BlockPos| kind(p.down(1)).is_some_and(|b| b != Block::Water);
+    // 水面：身體在水裡，頭在外面
+    let float = |p: BlockPos| at(p).is_some_and(wet) && kind(p.up(1)).is_none();
+    let from = (0..4).map(|n| from.up(n)).find(|&p| float(p)).filter(|_| at(from).is_some_and(wet)).unwrap_or(from);
+    let inside = |p: BlockPos| [(p.x, from.x, goal.x), (p.y, from.y, goal.y), (p.z, from.z, goal.z)].iter().all(|&(v, a, b)| (a.min(b) - ROOM..=a.max(b) + ROOM).contains(&v));
+
+    let mut best: HashMap<BlockPos, (u32, Option<(BlockPos, Move)>)> = HashMap::from([(from, (0, None))]);
+    let mut todo = BinaryHeap::from([Reverse((0u32, (from.x, from.y, from.z)))]);
+    while let Some(Reverse((cost, (x, y, z)))) = todo.pop() {
+        let me = BlockPos::new(x, y, z);
+        if best[&me].0 < cost { continue; }
+        if done(me) {
+            let (mut path, mut p) = (vec![], me);
+            while let Some((before, m)) = best[&p].1.clone() { path.push(m); p = before; }
+            path.reverse();
+            return Some(path);
+        }
+        let mut ways = vec![];
+        for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+            for up in [0, 1, -1] {
+                let to = BlockPos::new(x + dx, y + up, z + dz);
+                let clear = kind(to.up(1)).is_none() && (up < 1 || kind(me.up(2)).is_none()) && (up > -1 || kind(to.up(2)).is_none());
+                if clear && (float(to) || float(me) && floor(to) && kind(to).is_none()) { ways.push((3, Move { way: Way::Swim, dig: vec![], to })); }
+                if !floor(to) || float(me) { continue; }
+                let cells = match up { 1 => vec![me.up(2), to.up(1), to], 0 => vec![to.up(1), to], _ => vec![to.up(2), to.up(1), to] };
+                if let Some(dig) = open(&cells) { ways.push((1, Move { way: Way::Walk, dig, to })); }
+            }
+        }
+        // 往下挖和往上墊，不在起點附近就不要用
+        if (x - start.x).abs() <= DIG && (z - start.z).abs() <= DIG && !float(me) {
+            // down 自己會挖腳下那格
+            if floor(me.down(1)) && open(&[me.down(1)]).is_some_and(|d| d.len() == 1) { ways.push((5, Move { way: Way::Down, dig: vec![], to: me.down(1) })); }
+            if let Some(dig) = open(&[me.up(2)]) { ways.push((4, Move { way: Way::Up, dig, to: me.up(1) })); }
+        }
+        for (c, m) in ways {
+            let (to, cost) = (m.to, cost + c + 4 * m.dig.len() as u32);
+            if !inside(to) || best.get(&to).is_some_and(|b| b.0 <= cost) { continue; }
+            best.insert(to, (cost, Some((me, m))));
+            todo.push(Reverse((cost, (to.x, to.y, to.z))));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOAL: BlockPos = BlockPos { x: 8, y: 0, z: 0 };
+    /// 地面在 0，下面都是石頭。put 換掉其中幾格
+    fn way(from: BlockPos, put: &[(BlockPos, BlockKind)]) -> Option<Vec<Move>> {
+        let put: HashMap<_, _> = put.iter().copied().collect();
+        plan(|p| Some(put.get(&p).copied().unwrap_or(if p.y < 0 { BlockKind::Stone } else { BlockKind::Air }).into()), from, from, GOAL, |p| p == GOAL)
+    }
+    fn at(x: i32, y: i32, z: i32) -> BlockPos { BlockPos::new(x, y, z) }
+
+    #[test]
+    fn walks_without_digging() {
+        let p = way(at(0, 0, 0), &[]).unwrap();
+        assert!(p.len() == 8 && p.iter().all(|m| m.way == Way::Walk && m.dig.is_empty()));
+    }
+
+    /// 站在自己墊的柱子上，頭頂和四周都碰得到水：要先挖回去再繞開，而且一格旁邊有水的都不挖
+    #[test]
+    fn digs_out_below_the_water() {
+        let me = at(0, -6, 0);
+        let mut put = vec![(at(0, -6, 0), BlockKind::Air), (at(0, -5, 0), BlockKind::Air), (at(0, -4, 0), BlockKind::Water)];
+        for y in -9..-6 { put.push((at(0, y, 0), BlockKind::Cobblestone)); }
+        for y in -7..-3 { for (x, z) in [(2, 0), (-2, 0), (0, 2), (0, -2)] { put.push((at(x, y, z), BlockKind::Water)); } }
+        let p = way(me, &put).unwrap();
+        assert_eq!(p[0].way, Way::Down);
+        assert_eq!(p.last().unwrap().to, GOAL);
+        for d in p.iter().flat_map(|m| &m.dig) { for (w, k) in &put {
+            assert!(*k != BlockKind::Water || (d.x - w.x).abs() + (d.y - w.y).abs() + (d.z - w.z).abs() > 1, "{d:?} 旁邊有水");
+        } }
+    }
+
+    /// 從水裡出發：游到岸邊爬上去，再用走的
+    #[test]
+    fn swims_to_the_shore() {
+        let pool: Vec<_> = (-3..=3).flat_map(|x| (-3..=3).flat_map(move |z| (-5..0).map(move |y| (at(x, y, z), BlockKind::Water)))).collect();
+        for y in [-1, -2] {
+            let p = way(at(0, y, 0), &pool).unwrap();
+            assert!(p.iter().all(|m| m.dig.is_empty()));
+            assert_eq!(p.iter().map(|m| m.way == Way::Swim).collect::<Vec<_>>(), [true, true, true, true, false, false, false, false]);
+            assert_eq!(p[3].to, at(4, 0, 0));
+        }
+    }
+
+    /// 別人蓋的牆不挖，繞過去；整個圍起來就說沒有路
+    #[test]
+    fn never_breaks_buildings() {
+        let wall = |r: i32, k| (-r..=r).flat_map(move |a| (-3..6).flat_map(move |y| [(at(a, y, r), k), (at(a, y, -r), k), (at(r, y, a), k), (at(-r, y, a), k)])).collect::<Vec<_>>();
+        let mut box_ = wall(2, BlockKind::OakPlanks);
+        for x in -2..=2 { for z in -2..=2 { for y in [-3, 5] { box_.push((at(x, y, z), BlockKind::OakPlanks)); } } }
+        assert!(way(at(0, 0, 0), &box_).is_none());
+        let row: Vec<_> = (-3..=3).flat_map(|z| (-9..4).map(move |y| (at(4, y, z), BlockKind::Cobblestone))).collect();
+        let p = way(at(0, 0, 0), &row).unwrap();
+        assert!(p.iter().all(|m| m.dig.iter().all(|d| !row.iter().any(|r| r.0 == *d))));
+    }
+}

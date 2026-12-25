@@ -84,6 +84,8 @@ pub struct World {
     roof: Option<Block>,
     /// 從哪個高度開始往下挖的。回到這裡就是回到地面
     pub mouth: Option<i32>,
+    /// 自己墊的鵝卵石在哪裡。只有這些可以挖回來，別的可能是別人蓋的
+    mine: Vec<(i32, i32, i32)>,
     cells: Vec<Cell>,
 }
 /// 看過的一根柱子
@@ -95,6 +97,8 @@ struct Cell {
     stand: Option<i32>,
     /// 第幾步看到的 + 1，0 是沒看過
     seen: u32,
+    /// 在洞裡從這裡往上墊過，被水或牆擋住
+    lid: bool,
 }
 /// 牆頂和崖底，上下幾格以內看得到
 const SCAN: i32 = 5;
@@ -105,7 +109,7 @@ impl World {
         let c = SIZE as i32 / 2;
         World {
             x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, inv: [0; ITEMS], goals: [false; GOALS], cows: vec![],
-            floor: None, roof: None, mouth: None, cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0 }; SIZE * SIZE],
+            floor: None, roof: None, mouth: None, mine: vec![], cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false }; SIZE * SIZE],
         }
     }
     pub fn inside(x: i32, y: i32) -> bool { (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&y) }
@@ -165,6 +169,7 @@ impl World {
             && [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| at(x + d.0, y + d.1, z + d.2) == Some(Block::Water));
         self.roof = at(0, 0, 2).map(|b| if wet(0, 0, 2) { Block::Water } else { b });
         self.floor = at(0, 0, -1).filter(|_| !wet(0, 0, -1) && at(0, 0, -2).is_some());
+        if self.floor == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z - 1)) { self.floor = Some(Block::Stone); }
         for y in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
             if !Self::inside(self.x + x, self.y + y) { continue; }
             let (mut block, up) = column(|z| at(x, y, z), self.roof.is_some() && x.abs() + y.abs() == 1);
@@ -176,13 +181,20 @@ impl World {
             };
             // 太遠看不到的，之前記的還算數
             let old = cell.stand.filter(|s| (s - self.z).abs() > SCAN);
-            *cell = Cell { block, z: self.z, stand: stand.map(|n| self.z + n).or(old), seen: self.steps + 1 };
+            *cell = Cell { block, z: self.z, stand: stand.map(|n| self.z + n).or(old), seen: self.steps + 1, lid: cell.lid };
         } }
         // 自己和旁邊走得過去的地方，上面都沒有東西，也是回到地面了。山坡上不一定要墊到原來那麼高
         let sky = |x: i32, y: i32| (1..=SCAN).all(|z| far(x, y, z).is_none());
         let out = sky(0, 0) && DIRS.iter().any(|&(x, y)| self.free(self.x + x, self.y + y) && sky(x, y));
         if out || self.mouth.is_some_and(|m| self.z >= m) { self.mouth = None; }
+        if self.mouth.is_some() && matches!(self.roof, Some(Block::Water | Block::Wall | Block::Table | Block::Furnace)) {
+            self.cells[self.y as usize * SIZE + self.x as usize].lid = true;
+        }
     }
+    /// 往上墊之前呼叫：頭頂是空的，才會在現在站的地方放一塊
+    pub fn pillar(&mut self) { if self.roof.is_none() { self.mine.push((self.x, self.y, self.z)); } }
+    /// 從這裡一直往上墊會被擋住，要換個地方
+    pub fn lid(&self) -> bool { self.cell(self.x, self.y).is_some_and(|c| c.lid) }
 
     /// 現在能做的動作，等同西洋棋的「合法走法」。移動永遠可以（撞牆就只轉向）。
     pub fn legal(&self) -> u16 {
@@ -380,7 +392,7 @@ impl Sim {
             }
             _ => match self.w.roof {
                 Some(b) => { self.land.changed.insert((x, y, z + 2), None); self.take(b) } // 頭頂有東西就先挖掉
-                None => { i[COBBLE] -= 1; self.land.changed.insert((x, y, z), Some(Block::Wall)); self.w.z += 1; 0.0 }
+                None => { i[COBBLE] -= 1; self.w.pillar(); self.land.changed.insert((x, y, z), Some(Block::Wall)); self.w.z += 1; 0.0 }
             },
         };
         self.w.steps += 1;
@@ -476,6 +488,19 @@ mod tests {
         assert_eq!(s.w.at(20, 19), Block::Dirt, "高兩格要挖");
         s.step(0); s.step(4); s.step(4); s.step(0);
         assert_eq!((s.w.y, s.w.z), (19, 64), "挖開就走得過去");
+    }
+
+    /// 墊到一半頭頂和四周都是水：要往下繞開，從別的地方回到地面，不能原地空轉
+    #[test]
+    fn climbs_around_water() {
+        let mut s = flat();
+        s.w.inv[WOOD_PICK] = 1;
+        for _ in 0..12 { s.step(DOWN); }
+        s.w.inv[COBBLE] = 64;
+        for z in 55..60 { for (x, y) in [(18, 20), (22, 20), (20, 18), (20, 22)] { put(&mut s, x, y, z, Some(Block::Water)); } }
+        put(&mut s, 20, 20, 60, Some(Block::Water));
+        for _ in 0..8 { crate::ppo::run(&mut s, 5, |_, _, _| {}); }
+        assert_eq!(s.w.mouth, None, "還在洞裡，高度 {}", s.w.z);
     }
 
     #[test]

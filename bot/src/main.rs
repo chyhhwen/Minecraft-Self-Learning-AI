@@ -1,6 +1,8 @@
 //! 連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周。加上 play 就讓 AI 玩一場。
+//! 加上 go 和座標就走過去，被埋住會自己挖出來；換成 way 就只印路線。
 //! 斷線就結束，不自動重連。
 mod act;
+mod go;
 mod play;
 #[cfg(test)]
 mod scenes;
@@ -79,6 +81,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
+                else if let Some((to, really)) = going() { tokio::spawn(go::go(bot, state.clone(), to, really)); }
             }
             println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，擋是過不去的地方（水、懸崖、牆）", online(&log));
         }
@@ -132,6 +135,15 @@ fn watch() {
 }
 
 fn playing() -> bool { std::env::args().nth(1).as_deref() == Some("play") }
+
+/// go 或 way 要去的座標，和是不是真的要走
+fn going() -> Option<(azalea::BlockPos, bool)> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let really = match a.first()?.as_str() { "go" => true, "way" => false, _ => return None };
+    let n: Vec<i32> = a[1..].iter().filter_map(|n| n.parse().ok()).collect();
+    let [x, y, z] = n[..] else { println!("座標要寫三個整數，例如：go 10 64 -20"); std::process::exit(1) };
+    Some((azalea::BlockPos::new(x, y, z), really))
+}
 
 /// 從第一次進入世界算起的在線時間，分:秒
 fn online(log: &Log) -> String {

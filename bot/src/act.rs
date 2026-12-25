@@ -16,7 +16,7 @@ use azalea::{BlockPos, Vec3, WalkDirection};
 use mc_self_learn::world::*;
 use std::time::Duration;
 
-type Try<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type Try<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type Kinds = HolderSet<ItemKind>;
 
 /// 沒做成的原因。shut 是問題出在哪一格，之後先避開，才不會一直試同一個地方
@@ -102,7 +102,7 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
 // ---------- 走路
 
 /// 走到隔壁那格的正中央。to 是腳要站的那格
-async fn walk(bot: &Client, to: BlockPos) -> Try {
+pub async fn walk(bot: &Client, to: BlockPos) -> Try {
     loop {
         let (at, body, to) = (bot.position()?, bot.physics()?, to.center_bottom());
         // 隔壁那格最遠也只有這麼遠，再遠就是被怪打飛或掉下去了，不要硬走
@@ -175,7 +175,7 @@ fn drops(kind: Block) -> Option<usize> {
 }
 
 /// 挖掉一個方塊
-async fn break_block(bot: &Client, at: BlockPos) -> Try {
+pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
     let before = block(bot, at)?;
     // 石頭和礦拿最好的鎬；土和木頭不要用鎬，會白白磨損
@@ -189,7 +189,7 @@ async fn break_block(bot: &Client, at: BlockPos) -> Try {
 }
 
 /// 往腳下挖一格，掉下去站好
-async fn down(bot: &Client) -> Try {
+pub async fn down(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     walk(bot, at).await?; // 站在正中央才掉得下去
     break_block(bot, at.down(1)).await?;
@@ -199,7 +199,7 @@ async fn down(bot: &Client) -> Try {
 }
 
 /// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊鵝卵石
-async fn up(bot: &Client) -> Try {
+pub async fn up(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
     walk(bot, at).await?;
@@ -278,10 +278,19 @@ fn fetch(bot: &Client, fence: &Fence, want: impl Fn(ItemKind) -> bool) -> azalea
 
 // ---------- 合成、放東西、燒
 
-/// 合成一次。table 是工作台，沒有就用背包裡的 2×2
+/// 做一個東西。伺服器慢的時候成品會來不及出現，所以沒做成就等一下再試一次
 async fn craft(bot: &Client, what: impl Into<Kinds>, table: Option<BlockPos>) -> Try {
     let what = what.into();
     let before = count(bot, &what)?;
+    let Err(e) = craft_once(bot, &what, before, table).await else { return Ok(()) };
+    bot.wait_ticks(10).await; // 等材料退回背包，也可能成品這時才到
+    if count(bot, &what)? > before { return Ok(()); }
+    println!("        合成沒成功，再試一次：{e}");
+    craft_once(bot, &what, before, table).await
+}
+
+/// 合成一次。table 是工作台，沒有就用背包裡的 2×2
+async fn craft_once(bot: &Client, what: &Kinds, before: i32, table: Option<BlockPos>) -> Try {
     // 做完不能馬上關，不然伺服器送來的背包修正會被丟掉。沒做成的時候也一樣
     let made = match table {
         Some(t) => {
@@ -302,7 +311,7 @@ async fn craft(bot: &Client, what: impl Into<Kinds>, table: Option<BlockPos>) ->
     while bot.get_container()?.id() != 0 { bot.get_container()?.send_close(); bot.wait_ticks(1).await; }
     bot.wait_ticks(2).await;
     made?;
-    if count(bot, &what)? > before { Ok(()) } else { Err("做好的東西沒進背包".into()) }
+    if count(bot, what)? > before { Ok(()) } else { Err("做好的東西沒進背包".into()) }
 }
 
 /// 把背包裡的方塊放在前面的地上

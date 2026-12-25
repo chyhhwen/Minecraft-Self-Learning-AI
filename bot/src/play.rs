@@ -23,7 +23,7 @@ pub async fn play(bot: Client, state: State) {
     bot.disconnect();
 }
 
-async fn died(state: &State) {
+pub async fn died(state: &State) {
     while !state.0.lock().unwrap().dead { tokio::time::sleep(Duration::from_millis(50)).await; }
 }
 
@@ -59,6 +59,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             log.fence.shut.retain(|_, left| { *left -= 1; *left > 0 });
             log.fence.clone()
         };
+        if let Err(e) = crate::go::ashore(bot, &fence).await {
+            println!("        {e}");
+            if bot.health()? <= 4. { return Err("快淹死了，先離線".into()); }
+        }
         let me = see::block_at(bot.position()?);
         (w.x, w.y, w.z, w.steps) = (me.x - home.x + c, me.z - home.z + c, me.y, step);
         if !World::inside(w.x, w.y) { return Err("被帶到活動範圍外面了".into()); }
@@ -105,6 +109,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         match did {
             Ok(()) if a == 7 => log.goals[3] = true,
             Ok(()) if a == 10 => log.goals[8] = true,
+            Ok(()) if a == UP => w.pillar(),
             Ok(()) => {}
             Err(f) => {
                 println!("        沒做成（{:.1} 秒）：{}", start.elapsed().as_secs_f32(), f.why);

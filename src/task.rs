@@ -108,7 +108,11 @@ pub fn next(w: &World, near: &Near, can: u16, t: usize) -> Option<(usize, bool)>
                 Some(4) if hit => last(4),
                 Some(a) => more(Some(a)),
                 // 樹和牛在地面上，在洞裡就先墊回去；其他的還不夠深就往下挖
-                None if (t == TREE || t == COW) && w.mouth.is_some() && ok(UP) => more(Some(UP)),
+                None if (t == TREE || t == COW) && w.mouth.is_some() => {
+                    if ok(UP) && !w.lid() { return more(Some(UP)); }
+                    // 上面被水擋住就換個地方再往上。旁邊也過不去的話，往下挖一格再找路
+                    more(near.explore(w).or(ok(DOWN).then_some(DOWN)).or((t == COW).then_some(w.dir)))
+                }
                 None if t < COW && w.z > DEEP[t] && ok(DOWN) => more(Some(DOWN)),
                 None if t == COW => more(near.explore(w).or(Some(w.dir))),
                 None => more(near.explore(w)),

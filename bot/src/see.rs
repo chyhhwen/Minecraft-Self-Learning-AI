@@ -43,7 +43,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
         // 還沒載入的、不能去的地方都當成牆：過不去，也不要挖
         w.look(|x, y, z| {
             let p = me + BlockPos::new(x, z, y);
-            world.get_block_state(p).filter(|_| !fence.out(p)).map_or(Some(Block::Wall), solid)
+            if fence.out(p) { Some(Block::Wall) } else { cell_at(|p| world.get_block_state(p), p) }
         });
     }
     w.cows.clear();
@@ -127,6 +127,18 @@ pub fn solid(s: BlockState) -> Option<Block> {
     })
 }
 
+/// p 那一格算哪一種。沒載入的當成牆。
+/// 湖底的沙和礫石當成水：挖了整疊會掉下來，水跟著灌進洞裡
+pub fn cell_at(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos) -> Option<Block> {
+    let falls = |s: BlockState| matches!(s.into(), BlockKind::Sand | BlockKind::RedSand | BlockKind::Gravel);
+    let Some(s) = at(p) else { return Some(Block::Wall) };
+    if falls(s) {
+        let top = (1..=16).find_map(|n| at(p.up(n)).filter(|&s| !falls(s)));
+        if top.is_some_and(|s| FluidState::from(s).kind != FluidKind::Empty) { return Some(Block::Water); }
+    }
+    solid(s)
+}
+
 /// 背包裡的東西算迷你世界的哪一種
 pub fn item(k: ItemKind) -> Option<usize> {
     Some(match k {
@@ -184,9 +196,17 @@ mod tests {
         let w = seen(|p| if (p.x, p.z) == (1, 0) { column(p.y) } else { flat(p) });
         w.at(w.x + 1, w.y)
     }
+    /// 在湖底下面：頭頂是一疊沙，最上面是水就不能挖，是空氣就可以
+    #[test]
+    fn never_drains_a_lake() {
+        for (top, ok) in [(BlockKind::Water, false), (BlockKind::Air, true)] {
+            let w = seen(|p| match p.y { 0 | 1 if (p.x, p.z) == (0, 0) => BlockKind::Air, 2..=4 => BlockKind::Sand, 5.. => top, _ => BlockKind::Dirt }.into());
+            assert_eq!(w.legal() >> UP & 1 == 1, ok, "上面是 {top:?}");
+        }
+    }
     fn seen(at: impl Fn(BlockPos) -> BlockState) -> World {
         let mut w = World::blank();
-        w.look(|x, y, z| solid(at(BlockPos::new(x, z, y))));
+        w.look(|x, y, z| cell_at(|p| Some(at(p)), BlockPos::new(x, z, y)));
         w
     }
 
