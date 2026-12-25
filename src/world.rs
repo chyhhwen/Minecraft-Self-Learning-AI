@@ -1,6 +1,6 @@
 //! 迷你世界：48×48 格、有高度的方塊世界，合成配方和礦的深度照 Java 版。
 //! `World` 是 AI 知道的事，`bot/` 也用它；`Sim` 是訓練時真正的世界。
-//! 刻意簡化：沒有洞穴和岩漿；怪物只在晚上的地面上出現。
+//! 刻意簡化：沒有洞穴和岩漿；怪物只在地面上出現，除了精英怪都要等晚上。
 use crate::task::Near;
 use crate::rng::Rng;
 use std::collections::HashMap;
@@ -92,8 +92,10 @@ pub struct World {
     pub left: [u32; 3],
     /// 現在幾點：0 天亮，12000 太陽下山，24000 又天亮
     pub clock: u32,
-    /// 附近的怪物
+    /// 附近的怪物。要用 see_foes 記，才會知道剛剛看過
     pub foes: Vec<Foe>,
+    /// 最後一次看到怪物在 SIGHT 以內是第幾 tick
+    scare: Option<u32>,
     pub inv: [u32; ITEMS],
     pub goals: [bool; GOALS],
     /// 現在視野裡的牛。真遊戲裡豬、羊、雞也算
@@ -104,6 +106,8 @@ pub struct World {
     floor: Option<Block>,
     /// 頭頂那格，沒東西就是 None
     roof: Option<Block>,
+    /// 上面幾格內有東西蓋著，不一定就在頭頂
+    cover: bool,
     /// 頭頂空著，而且旁邊有方塊可以貼著放，封得起來
     sealable: bool,
     /// 從哪個高度開始往下挖的。回到這裡就是回到地面
@@ -131,21 +135,23 @@ struct Cell {
 /// 牆頂和崖底，上下幾格以內看得到
 const SCAN: i32 = 5;
 
-/// 怪物分三種：近戰（殭屍、蜘蛛）、射箭（骷髏）、會爆炸（苦力怕）
+/// 怪物分四種：近戰（殭屍、蜘蛛）、射箭（骷髏）、會爆炸（苦力怕）、精英（伺服器外掛加的，白天也在，打一下就掉半條命）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind { Melee, Archer, Creeper }
+pub enum Kind { Melee, Archer, Creeper, Elite }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Foe { pub kind: Kind, pub x: i32, pub y: i32, pub z: i32 }
 /// 怪物幾格以內看得到
 pub const SIGHT: i32 = 16;
+/// 看不到怪物之後，還要躲幾 tick 才出去
+const WARY: u32 = 600;
 
 impl World {
     /// 什麼都還沒看過，站在正中間
     pub fn blank() -> Self {
         let c = SIZE as i32 / 2;
         World {
-            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
-            floor: None, roof: None, sealable: false, mouth: None, mine: vec![], trail: vec![],
+            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
+            floor: None, roof: None, cover: false, sealable: false, mouth: None, mine: vec![], trail: vec![],
             cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; SIZE * SIZE],
         }
     }
@@ -243,6 +249,7 @@ impl World {
         let wet = |x: i32, y: i32, z: i32| at(x, y, z).is_some()
             && [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| at(x + d.0, y + d.1, z + d.2) == Some(Block::Water));
         self.roof = at(0, 0, 2).map(|b| if wet(0, 0, 2) { Block::Water } else { b });
+        self.cover = (2..=SCAN).any(|z| far(0, 0, z).is_some());
         self.floor = at(0, 0, -1).filter(|_| !wet(0, 0, -1) && at(0, 0, -2).is_some());
         self.sealable = at(0, 0, 2).is_none() && DIRS.iter().any(|&(x, y)| at(x, y, 2).is_some_and(|b| b != Block::Water));
         if self.roof == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z + 2)) { self.roof = Some(Block::Stone); }
@@ -281,6 +288,15 @@ impl World {
         if !cows.is_empty() { (self.sought, self.rest) = (0, 0); }
         self.cows = cows;
     }
+    /// 記下看得到的怪物。先更新 ticks 再呼叫
+    pub fn see_foes(&mut self, foes: Vec<Foe>) {
+        self.foes = foes;
+        if self.danger() { self.scare = Some(self.ticks); }
+    }
+    /// 幾格以內有怪物
+    pub fn danger(&self) -> bool { self.foes.iter().any(|f| (f.x - self.x).abs().max((f.y - self.y).abs()) <= SIGHT && (f.z - self.z).abs() <= 6) }
+    /// 怪物還在，或是剛剛才看過：看不到不代表走了，可能只是被擋住
+    pub fn wary(&self) -> bool { self.danger() || self.scare.is_some_and(|t| self.ticks - t < WARY) }
     /// 又花了幾 tick 找食物。找 2 分鐘都沒看到牛，接下來 5 分鐘先做別的
     pub fn seek(&mut self, ticks: u32) {
         self.sought += ticks;
@@ -290,6 +306,8 @@ impl World {
     pub fn barren(&self) -> bool { self.ticks < self.rest }
     /// 在地下，頭頂也封著
     pub fn sealed(&self) -> bool { self.mouth.is_some() && self.roof.is_some() }
+    /// 在地下，上面有東西蓋著，怪物掉不進來
+    pub fn covered(&self) -> bool { self.mouth.is_some() && self.cover }
     pub fn skip(&self, x: i32, y: i32) -> bool { Self::inside(x, y) && self.cells[y as usize * SIZE + x as usize].skip > self.steps }
     /// 往上墊或封住頭頂之前呼叫：記住自己放的鵝卵石。土不用記，本來就可以挖
     pub fn put(&mut self, a: usize) {
@@ -344,6 +362,8 @@ pub struct Sim {
     pub done: bool,
     /// 所有的牛
     pub cows: Vec<(i32, i32)>,
+    /// 會不會出現精英怪
+    pub elites: bool,
     body: Body,
     mobs: Vec<Mob>,
     land: Land,
@@ -470,7 +490,7 @@ impl Sim {
                 (64 + (steep * (big[i] + small[i] * 0.35)) as i32, on)
             }).collect();
             if top.iter().filter(|t| t.1 == Some(Block::Tree)).count() < 15 { continue; }
-            let mut s = Sim { w: World::blank(), done: false, cows: vec![], body: Body::default(), mobs: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
+            let mut s = Sim { w: World::blank(), done: false, cows: vec![], elites: true, body: Body::default(), mobs: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
             (s.w.x, s.w.y) = s.random_grass();
             s.w.z = s.land.top(s.w.x, s.w.y).0;
             // 真的開場不一定吃飽，一半的世界隨機
@@ -505,7 +525,8 @@ impl Sim {
     fn look(&mut self) {
         let (x, y, z, land) = (self.w.x, self.w.y, self.w.z, &self.land);
         self.w.look(|dx, dy, dz| land.at(x + dx, y + dy, z + dz));
-        self.w.foes = self.mobs.iter().map(|m| m.foe).filter(|f| (f.x - x).abs() <= SIGHT && (f.y - y).abs() <= SIGHT && (f.z - z).abs() <= SIGHT / 2).collect();
+        let foes = self.mobs.iter().map(|m| m.foe).filter(|f| (f.x - x).abs() <= SIGHT && (f.y - y).abs() <= SIGHT && (f.z - z).abs() <= SIGHT / 2).collect();
+        self.w.see_foes(foes);
         self.w.see_cows(self.cows.iter().copied()
             .filter(|c| (c.0 - x).abs() <= RADIUS && (c.1 - y).abs() <= RADIUS && (land.top(c.0, c.1).0 - z).abs() <= 1).collect());
     }
@@ -521,22 +542,31 @@ impl Sim {
                 self.mobs.push(Mob { foe: Foe { kind, x, y, z: self.land.top(x, y).0 }, hp: 20, step: 0, wait: 0, lost: 100 });
             }
         }
+        // 精英怪不分日夜，同時最多一隻。真伺服器上多久來一隻沒有量過，先當平均 5 分鐘
+        if self.elites && self.rng.below(6000) == 0 && !self.mobs.iter().any(|m| m.foe.kind == Kind::Elite) {
+            let (x, y) = (self.rng.below(SIZE) as i32, self.rng.below(SIZE) as i32);
+            if (x - px).pow(2) + (y - py).pow(2) >= 24 * 24 && self.land.meadow(x, y) {
+                self.mobs.push(Mob { foe: Foe { kind: Kind::Elite, x, y, z: self.land.top(x, y).0 }, hp: 60, step: 0, wait: 0, lost: 100 });
+            }
+        }
         let (mut i, mut hurt) = (0, 0);
         while i < self.mobs.len() {
             let Mob { mut foe, mut hp, mut step, mut wait, mut lost } = self.mobs[i];
             let (mut dx, mut dy, dz) = (px - foe.x, py - foe.y, pz - foe.z);
             let far = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
-            // 白天會燒起來，苦力怕不會
-            if !night && foe.kind != Kind::Creeper && self.rng.below(20) == 0 { hp -= 1; }
+            // 白天會燒起來，苦力怕和精英怪不會
+            if !night && !matches!(foe.kind, Kind::Creeper | Kind::Elite) && self.rng.below(20) == 0 { hp -= 1; }
+            // 離玩家 32 格以上、30 秒沒看到人，就慢慢會消失。只算精英怪，其他的天亮就沒了
+            if foe.kind == Kind::Elite && far > 32.0 && lost > 600 && self.rng.below(800) == 0 { hp = 0; }
             step -= 1;
             let sees = far <= 35.0 && self.land.sees((foe.x, foe.y, foe.z + 1), (px, py, pz + 1));
-            lost = if sees && (foe.kind == Kind::Melee || far <= 16.0) { 0 } else { lost + 1 };
+            lost = if sees && (matches!(foe.kind, Kind::Melee | Kind::Elite) || far <= 16.0) { 0 } else { lost + 1 };
             let mut go = lost < 100;
             match foe.kind {
-                Kind::Melee => {
+                Kind::Melee | Kind::Elite => {
                     wait = (wait - 1).max(0);
                     let hole = (pz + 2..=foe.z).all(|z| self.land.at(px, py, z).is_none()); // 洞沒封，會掉進來
-                    if dx.abs() + dy.abs() <= 1 && (dz.abs() <= 1 || foe.z > pz && hole) { go = false; if wait == 0 { hurt += 2 + self.rng.below(2) as i32; wait = 20; } }
+                    if dx.abs() + dy.abs() <= 1 && (dz.abs() <= 1 || foe.z > pz && hole) { go = false; if wait == 0 { hurt += if foe.kind == Kind::Elite { 10 } else { 2 + self.rng.below(2) as i32 }; wait = 20; } }
                 }
                 Kind::Archer => {
                     wait = (wait - 1).max(0);
@@ -557,7 +587,7 @@ impl Sim {
                 (step, dx, dy, go) = (0, d.0, d.1, true);
             }
             if go && step <= 0 {
-                step = if foe.kind == Kind::Melee { 9 } else { 7 };
+                step = match foe.kind { Kind::Melee => 9, Kind::Elite => 6, _ => 7 };
                 // 往比較遠的那個方向先走，擋住就換另一個
                 let (a, b) = ((dx.signum(), 0), (0, dy.signum()));
                 for (mx, my) in if dx.abs() >= dy.abs() { [a, b] } else { [b, a] } {
@@ -702,6 +732,7 @@ mod tests {
         let mut s = Sim::new(1);
         s.land.top.fill((64, None));
         s.cows.clear();
+        s.elites = false;
         (s.w.hp, s.w.food, s.w.clock) = (20, 20, 0);
         (s.w.x, s.w.y, s.w.z, s.w.dir) = (20, 20, 64, 0);
         s.look();
@@ -801,6 +832,56 @@ mod tests {
             assert_eq!(s.w.hp == hp, hide, "{kind:?} 躲 {hide}：血 {hp} 變 {}", s.w.hp);
             assert!(!hide || hp >= 14, "{kind:?} 躲好之前就剩 {hp}");
         } }
+    }
+
+    /// 躲好之後看不到怪物，不代表牠走了：真伺服器上就是這樣太早出洞才死的
+    #[test]
+    fn stays_hidden_after_losing_sight() {
+        use crate::task::{guard, next, Near, COW};
+        let mut s = flat();
+        s.mobs.push(Mob { foe: Foe { kind: Kind::Melee, x: 36, y: 20, z: 64 }, hp: 20, step: 0, wait: 0, lost: 0 });
+        s.look();
+        while !s.w.covered() {
+            let a = guard(&s.w, s.w.legal()).expect("要躲");
+            if a == CAP { s.mobs.clear(); s.look(); } // 洞還沒封就看不到了，也要封
+            assert_eq!(guard(&s.w, s.w.legal()), Some(a));
+            s.step(a);
+        }
+        let from = s.w.ticks;
+        let food = |w: &World| next(w, &Near::new(w), w.legal(), COW).unwrap().0;
+        while food(&s.w) == WAIT { s.step(WAIT); }
+        assert!((WARY - 40..WARY + 40).contains(&(s.w.ticks - from)), "等了 {} tick", s.w.ticks - from);
+        assert_eq!(food(&s.w), UP, "沒事了就出去");
+        s.step(UP);
+        assert_eq!(guard(&s.w, s.w.legal()), None, "開了洞也不會又封起來");
+    }
+
+    /// 怪物在 11 到 16 格外：開洞會馬上又要封，所以要繼續等
+    #[test]
+    fn never_opens_and_closes_the_lid() {
+        use crate::task::{guard, next, Near, COW};
+        let mut s = flat();
+        let far = Foe { kind: Kind::Melee, x: 33, y: 20, z: 64 };
+        s.w.see_foes(vec![far]);
+        while !s.w.sealed() { let a = guard(&s.w, s.w.legal()).unwrap(); s.step(a); s.w.see_foes(vec![far]); }
+        assert_eq!(next(&s.w, &Near::new(&s.w), s.w.legal(), COW), Some((WAIT, false)));
+    }
+
+    /// 精英怪白天也在，兩下就死；封好洞牠就打不到
+    #[test]
+    fn elites_hit_hard_by_day() {
+        for hide in [true, false] {
+            let mut s = flat();
+            if hide {
+                for _ in 0..3 { s.step(DOWN); }
+                s.step(CAP);
+                assert!(s.w.sealed());
+            }
+            s.mobs.push(Mob { foe: Foe { kind: Kind::Elite, x: 30, y: 20, z: 64 }, hp: 60, step: 0, wait: 0, lost: 0 });
+            for _ in 0..200 { s.mobs(); }
+            assert!(s.mobs.len() == 1, "白天不會燒死");
+            assert_eq!(s.w.hp > 0, hide, "血 {}", s.w.hp);
+        }
     }
 
     /// 走一整場不會餓；飽食 0 每 4 秒扣 1 點，剩 10 點就停；飽食 18 以上才回血，回血會變餓

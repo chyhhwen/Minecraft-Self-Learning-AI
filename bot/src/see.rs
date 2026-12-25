@@ -54,7 +54,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     w.see_cows(seen);
     w.clock = crate::clock();
     let night = w.night();
-    w.foes.clear();
+    let mut seen = vec![];
     for (foe, kind) in foes(bot)? {
         let at = block_at(foe.position()?);
         let d = at - me;
@@ -63,8 +63,9 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
         if !night && matches!(foe.kind()?, EntityKind::Spider | EntityKind::CaveSpider | EntityKind::Drowned) { continue; }
         let world = bot.world()?;
         let world = world.read();
-        if threat(|p| world.get_block_state(p), me, at) { w.foes.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
+        if threat(|p| world.get_block_state(p), me, at) { seen.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
     }
+    w.see_foes(seen);
     w.dir = facing(bot.direction()?.y_rot());
     w.hp = bot.health()?.ceil() as i32;
     w.food = bot.hunger()?.food as i32;
@@ -101,14 +102,14 @@ pub fn foes(bot: &Client) -> azalea::Result<Vec<(EntityRef, Kind)>> {
     Ok(all)
 }
 
-/// 站在 foe 的怪物要不要管：在露天的地方，或中間沒有方塊擋住。
+/// 站在 foe 的怪物要不要管：在露天的地方（樹葉不算遮住，不然從洞裡看不到樹下的），或中間沒有方塊擋住。
 /// 迷你世界的怪物都在地面上；關在洞穴裡的打不到人，算進去的話白天也會一直躲
 fn threat(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, foe: BlockPos) -> bool {
     let clear = |p: BlockPos| at(p).is_none_or(space);
     let (a, d) = (me.up(1), foe - me);
     let n = d.x.abs().max(d.y.abs()).max(d.z.abs());
     let part = |d: i32, i: i32| (d as f32 * i as f32 / n as f32).round() as i32;
-    (2..=SIGHT).all(|y| clear(foe.up(y))) || (1..n).all(|i| clear(a + BlockPos::new(part(d.x, i), part(d.y, i), part(d.z, i))))
+    (2..=SIGHT).all(|y| clear(foe.up(y)) || at(foe.up(y)).is_some_and(|s| VANILLA_TAGS[tag::LEAVES].contains(&s.into()))) || (1..n).all(|i| clear(a + BlockPos::new(part(d.x, i), part(d.y, i), part(d.z, i))))
 }
 
 /// 可以打來吃的動物，近的排前面。幼獸沒有肉；有名字的是別人養的
@@ -303,6 +304,7 @@ mod tests {
         assert!(on(vec![], down, BlockPos::new(2, 0, 0)), "躲在地下，牠在上面");
         assert!(on(vec![(5, 0, 0, Stone), (5, 1, 0, Stone)], me, BlockPos::new(9, 0, 0)), "牆後面，但在露天");
         assert!(on(vec![(9, 4, 0, OakLeaves)], me, BlockPos::new(9, 0, 0)), "樹下，看得到");
+        assert!(on(vec![(2, 3, 0, OakLeaves)], down, BlockPos::new(2, 0, 0)), "躲在地下，牠在上面的樹下");
         assert!(!on(cave(3), me, BlockPos::new(5, -5, 0)), "腳下的洞穴");
         assert!(on(cave(0), BlockPos::new(0, -5, 0), BlockPos::new(5, -5, 0)), "跟牠在同一個洞穴");
     }

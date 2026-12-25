@@ -96,18 +96,17 @@ impl Near {
 }
 
 /// 保命規則，比任務優先。怪物貼上來就打；在地面上看到怪物就挖洞躲進去，封住頭頂。
-/// 走路比怪物慢，跑不掉。沒有危險就是 None
+/// 走路比怪物慢，跑不掉。躲進洞裡就算看不到了，也要封好、再等一陣子。沒有危險就是 None
 pub fn guard(w: &World, can: u32) -> Option<usize> {
     let ok = |a: usize| can >> a & 1 == 1;
     if let Some(d) = (0..4).find(|&d| w.foe_at(w.x + DIRS[d].0, w.y + DIRS[d].1)) {
         return Some(if w.dir == d { 4 } else { d }).filter(|&a| ok(a));
     }
-    if w.sealed() || !danger(w, SIGHT) { return None; }
+    if w.sealed() { return None; }
+    if !w.danger() { return (w.mouth.is_some() && w.wary() && !w.covered() && ok(CAP)).then_some(CAP); }
     if w.mouth.is_some() && ok(CAP) { return Some(CAP); }
     ok(DOWN).then_some(DOWN)
 }
-/// 幾格以內有怪物
-fn danger(w: &World, far: i32) -> bool { w.foes.iter().any(|f| (f.x - w.x).abs().max((f.y - w.y).abs()) <= far && (f.z - w.z).abs() <= 6) }
 
 /// 任務 t 的下一個動作，和做完這個動作任務算不算完成。做不了就是 None。
 /// can 是現在能做的動作，bot 會先拿掉真的做不到的
@@ -121,8 +120,8 @@ pub fn next(w: &World, near: &Near, can: u32, t: usize) -> Option<(usize, bool)>
     let stick = if i[STICK] < 2 { 2 } else { 0 };
     let bench = if table { 0 } else { 4 };
     let act = match t {
-        // 上面還有怪物就先不要出去
-        TREE | COW if w.sealed() && danger(w, 10) => return if t == COW { more(Some(WAIT)) } else { None },
+        // 上面還有怪物，或是剛剛才看過，就先不要出去
+        TREE | COW if w.covered() && w.wary() => return if t == COW { more(Some(WAIT)) } else { None },
         0..=5 => {
             if t < COW && !w.can_mine(FIND[t]) { return None; }
             let hit = if t == COW { w.cows.contains(&w.front()) } else { w.at(w.front().0, w.front().1) == FIND[t] };
@@ -238,6 +237,7 @@ mod tests {
         for seed in 0..40 {
             let mut s = Sim::new(seed);
             s.cows.clear();
+            s.elites = false;
             let mut been = vec![];
             while !s.done {
                 (s.w.food, s.w.clock) = (20, 0);
@@ -257,6 +257,7 @@ mod tests {
     fn gives_up_on_food() {
         let mut s = Sim::new(3);
         s.cows.clear();
+        s.elites = false;
         s.w.clock = 0;
         s.w.see_cows(vec![]);
         let food = |w: &World| legal(w, &Near::new(w), w.legal()) >> COW & 1 == 1;
