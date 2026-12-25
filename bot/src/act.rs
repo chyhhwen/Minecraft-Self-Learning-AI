@@ -1,6 +1,6 @@
 //! 把 AI 選的動作在真遊戲裡做出來。每個動作都有時限，做不到就說原因，不會卡住。
 use crate::see::{self, Fence};
-use azalea::block::BlockState;
+use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::bot::direction_looking_at;
 use azalea::container::handle::ContainerHandle;
 use azalea::core::direction::Direction;
@@ -9,6 +9,7 @@ use azalea::entity::{LookDirection, metadata::{Item, ItemItem}};
 use azalea::interact::pick::pick_block;
 use azalea::inventory::Menu;
 use azalea::mining::StopMiningBlockEvent;
+use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
@@ -26,8 +27,16 @@ pub struct Fail { pub why: String, pub shut: Option<BlockPos> }
 const YAW: [f32; 4] = [180., 0., 90., -90.];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 
-/// 做動作 a。w 是 AI 選的當下看到的樣子
-pub async fn act(bot: &Client, w: &World, fence: &Fence, a: usize) -> Result<(), Fail> {
+/// 做動作 a。w 是 AI 選的當下看到的樣子，me 是那時站的格子
+pub async fn act(bot: &Client, w: &World, fence: &Fence, me: BlockPos, a: usize) -> Result<(), Fail> {
+    let fail = |e: Box<dyn std::error::Error + Send + Sync>| Fail { why: e.to_string(), shut: None };
+    // 上一步可能還在往前走。同一個方向就接著走，不然先回到那一格停好
+    if !going(bot, a).map_err(|e| fail(e.into()))? { halt(bot, me).await.map_err(fail)?; }
+    if a < 4 && smooth(w, a) {
+        let to = me + BlockPos::new(DIRS[a].0, 0, DIRS[a].1);
+        if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(4), stroll(bot, to, a)).await { return Ok(()); }
+        halt(bot, me).await.map_err(fail)?;
+    }
     let spot = spot(bot, w, a).unwrap_or(None);
     let secs = match a { 0..=3 => 4, 4 | DOWN | UP => 20, 11 => 16, _ => 8 };
     let did = tokio::time::timeout(Duration::from_secs(secs), run(bot, w, fence, a, spot)).await;
@@ -104,6 +113,43 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
 
 // ---------- 走路
 
+/// 正在往方向 a 走
+fn going(bot: &Client, a: usize) -> azalea::Result<bool> {
+    let v = bot.physics()?.velocity;
+    Ok(a < 4 && v.x * DIRS[a].0 as f64 + v.z * DIRS[a].1 as f64 > 0.05)
+}
+/// 還在動就回到 me 的正中央停好
+pub async fn halt(bot: &Client, me: BlockPos) -> Try {
+    let v = bot.physics()?.velocity;
+    if v.x.hypot(v.z) < 0.01 && see::block_at(bot.position()?) == me { return Ok(()); }
+    let did = tokio::time::timeout(Duration::from_secs(3), walk(bot, me)).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    did.unwrap_or_else(|_| Err("停不下來".into()))
+}
+/// 往方向 a 走一格可以不用停：再過去兩格也走得過去，而且一樣高，走過頭也不會出事
+fn smooth(w: &World, a: usize) -> bool {
+    w.foes.is_empty() && (1..=3).all(|n| {
+        let (x, y) = (w.x + DIRS[a].0 * n, w.y + DIRS[a].1 * n);
+        w.free(x, y) && w.from(x, y, w.z).is_some_and(|f| f.1 == w.z)
+    })
+}
+/// 往方向 a 走進 to 那格就算到了，不停下來，前進鍵也不放
+async fn stroll(bot: &Client, to: BlockPos, a: usize) -> Try {
+    loop {
+        let (at, body) = (bot.position()?, bot.physics()?);
+        if (to.center_bottom() - at).horizontal_distance() > 1.7 || (to.y as f64 - at.y).abs() > 0.6 { return Err("被推開了".into()); }
+        let Some(keys) = cruise(at, body.velocity, to, a) else { return Ok(()) };
+        press(bot, keys);
+        bot.wait_ticks(1).await;
+    }
+}
+/// 瞄準再過去一格的正中央，才不會在 to 煞車。進到 to 就是 None
+fn cruise(at: Vec3, v: Vec3, to: BlockPos, a: usize) -> Option<(Option<f32>, bool)> {
+    if see::block_at(at) == to { return None; }
+    steer(at, v, true, (to + BlockPos::new(DIRS[a].0, 0, DIRS[a].1)).center_bottom())
+}
+
 /// 走到隔壁那格的正中央。to 是腳要站的那格
 pub async fn walk(bot: &Client, to: BlockPos) -> Try {
     loop {
@@ -179,6 +225,18 @@ fn drops(kind: Block) -> Option<usize> {
 
 /// 挖掉一個方塊
 pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
+    // 落葉和草擋住準心的話，先清掉。最多擋兩層
+    for _ in 0..2 {
+        if aim(bot, at, false)?.is_some() { break; }
+        let eye = bot.eye_position()?;
+        let Some(plant) = veil(&bot.world()?.read().chunks, eye, at) else { break };
+        face(bot, plant.center_bottom()).await?;
+        bot.start_mining(plant);
+        for _ in 0..10 {
+            bot.wait_ticks(1).await;
+            if block(bot, plant)?.is_air() { break; }
+        }
+    }
     let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
     let before = block(bot, at)?;
     // 石頭和礦拿最好的鎬；土和木頭不要用鎬，會白白磨損
@@ -478,6 +536,13 @@ fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bool) 
     })
 }
 
+/// 從 eye 看 at，被哪一格落葉或草擋住。身體穿得過去的才算，水和岩漿不算
+fn veil(chunks: &ChunkStorage, eye: Vec3, at: BlockPos) -> Option<BlockPos> {
+    let hit = pick_block(direction_looking_at(eye, at.center()), eye, chunks, eye.distance_to(at.center()));
+    let s = chunks.get_block_state(hit.block_pos)?;
+    (!hit.miss && hit.block_pos != at && !s.is_air() && s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty).then_some(hit.block_pos)
+}
+
 /// 往那個方向 far 格以內都沒有方塊擋著
 fn reaches(bot: &Client, d: LookDirection, far: f64) -> azalea::Result<bool> {
     Ok(pick_block(d, bot.eye_position()?, &bot.world()?.read().chunks, far).miss)
@@ -668,6 +733,55 @@ mod tests {
                     let off = sim.position() - to.center_bottom();
                     assert!(off.x.abs() < 0.15 && off.z.abs() < 0.15 && off.y.abs() < 0.01, "方向 {dir} 高低 {up} 牆 {walls} 從 {ox} {oz}：停在偏 {off:?}");
                 }
+            }
+        }
+    }
+
+    /// 落葉和草擋住腳下的土：點得到土，不然就要找得到是哪一格擋著
+    #[test]
+    fn finds_the_litter_in_the_way() {
+        use BlockKind::*;
+        let (eye, floor) = (Vec3::new(8.5, 71.62, 8.5), BlockPos::new(8, 69, 8));
+        for k in [LeafLitter, ShortGrass, Fern, TallGrass, DeadBush, Poppy] {
+            let world = flat(&[(0, 0, 0, k)]);
+            assert!(sight(&world.1, eye, 4.5, floor, false).is_some() || veil(&world.1, eye, floor) == Some(floor.up(1)), "{k:?}");
+        }
+        for k in [Air, Water] { assert_eq!(veil(&flat(&[(0, 0, 0, k)]).1, eye, floor), None, "{k:?}"); }
+        // 落葉有 1 到 4 片，朝向也不同
+        let mut blocked = 0;
+        for s in (0..=BlockState::MAX_ID).filter_map(|id| BlockState::try_from(id).ok()).filter(|&s| BlockKind::from(s) == LeafLitter) {
+            let world = flat(&[]);
+            world.1.set_block_state(floor.up(1), s);
+            if sight(&world.1, eye, 4.5, floor, false).is_some() { continue; }
+            blocked += 1;
+            assert_eq!(veil(&world.1, eye, floor), Some(floor.up(1)), "{s:?}");
+        }
+        assert!(blocked > 0, "真伺服器上有些落葉會整個擋住準心");
+    }
+
+    /// 連走 5 格不停：每格不到 6 tick；想好下一步之前多走了幾 tick，也停得回原來那格，不會走出再過去兩格
+    #[test]
+    fn walks_without_stopping() {
+        for (dir, (dx, dz)) in DIRS.into_iter().enumerate() {
+            for late in 0..=3 {
+                let world = flat(&[]);
+                let mut me = BlockPos::new(8 - dx * 4, 70, 8 - dz * 4);
+                let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(me.center_bottom()));
+                for _ in 0..5 { sim.tick(); }
+                let mut t = 0;
+                for _ in 0..5 {
+                    me += BlockPos::new(dx, 0, dz);
+                    while let Some(keys) = cruise(sim.position(), sim.component::<Physics>().velocity, me, dir) { tick(&mut sim, keys); t += 1; assert!(t < 40); }
+                }
+                assert!(t < 30, "5 格走了 {t} tick");
+                for _ in 0..late { sim.tick(); } // 前進鍵還按著
+                let far = |sim: &Simulation| { let p = sim.position() - me.center_bottom(); p.x * dx as f64 + p.z * dz as f64 };
+                for n in 0.. {
+                    assert!(n < 60 && far(&sim) < 1.7, "多走 {late} tick：停在 {}", far(&sim));
+                    let Some(keys) = steer(sim.position(), sim.component::<Physics>().velocity, sim.component::<Physics>().on_ground(), me.center_bottom()) else { break };
+                    tick(&mut sim, keys);
+                }
+                assert!(far(&sim).abs() < 0.15);
             }
         }
     }

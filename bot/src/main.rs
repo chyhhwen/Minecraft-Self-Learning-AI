@@ -23,10 +23,11 @@ use std::time::{Duration, Instant};
 const LOCAL: &str = "127.0.0.1";
 /// 遊戲時鐘走了幾下
 static TICKS: AtomicU32 = AtomicU32::new(0);
-/// 伺服器說的時間，減掉那時的 TICKS。伺服器還沒說就當成中午
-static CLOCK: AtomicU32 = AtomicU32::new(6000);
+/// 伺服器說的時間：幾點、那時的 TICKS、一 tick 走多少。流速 0 是時間停住了。伺服器還沒說就當成中午
+static CLOCK: Mutex<(u32, u32, f32)> = Mutex::new((6000, 0, 1.));
 /// 現在幾點：0 天亮，12000 太陽下山
-fn clock() -> u32 { CLOCK.load(Relaxed).wrapping_add(TICKS.load(Relaxed)) % DAY }
+fn clock() -> u32 { hour(*CLOCK.lock().unwrap(), TICKS.load(Relaxed)) }
+fn hour((then, at, rate): (u32, u32, f32), now: u32) -> u32 { (then + (now.wrapping_sub(at) as f64 * rate as f64) as u32) % DAY }
 
 #[derive(Clone, Component, Default)]
 struct State(Arc<Mutex<Log>>);
@@ -81,7 +82,7 @@ async fn handle(bot: Client, event: Event, state: State) {
     if let Event::Tick = event { TICKS.fetch_add(1, Relaxed); }
     if let Event::Packet(p) = &event && let ClientboundGamePacket::SetTime(t) = &**p {
         if let Some(c) = t.clock_updates.get(&WorldClock::Overworld) {
-            CLOCK.store((c.total_ticks % DAY as u64) as u32 + DAY - TICKS.load(Relaxed) % DAY, Relaxed);
+            *CLOCK.lock().unwrap() = ((c.total_ticks % DAY as u64) as u32, TICKS.load(Relaxed), c.rate);
         }
     }
     let mut log = state.0.lock().unwrap();
@@ -184,4 +185,17 @@ fn bag(bot: &Client) -> azalea::Result<BTreeMap<&'static str, i32>> {
         if i.is_present() { *bag.entry(i.kind().to_str().trim_start_matches("minecraft:")).or_insert(0) += i.count(); }
     }
     Ok(bag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 有的伺服器把時間停在中午（流速 0），不能自己往下數
+    #[test]
+    fn clock_follows_the_server() {
+        assert_eq!(hour((6000, 100, 0.), 9100), 6000, "停住");
+        assert_eq!(hour((6000, 100, 1.), 9100), 15000, "照常走");
+        assert_eq!(hour((23000, 0, 1.), 2000), 1000, "過了一天");
+    }
 }

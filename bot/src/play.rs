@@ -50,6 +50,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     for step in 0.. {
         // 打牛留下的肉，餓了就吃
         if hungry && (w.foes.is_empty() || w.sealed()) {
+            if act::has_meat(bot) { let _ = act::halt(bot, see::block_at(bot.position()?)).await; }
             match act::eat(bot).await {
                 Ok(ate) => state.0.lock().unwrap().goals[13] |= ate,
                 Err(e) => { println!("        {e}，這場不再試"); hungry = false; }
@@ -114,7 +115,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             println!("[{}] 第 {} 步  {}  血 {:.1} 飽食 {} 座標 {} {} {} 時間 {}{}", online(&log), step + 1, log.doing, bot.health()?, bot.hunger()?.food, me.x, me.y, me.z, w.clock, if w.foes.is_empty() { String::new() } else { format!(" 怪物 {} 隻", w.foes.len()) });
         }
         let (start, t0) = (Instant::now(), TICKS.load(Relaxed));
-        let did = act::act(bot, &w, &fence, a).await;
+        let did = act::act(bot, &w, &fence, me, a).await;
         let mut log = state.0.lock().unwrap();
         if t == task::COW { w.seek(TICKS.load(Relaxed) - t0); }
         no = 0;
