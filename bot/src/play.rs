@@ -84,6 +84,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
     let mut thirsty = true; // 補血藥水還能不能用
     let mut special = vec![]; // 商店買的或撿到的特別東西
+    let mut resting = false; // 正在休息回血
+    let mut gemmed = 0; // 第幾 tick 之後才能再為了做鑽石裝回家
     let mut back = VISIT; // 玩到第幾 tick 要回家一趟
     let (mut runs, mut ran) = (0, 0); // 連續逃了幾次，和到第幾步以前先不要再逃
     let mut magic = 0; // 到第幾步以前先不要再試著用魔法
@@ -181,12 +183,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
         }
         // 每隔一陣子回家一趟，東西放箱子，死了才不會全掉
-        if w.ticks >= back && w.foes.is_empty() && float.is_none() {
+        // 鐵的都齊了、鑽石又夠，就提早回去用家裡的工作台做，免得在地底找木頭做工作台
+        let gem = w.ticks >= gemmed && crate::home::load().is_some() && act::lacks(bot)?.is_empty() && act::gems(bot, w.inv[DIAMOND])?.is_some();
+        if (w.ticks >= back || gem) && w.foes.is_empty() && float.is_none() {
             println!("[{}] 第 {} 步  回家一趟", online(&state.0.lock().unwrap()), step + 1);
             state.0.lock().unwrap().doing = "回家".into();
+            gemmed = w.ticks + 1200;
             mood::think(bot, "回家");
             match crate::home::visit(bot).await {
-                Ok(true) => { back = w.ticks + VISIT; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
+                Ok(true) => { back = w.ticks + VISIT; prepare = PREPARE; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
                 Ok(false) => back = w.ticks + 1200, // 沒有家，或剛打完架不能傳送，一分鐘後再試
                 Err(e) => { println!("        {e}"); back = w.ticks + 1200; roamed = true; continue; }
             }
@@ -196,7 +201,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let (mut bench, mut why) = (None, "準備裝備");
         // 血或飽食不到一半，先處理食物，裝備、補鎬、種田都等一下
         let fed = act::has_food(bot);
-        if float.is_none() && let Some(a) = task::recover(&w, &Near::new(&w), can, fed) { (bench, why) = (Some(a), if a == WAIT { "休息回血" } else { mood::say(bot, Mood::Hungry); "先找食物" }); }
+        w.low = act::low(*crate::MOST.lock().unwrap(), std::mem::take(&mut resting));
+        if float.is_none() && let Some(a) = task::recover(&w, &Near::new(&w), can, fed) { resting = a == WAIT; (bench, why) = (Some(a), if a == WAIT { "休息回血" } else { mood::say(bot, Mood::Hungry); "先找食物" }); }
         let weak = bench.is_some() || task::weak(&w) && fed;
         if !weak && prepare > 0 && w.foes.is_empty() && float.is_none() {
             match act::wear(bot, me).await {
@@ -216,7 +222,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     }
                     continue;
                 }
-                bench = task::bench(&w, &Near::new(&w), can, stick, wood);
+                // 鑽石裝有家就回家做，不在外面找木頭
+                if lacks.is_empty() && crate::home::load().is_some() { bench = None; } else { bench = task::bench(&w, &Near::new(&w), can, stick, wood); }
                 prepare -= bench.is_some() as u32; // 躲怪物的時候不算
             }
         }

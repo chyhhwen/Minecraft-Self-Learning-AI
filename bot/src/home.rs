@@ -267,6 +267,7 @@ pub async fn visit(bot: &Client) -> Try<bool> {
     println!("        回到家了");
     // 修不好或放不了也照樣出門
     if let Err(e) = tidy(bot, h).await { println!("        {e}"); }
+    if act::block(bot, h.table()).is_ok_and(is(BlockKind::CraftingTable)) && let Err(e) = act::upgrade(bot, h.table()).await { println!("        鑽石裝沒做成：{e}"); }
     leave(bot).await?;
     Ok(true)
 }
@@ -449,6 +450,26 @@ pub async fn store(bot: &Client) -> Try {
     Ok(())
 }
 
+/// 從箱子拿出全部的某種東西，例如要拿去賣的石頭
+pub async fn take(bot: &Client, what: &str) -> Try {
+    let h = load().ok_or("還沒有家")?;
+    act::face(bot, act::aim(bot, h.chest(), false)?.ok_or("看不到箱子")?).await?;
+    let chest = bot.open_container_at(h.chest()).await?;
+    bot.wait_ticks(10).await;
+    let menu = chest.menu()?;
+    let size = menu.slots().len() - 36;
+    for i in 0..size {
+        if menu.slot(i).is_none_or(|s| s.is_empty() || s.kind().to_str().trim_start_matches("minecraft:") != what) { continue; }
+        chest.shift_click(i);
+        bot.wait_ticks(3).await;
+    }
+    bot.wait_ticks(10).await;
+    std::fs::write(CHEST, listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
+    chest.close();
+    bot.wait_ticks(5).await;
+    println!("  身上有 {} 個 {what}", bot.menu()?.slots().iter().filter(|s| s.is_present() && s.kind().to_str().trim_start_matches("minecraft:") == what).map(|s| s.count()).sum::<i32>());
+    Ok(())
+}
 /// 從家裡走到門外 3 格，門會關好
 pub async fn leave(bot: &Client) -> Try {
     let Some(h) = load() else { return Ok(()) };

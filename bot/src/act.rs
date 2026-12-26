@@ -58,6 +58,11 @@ fn sum(i: &impl ItemComponentsExt, what: Attribute, base: f64, hand: bool) -> f6
 fn tough(i: &impl ItemComponentsExt) -> f64 {
     sum(i, Attribute::Armor, 0., false) + (sum(i, Attribute::ArmorToughness, 0., false) + sum(i, Attribute::MaxHealth, 0., false)) / 2.
 }
+/// 身上每件護甲的數值：護甲、韌性、生命、抗擊退，和算出來多能保命
+pub fn gear(bot: &Client) -> azalea::Result<Vec<String>> {
+    let show = |i: &ItemStack| format!("{}：護甲 {:.1}，韌性 {:.1}，生命 {:.1}，抗擊退 {:.2}，總分 {:.2}", crate::menu::title(i).unwrap_or(i.kind().to_str().into()), sum(i, Attribute::Armor, 0., false), sum(i, Attribute::ArmorToughness, 0., false), sum(i, Attribute::MaxHealth, 0., false), sum(i, Attribute::KnockbackResistance, 0., false), tough(i));
+    Ok(bot.menu()?.slots().iter().filter(|i| i.is_present() && ["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| i.kind().to_str().ends_with(e))).map(show).collect())
+}
 /// k 跟這件鐵甲是不是穿同一個地方
 fn same_place(k: ItemKind, iron: ItemKind) -> bool {
     let end = |k: ItemKind| k.to_str().rsplit('_').next().unwrap_or("").to_string();
@@ -151,11 +156,36 @@ pub fn lacks(bot: &Client) -> azalea::Result<Vec<(ItemKind, u32)>> {
     Ok(GEAR.iter().filter(|g| !has(g)).map(|g| (g.0, g.2)).collect())
 }
 
-/// 鐵的都齊了，鑽石又夠，就做更好的：先劍（2 顆），再胸甲（8 顆）。n 是有幾顆鑽石
+/// 鐵的都齊了，鑽石又夠，就做更好的：先劍（2 顆），再胸甲（8 顆）。n 是有幾顆鑽石，沒有木頭就先不做劍
 pub fn gems(bot: &Client, n: u32) -> azalea::Result<Option<ItemKind>> {
     let menu = bot.menu()?;
-    let has = |k| menu.slots().iter().any(|i| i.kind() == k);
-    Ok(GEMS.iter().find(|g| !has(g.0)).filter(|g| g.1 <= n).map(|g| g.0))
+    let any = |f: &dyn Fn(ItemKind) -> bool| menu.slots()[1..].iter().any(|i| i.is_present() && f(i.kind()));
+    let wood = any(&|k| k == ItemKind::Stick || k.to_str().ends_with("_log")) || planks(bot)?.is_some();
+    Ok(pick(n, wood, |k| any(&|i| i == k)))
+}
+/// 有 2 片以上的木板是哪一種
+fn planks(bot: &Client) -> azalea::Result<Option<ItemKind>> {
+    Ok(bot.menu()?.slots()[1..].iter().find(|i| i.count() >= 2 && i.kind().to_str().ends_with("_planks")).map(|i| i.kind()))
+}
+fn pick(n: u32, wood: bool, has: impl Fn(ItemKind) -> bool) -> Option<ItemKind> {
+    GEMS.iter().filter(|g| !has(g.0) && (wood || g.0 != ItemKind::DiamondSword)).find(|g| g.1 <= n).map(|g| g.0)
+}
+/// 鐵的都齊了，就用家裡的工作台把鑽石做成裝備
+pub async fn upgrade(bot: &Client, table: BlockPos) -> Try {
+    while lacks(bot)?.is_empty() && let Some(what) = gems(bot, count(bot, &ItemKind::Diamond.into())? as u32)? {
+        if what == ItemKind::DiamondSword && count(bot, &ItemKind::Stick.into())? == 0 {
+            if planks(bot)?.is_none() {
+                let log = bot.menu()?.slots()[1..].iter().find(|i| i.is_present() && i.kind().to_str().ends_with("_log")).map(|i| i.kind()).ok_or("沒有木頭")?;
+                let made: Vec<ItemKind> = [(ItemKind::OakLog, ItemKind::OakPlanks), (ItemKind::BirchLog, ItemKind::BirchPlanks), (ItemKind::SpruceLog, ItemKind::SprucePlanks), (ItemKind::DarkOakLog, ItemKind::DarkOakPlanks)].iter().filter(|p| p.0 == log).map(|p| p.1).collect();
+                craft(bot, made, None).await?;
+            }
+            craft(bot, ItemKind::Stick, None).await?;
+        }
+        craft(bot, what, Some(table)).await?;
+        println!("        用鑽石做好 {}", what.to_str());
+        crate::mood::say(bot, crate::mood::Mood::Made);
+    }
+    Ok(())
 }
 const GEMS: [(ItemKind, u32); 2] = [(ItemKind::DiamondSword, 2), (ItemKind::DiamondChestplate, 8)];
 
@@ -695,7 +725,7 @@ pub async fn mend(bot: &Client) -> Try {
         hp = now;
         if drink(bot).await? { continue; }
         // 沒東西吃又餓就回不了血，等毒退了就走
-        if t >= 200 && (hp >= 19. || t >= 600 && bot.hunger()?.food < 18 && !has_food(bot)) { break; }
+        if t >= 200 && (hp >= *crate::MOST.lock().unwrap() - 1. || t >= 600 && bot.hunger()?.food < 18 && !has_food(bot)) { break; }
         if bot.hunger()?.food < 18 && has_food(bot) { eat(bot).await?; }
         bot.wait_ticks(1).await;
     }
@@ -826,6 +856,8 @@ const RAW: [(ItemKind, ItemKind); 4] = [
 const STARVING: u32 = 6;
 /// 走遠路時血剩這麼少，就先停下來吃東西
 pub const HURT: f32 = 10.;
+/// 血剩上限的幾成要先補：平常六成，已經在休息就等到九成，才不會在門檻上下一直停
+pub fn low(most: f32, resting: bool) -> i32 { (most * if resting { 0.9 } else { 0.6 }) as i32 }
 /// 一次最多煮幾塊，一塊要 10 秒
 const BATCH: i32 = 4;
 
@@ -1201,6 +1233,10 @@ pub mod tests {
         assert!((p(IronSword) - 9.6).abs() < 0.01 && p(DiamondSword) > p(IronSword), "{} {}", p(IronSword), p(DiamondSword));
         assert!(p(IronSword) >= GOOD && p(StoneSword) < GOOD && p(StoneSword) > p(StonePickaxe));
         // 護甲照實際的數字比，商店的皮帽不會換掉鐵帽
+        assert_eq!((low(25.5, false), low(25.5, true), low(20., false)), (15, 22, 12));
+        // 先劍再胸甲；沒木頭就先做胸甲；做過的不再做
+        assert_eq!([pick(1, true, |_| false), pick(5, true, |_| false), pick(14, false, |_| false), pick(5, false, |_| false)], [None, Some(DiamondSword), Some(DiamondChestplate), None]);
+        assert_eq!([pick(12, true, |k| k == DiamondSword), pick(7, true, |k| k == DiamondSword), pick(64, true, |_| true)], [Some(DiamondChestplate), None, None]);
         assert!(tough(&DiamondChestplate) > tough(&IronChestplate) && tough(&IronHelmet) > tough(&LeatherHelmet) && tough(&IronHelmet) > 0.);
         assert!(same_place(LeatherHelmet, IronHelmet) && !same_place(LeatherBoots, IronHelmet) && !same_place(DiamondSword, IronSword) && !same_place(Bucket, Shield));
         // 沒有武器時拿鎬，不會拿會畫領地的木鋤頭，也不會拿土

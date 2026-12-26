@@ -89,13 +89,16 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let menu = bot.query_self::<&Inventory, _>(|i| i.inventory_menu.clone())?;
     let slot = |i: usize| menu.slot(i).map_or(Value::Null, stack);
     let worn: Vec<Value> = Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).map(slot).collect();
-    let mut rpg = crate::menu::RPG.lock().unwrap().clone();
-    if let Some((now, most)) = crate::magic::mana(&crate::magic::BAR.lock().unwrap()) { rpg.lines.push(format!("法力 {now}/{most}")); }
+    let rpg = crate::menu::RPG.lock().unwrap().clone();
+    // 在技能模式裡伺服器才會寫法力
+    let mana = crate::magic::mana(&crate::magic::BAR.lock().unwrap()).map(|m| [m.0, m.1]);
+    let home = crate::home::load().map(|h| [h.0.x, h.0.y, h.0.z]);
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
-        "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food, "skin": skin,
+        "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "most": *crate::MOST.lock().unwrap(), "mana": mana, "home": home, "food": bot.hunger()?.food, "skin": skin,
         "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
+        "todo": GOAL_NAMES.iter().zip(goals).filter(|g| !g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
 }
 

@@ -18,7 +18,10 @@ mod web;
 
 use azalea::prelude::*;
 use azalea::protocol::{address::{ResolvedAddr, ServerAddr}, packets::game::ClientboundGamePacket};
+use azalea::core::attribute_modifier_operation::AttributeModifierOperation;
+use azalea::registry::builtin::Attribute;
 use azalea::registry::data::WorldClock;
+use azalea::registry::item::components::AttributeModifier;
 use azalea::{DefaultPlugins, app::PluginGroup, bot::DefaultBotPlugins, logging::LogPlugin};
 use mc_self_learn::world::{ACTIONS, DAY, GOALS};
 use std::collections::BTreeMap;
@@ -32,6 +35,8 @@ const LOCAL: &str = "127.0.0.1";
 static TICKS: AtomicU32 = AtomicU32::new(0);
 /// 伺服器說的時間：幾點、那時的 TICKS、一 tick 走多少。流速 0 是時間停住了。伺服器還沒說就當成中午
 static CLOCK: Mutex<(u32, u32, f32)> = Mutex::new((6000, 0, 1.));
+/// 血量上限，裝備和屬性點會改變它
+static MOST: Mutex<f32> = Mutex::new(20.);
 /// 現在幾點：0 天亮，12000 太陽下山
 fn clock() -> u32 { hour(*CLOCK.lock().unwrap(), TICKS.load(Relaxed)) }
 fn hour((then, at, rate): (u32, u32, f32), now: u32) -> u32 { (then + (now.wrapping_sub(at) as f64 * rate as f64) as u32) % DAY }
@@ -86,6 +91,12 @@ fn resolve(server: &str) -> ResolvedAddr {
     ResolvedAddr { server, socket }
 }
 
+/// 屬性加上裝備那些加成以後是多少，算法照 Java 版
+fn most(base: f64, more: &[AttributeModifier]) -> f64 {
+    let sum = |op| more.iter().filter(|m| m.operation == op).map(|m| m.amount).sum::<f64>();
+    let times: f64 = more.iter().filter(|m| m.operation == AttributeModifierOperation::AddMultipliedTotal).map(|m| 1. + m.amount).product();
+    (base + sum(AttributeModifierOperation::AddValue)) * (1. + sum(AttributeModifierOperation::AddMultipliedBase)) * times
+}
 async fn handle(bot: Client, event: Event, state: State) {
     if let Event::Tick = event { TICKS.fetch_add(1, Relaxed); }
     if let Event::Packet(p) = &event && let ClientboundGamePacket::SetTime(t) = &**p {
@@ -97,6 +108,9 @@ async fn handle(bot: Client, event: Event, state: State) {
     if let Event::Packet(p) = &event {
         use azalea::protocol::packets::game::c_boss_event::Operation;
         match &**p {
+            ClientboundGamePacket::UpdateAttributes(u) if bot.minecraft_id().is_ok_and(|me| me == u.entity_id) => {
+                if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MaxHealth) { *MOST.lock().unwrap() = most(a.base, &a.modifiers) as f32; }
+            }
             ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
             ClientboundGamePacket::BossEvent(e) => match &e.operation {
                 Operation::Add(a) => *magic::FOE.lock().unwrap() = Some(a.progress),

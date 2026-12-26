@@ -7,17 +7,20 @@
 body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
 #gl,#tags{position:fixed;inset:0;width:100%;height:100%}
 #gl{cursor:grab;touch-action:none}#gl.eyes{cursor:default}#tags{pointer-events:none}
-.box{position:fixed;background:#1b1f1ae0;border-radius:6px;padding:10px 14px}
+.box{position:fixed;background:#1b1f1af2;border-radius:6px;padding:10px 14px}
 #left{position:fixed;top:12px;left:12px;bottom:12px;width:352px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;overflow-y:auto;pointer-events:none;scrollbar-width:thin}
 #left .box{position:static;pointer-events:auto;flex:none}
 #info p{margin:0}#info .tip{font-size:13px;color:#b4bba6}
-#mind:empty{display:none}#mind{color:#ffe9a8;margin:6px 0;max-width:300px}#rpg:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#rpg h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}
+#mind:empty{display:none}#mind{color:#ffe9a8;margin:0 auto 8px;padding-bottom:8px;border-bottom:1px solid #3a4035;max-width:520px;text-align:center}#mind.loud{color:#ff9d6b;font-size:18px;font-weight:700}#mind small{display:inline-block;margin-left:8px;padding:0 8px;border-radius:4px;background:#33392f;color:#e8eadf;font-size:13px;font-weight:400}
+#rpg:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#rpg h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}
 #rpg ol{list-style:none;margin:6px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:13px}#rpg li{background:#262b24;border-radius:4px;padding:2px 6px;color:#8d947f}#rpg li.set{background:#4f6f3a;color:#fff}#rpg li b{margin-right:5px}
+#foes{list-style:none;margin:8px 0 0;padding:0;width:198px}#foes li{display:flex;justify-content:space-between;gap:8px;color:#ffb38a}
 #ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:198px;margin:6px 0;image-rendering:pixelated}
 #key{display:flex;flex-wrap:wrap;gap:2px 12px;width:198px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
-#hud{bottom:12px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px)}
-#life{display:flex;gap:24px;justify-content:center;white-space:nowrap}
+#hud{bottom:12px;left:calc(50% + 176px);transform:translateX(-50%);width:max-content;max-width:calc(100vw - 388px)}
+#life{display:flex;flex-wrap:wrap;gap:2px 24px;justify-content:center;white-space:nowrap}
 #life i{display:inline-block;width:18px;height:18px;margin-right:1px;vertical-align:-3px;background-size:100%;image-rendering:pixelated}
+#life .mana{display:inline-block;width:120px;height:10px;margin:0 6px;background:#0f1a2b;border-radius:3px;overflow:hidden}#life .mana i{display:block;width:auto;height:100%;margin:0;background:#4d8dff}
 .slots{display:grid;grid-template-columns:repeat(9,36px)}
 .slot{position:relative;width:36px;height:36px;background:#33392f;border:1px solid #141713;display:grid;place-items:center;font-size:11px;overflow:hidden}
 .slot img{width:28px;height:28px;object-fit:cover;object-position:top;image-rendering:pixelated}.slot img.none{opacity:.35}
@@ -28,18 +31,18 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 sys
 #bag h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}#bag .slots+h2,#bag ul+h2{margin-top:10px}
 #wear{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.35;display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}#wear li{display:flex;align-items:center;gap:6px}#wear .slot{flex:none}#wear small{color:#b4bba6;font-size:12px}
 #acts{list-style:none;margin:6px 0 0;padding:0;font-size:13px;color:#b4bba6}#acts li{display:flex;justify-content:space-between;gap:12px}#acts li:first-child{color:#e8eadf;font-size:15px}
-@media(max-width:760px){#ai{display:none}#left{bottom:120px}}
+@media(max-width:760px){#ai{display:none}#left{bottom:190px}#hud{left:50%;max-width:calc(100vw - 24px)}}
 #msg{top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px}#msg:empty{display:none}
 button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:3px 12px;margin:6px 4px 4px 0;cursor:pointer}
 button.on{background:#4f6f3a;border-color:#8fc46a}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
-<div id="left"><div class="box" id="info"><div id="stat"></div><p id="mind"></p><div id="rpg"></div>
+<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div>
  <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
  <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><button id="open" class="on">背包</button><ul id="acts"></ul><p class="tip" id="note"></p></div>
 <div class="box" id="bag"></div></div>
-<div class="box" id="ai">AI 看到的（上是北）<canvas id="grid" width="198" height="198"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p></div>
-<div class="box" id="hud"><div id="life"></div><div id="bar" class="slots"></div></div>
+<div class="box" id="ai">AI 看到的（上是北）<canvas id="grid" width="198" height="198"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p><ul id="foes"></ul></div>
+<div class="box" id="hud"><p id="mind"></p><div id="life"></div><div id="bar" class="slots"></div></div>
 <div class="box" id="msg">讀取遊戲材質…</div>
 <script>
 const O = [0, 0, 0], $ = id => document.getElementById(id), RAD = Math.PI / 180;
@@ -613,12 +616,14 @@ function frame(t) {
 
   // 生物的名字，被擋住的不寫
   const x = tags.getContext('2d'); x.clearRect(0, 0, W, H); x.font = `${13 * devicePixelRatio}px system-ui`; x.textAlign = 'center'; x.lineWidth = 3 * devicePixelRatio;
-  for (const { kind, name, item, at, tall } of now.mobs) {
+  for (const mob of now.mobs) {
+    const { kind, at, tall } = mob, title = label(mob);
+    if (kind === 'experience_orb') continue; // 經驗球太多，不寫字
     const p = at.map((v, i) => v - world.at[i] + (i === 1 ? tall + .3 : 0)), [cx, cy, , cw] = [0, 1, 2, 3].map(r => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
     if (cw < .5 || cw > FAR) continue;
     let clear = true;
     for (let s = 0; s < 1 && clear; s += .25 / cw) clear = !solid(...p.map((v, i) => e[i] + (v - e[i]) * s));
-    if (clear) for (const f of ['strokeText', 'fillText']) { x.strokeStyle = '#1b1f1a'; x.fillStyle = '#fff'; x[f](name ?? item ?? kind, (cx / cw + 1) * W / 2, (1 - cy / cw) * H / 2); }
+    if (clear) for (const f of ['strokeText', 'fillText']) { x.strokeStyle = '#1b1f1a'; x.fillStyle = boss(mob) ? '#ff9d6b' : '#fff'; x[f](title, (cx / cw + 1) * W / 2, (1 - cy / cw) * H / 2); }
   }
 }
 
@@ -626,9 +631,15 @@ function frame(t) {
 const COL = ['#6f9f4a', '#2f5a2a', '#3d78b5', '#85878a', '#2b2c30', '#d9a679', '#5fe0e0', '#a8692f', '#4b4038', '#5d5f60', '#8a6a45', '#f3efe6'];
 const KEY = ['草地', '樹', '過不去', '石頭', '煤', '鐵礦', '鑽石', '工作台', '熔爐', '石頭地', '土牆', '動物'];
 const put = (id, html) => { if ($(id).shown !== html) $(id).innerHTML = $(id).shown = html; };
-const row = async (n, name, [none, half, full]) => {
+const boss = m => m.name?.startsWith('[') && !m.item; // 外掛的精英怪，名字前面有 [精英] 這類的字
+/** 生物和掉在地上的東西叫什麼。伺服器用英文寫的就換成中文，後面的倒數留著 */
+function label({ kind, name, item }) {
+  if (!item) return name ?? names_zh['entity.minecraft.' + kind] ?? kind;
+  return !name || /^[\x00-\x7f]*$/.test(name) ? called(item) + (name?.match(/( x\d+)?( \[[\d:]+\])?$/)[0] ?? '') : name;
+}
+const row = async (n, name, [none, half, full], most = 20) => {
   const [a, b, c] = await Promise.all([none, half, full].map(p => picture('gui/sprites/hud/' + p)));
-  return `<span>${name} ${a ? Array.from({ length: 10 }, (_, i) => `<i style="background-image:${n > i * 2 + 1 ? `url(${c}),` : n > i * 2 ? `url(${b}),` : ''}url(${a})"></i>`).join('') : ''} ${n}</span>`;
+  return `<span>${name} ${a ? Array.from({ length: Math.min(20, Math.ceil(most / 2)) }, (_, i) => `<i style="background-image:${n > i * 2 + 1 ? `url(${c}),` : n > i * 2 ? `url(${b}),` : ''}url(${a})"></i>`).join('') : ''} ${n}${most === 20 ? '' : ` / ${most}`}</span>`;
 };
 let names_zh = {};
 const called = id => names_zh['item.minecraft.' + id] ?? names_zh['block.minecraft.' + id] ?? id;
@@ -650,10 +661,21 @@ function did() {
   acts.length = Math.min(acts.length, 7);
   put('acts', acts.map(a => `<li><span>${a.what}${a.n > 1 ? ` ×${a.n}` : ''}</span><span>${a.time}</span></li>`).join(''));
 }
+/** 家在哪個方向、多遠 */
+function way_home({ home, at }) {
+  if (!home) return '';
+  const x = home[0] + .5 - at[0], z = home[2] + .5 - at[2], far = Math.hypot(x, z), up = Math.round(home[1] - at[1]);
+  const side = ['東', '東南', '南', '西南', '西', '西北', '北', '東北'][Math.round(Math.atan2(z, x) / Math.PI * 4) + 8 & 7];
+  return `<p>家：${far < 4 ? '就在這裡' : `往${side} ${Math.round(far)} 格`}${Math.abs(up) < 4 ? '' : `，${up > 0 ? '上面' : '下面'} ${Math.abs(up)} 格`}</p>`;
+}
 async function show() {
   const { at, look, view, bag, worn, held } = now, way = Math.round(look[0] / 90) & 3;
-  put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}${now.steps ? `　第 ${now.steps} 步` : ''}</p>${now.goals.length ? `<p id="goals">里程碑 ${now.goals.length}/14：${now.goals.join('、')}</p>` : ''}`);
-  put('mind', now.mind ? `OS：${plain(now.mind)}` : '');
+  put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}${now.steps ? `　第 ${now.steps} 步` : ''}</p>${way_home(now)}${now.goals.length ? `<p id="goals" title="做到了：${now.goals.join('、')}">里程碑 ${now.goals.length}/14${now.todo?.length ? `，還差：${now.todo.join('、')}` : ''}</p>` : ''}`);
+  const [, words, mood] = now.mind.match(/^([^]*?)(?:（心情：(.*)）)?$/);
+  $('mind').className = words.startsWith('【大喊】') ? 'loud' : '';
+  put('mind', words ? `${plain(words.replace('【大喊】', ''))}${mood ? `<small>${plain(mood)}</small>` : ''}` : '');
+  const away = m => Math.hypot(...m.at.map((v, i) => v - at[i])) | 0;
+  put('foes', now.mobs.filter(boss).sort((a, b) => away(a) - away(b)).slice(0, 4).map(m => `<li><span>${plain(m.name)}</span><span>${away(m)} 格</span></li>`).join(''));
   const { lines, skills } = now.rpg;
   put('rpg', lines.length ? `<h2>角色</h2>${lines.map(l => `<p>${plain(l)}</p>`).join('')}${skills.length ? `<ol>${skills.map((s, i) => `<li${s === '－' ? '' : ' class="set"'}><b>${i + 1}</b>${s === '－' ? '空' : plain(s)}</li>`).join('')}</ol>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
@@ -661,7 +683,7 @@ async function show() {
   g.fillStyle = '#ff4d3d'; g.fillRect(mid, mid, s, s);
   const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]; g.fillStyle = '#fff'; g.fillRect(mid + dx * s + s / 4, mid + dy * s + s / 4, s / 2, s / 2);
   put('key', [...new Set(kinds)].sort((a, b) => a - b).map(k => `<span><i style="background:${COL[k]}"></i>${KEY[k]}</span>`).join('') + '<span><i style="background:#ff4d3d"></i>bot</span>');
-  put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full']), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join(''));
+  put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full'], Math.max(+(now.most ?? 20).toFixed(1), 20)), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join('') + (now.mana ? `<span>法力<span class="mana"><i style="width:${Math.min(100, now.mana[0] / now.mana[1] * 100)}%"></i></span>${now.mana.join(' / ')}（技能模式）</span>` : ''));
   const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], used = bag.filter(Boolean).length;
   put('bar', await cells(hot, held));
   const wearing = await Promise.all([[hand, '右手'], ...PLACES.map(([where, none], i) => [worn[i], where, none])].map(async ([s, where, none]) =>

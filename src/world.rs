@@ -89,6 +89,8 @@ pub struct World {
     pub z: i32,
     pub dir: usize,
     pub hp: i32, pub food: i32,
+    /// 血剩這麼多就先補血。真遊戲的血量上限會變，bot 自己改
+    pub low: i32,
     /// 做了幾個動作，和遊戲裡過了幾 tick
     pub steps: u32, pub ticks: u32,
     /// 木鎬、石鎬、鐵鎬各還能用幾次，有兩把就加起來
@@ -157,7 +159,7 @@ impl World {
         let c = size as i32 / 2;
         World {
             size, eyes: RADIUS,
-            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
+            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, low: 10, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
             floor: None, roof: None, cover: false, sealable: false, mouth: None, mine: vec![], trail: vec![],
             cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0, swim: None }; size * size],
         }

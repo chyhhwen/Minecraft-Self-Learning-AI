@@ -1,5 +1,5 @@
 //! 打開伺服器外掛的選單，把裡面寫的字印出來。只有明講要點哪一格才會點。
-//! 用法：menu 後面依序寫要做的事：sf 是蹲下加 F，f 是按 F，/開頭是指令，數字是點那一格，r 加數字是點右鍵，
+//! 用法：menu 後面依序寫要做的事：sf 是蹲下加 F，f 是按 F，/開頭是指令，數字是點那一格，r 加數字是點右鍵，s 加數字是按著 Shift 點（在 /ds shop 是全部賣掉），gear 是看護甲的數值，wear 是穿上最好的護甲，take:東西 是從家裡的箱子拿出來，
 //! cast1 是在技能模式裡對最近的怪物放第 1 格 20 秒，fight 是打 30 秒怪物，wait 是等 10 秒，grave 是拿回身邊墓碑裡的東西，
 //! build 是蓋家，store 是放東西進箱子，leave 是出門，magic 是用魔法打看到的怪物，visit 是回家修理、放東西再出門，
 //! ? 加指令是問後面可以接什麼，lock 是試物品欄有沒有鎖住，dig 是往下挖一格，手上才有東西。例如 menu sf 11 /rpgshop
@@ -50,6 +50,10 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         }
         // 蓋家、把東西放進箱子、出門
         if what == "build" { crate::home::build(bot).await?; continue; }
+        if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
+        // 穿上最好的護甲，跟玩的時候一樣
+        if what == "wear" { println!("  穿上 {} 件", crate::act::wear(bot, crate::see::block_at(bot.position()?)).await?); continue; }
+        if let Some(what) = what.strip_prefix("take:") { crate::home::take(bot, what).await?; continue; }
         if what == "store" { crate::home::store(bot).await?; continue; }
         // 印出家裡和門口有哪些方塊，座標從屋子中間算
         if what == "house" {
@@ -105,11 +109,11 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             println!("  {}", hands(bot)?);
             continue;
         }
-        if let Ok(n) = what.trim_start_matches('r').parse::<usize>() {
+        if let Ok(n) = what.trim_start_matches(['r', 's']).parse::<usize>() {
             let open = bot.get_container()?;
             if open.id() == 0 { return Err("選單已經關了，不點".into()); }
             if n >= open.menu()?.slots().len() - 36 { return Err("那一格不在選單裡".into()); }
-            if what.starts_with('r') { open.right_click(n); } else { open.left_click(n); }
+            if what.starts_with('r') { open.right_click(n); } else if what.starts_with('s') { open.shift_click(n); } else { open.left_click(n); }
         } else {
             if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); bot.wait_ticks(10).await; }
             match what.as_str() {

@@ -228,8 +228,8 @@ impl Stuck {
     fn skip(&self, w: &World, t: usize) -> bool { w.steps < self.until[t] }
 }
 
-/// 血或飽食不到一半，要先處理食物
-pub fn weak(w: &World) -> bool { w.hp <= 10 || w.food <= 10 }
+/// 血太少或飽食不到一半，要先處理食物
+pub fn weak(w: &World) -> bool { w.hp <= w.low || w.food <= 10 }
 /// 需不需要打動物：有點餓了或血少，身上的食物 n 份又不夠
 pub fn wants_meat(w: &World, n: i32) -> bool { n < 4 && (w.food <= 14 || weak(w)) }
 /// 真遊戲裡虛弱的時候先做什麼。飽食 18 以上才會回血：夠飽就休息，不夠又沒吃的就去找動物。
@@ -401,12 +401,15 @@ mod tests {
     fn food_comes_first_when_weak() {
         let mut s = Sim::new(3);
         s.w.foes.clear();
+        // 真的發生過：血剩 11.5 沒休息就去挖礦，被打死
+        s.w.low = 15;
         let mut ask = |hp, food, fed| {
             (s.w.hp, s.w.food) = (hp, food);
             recover(&s.w, &Near::new(&s.w), s.w.legal(), fed)
         };
         assert_eq!(ask(20, 11, false), None, "還好就照平常");
         assert_eq!(ask(1, 18, false), Some(WAIT), "夠飽就等血回來");
+        assert_eq!((ask(12, 18, false), ask(16, 18, false)), (Some(WAIT), None), "六成以下才休息");
         assert!(ask(1, 16, false).is_some_and(|a| a != WAIT), "血少又不夠飽就去找吃的");
         assert!(ask(20, 10, false).is_some_and(|a| a != WAIT), "飽食一半以下也是");
         assert_eq!(ask(1, 16, true), None, "身上有吃的就先煮");
