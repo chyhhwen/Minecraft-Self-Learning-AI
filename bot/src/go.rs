@@ -35,6 +35,7 @@ pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
 async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if really { rise(bot).await?; } // 泡在水裡會一直扣血，不能等
     bot.wait_ticks(40).await; // 等四周載入
+    if really { hike(bot, to).await?; }
     let start = see::block_at(bot.position()?);
     for _ in 0..10 {
         let me = see::block_at(bot.position()?);
@@ -59,6 +60,36 @@ async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn 
         bot.wait_ticks(10).await;
     }
     Err("重找 10 次路還是走不到".into())
+}
+
+/// 太遠的地方還沒載入，找不到路。所以一段一段走，走到剩 LEG 格以內。路上不挖東西
+async fn hike(bot: &Client, to: BlockPos) -> act::Try {
+    for _ in 0..40 {
+        let me = see::block_at(bot.position()?);
+        if ((to.x - me.x) as f64).hypot((to.z - me.z) as f64) <= LEG { return Ok(()); }
+        let path = {
+            let world = bot.world()?;
+            let world = world.read();
+            // 前面不通就往旁邊繞
+            [0., 40., -40., 80., -80.].iter().find_map(|&turn| {
+                let mid = leg(me, to, turn);
+                plan(|p| world.get_block_state(p), me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 5)
+            }).ok_or("找不到路")?
+        };
+        println!("從 {} {} {} 往前走 {} 步", me.x, me.y, me.z, path.len());
+        if let Err(e) = follow(bot, &path).await { println!("        {e}，重新找路"); }
+        bot.walk(WalkDirection::None);
+        bot.set_jumping(false);
+        rise(bot).await?;
+        bot.wait_ticks(10).await;
+    }
+    Err("走了 40 段還是沒到".into())
+}
+const LEG: f64 = 32.;
+/// 從 me 往 to 的方向轉 turn 度，再走 LEG 格會到哪裡
+fn leg(me: BlockPos, to: BlockPos, turn: f64) -> BlockPos {
+    let a = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64) + turn.to_radians();
+    me + BlockPos::new((a.cos() * LEG).round() as i32, 0, (a.sin() * LEG).round() as i32)
 }
 
 /// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
@@ -247,6 +278,12 @@ mod tests {
         plan(|p| Some(put.get(&p).copied().unwrap_or(if p.y < 0 { BlockKind::Stone } else { BlockKind::Air }).into()), from, from, GOAL, |p| p == GOAL)
     }
     fn at(x: i32, y: i32, z: i32) -> BlockPos { BlockPos::new(x, y, z) }
+
+    #[test]
+    fn a_long_way_goes_in_legs() {
+        assert_eq!(leg(at(0, 70, 0), at(-300, 64, 0), 0.), at(-32, 70, 0));
+        assert_eq!(leg(at(0, 70, 0), at(0, 64, 300), 90.), at(-32, 70, 0));
+    }
 
     #[test]
     fn walks_without_digging() {

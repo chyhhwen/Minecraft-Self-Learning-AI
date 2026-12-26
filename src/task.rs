@@ -213,6 +213,15 @@ pub fn stove(w: &World, near: &Near, can: u32, fuel: bool) -> Option<usize> {
     a.filter(|&a| can >> a & 1 == 1).or_else(|| next(w, near, can, TREE).map(|n| n.0))
 }
 
+/// 真遊戲裡補鎬用的：鎬剩下的次數快不夠挖回地面了，就先做一把石鎬，沒木頭就去砍樹。
+/// 全壞掉的話用手挖一塊石頭要 8 秒，怪物來了也跑不掉。
+/// on 是已經開始補了：往上走離地面會越來越近，要補到做好才停
+pub fn spare(w: &World, near: &Near, can: u32, on: bool) -> Option<usize> {
+    let deep = w.mouth.map_or(0, |m| (m - w.z).max(0)) as u32;
+    if w.left.iter().sum::<u32>() > (if on { USES[1] } else { 40 + deep }) || w.inv[COBBLE] < 3 { return None; }
+    next(w, near, can, 7).or_else(|| next(w, near, can, TREE)).map(|n| n.0)
+}
+
 /// 現在可以選的任務。附近找不到牛就先不找食物，除非沒有別的可以做
 pub fn legal(w: &World, near: &Near, can: u32) -> u16 {
     let all = (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t);
@@ -325,6 +334,33 @@ mod tests {
             won += ready(&s.w) as u32;
         }
         assert!(won >= 40, "50 個世界只有 {won} 個準備好");
+    }
+
+    /// 真的發生過：在地底 40 格深、沒有木頭，鎬全用壞，用手挖石頭的時候被殭屍打死
+    #[test]
+    fn gets_a_new_pick_before_the_last_one_breaks() {
+        let mut won = 0;
+        for seed in 0..50 {
+            let mut s = Sim::new(seed);
+            (s.elites, s.w.clock) = (false, 0);
+            s.w.own(1, USES[1]);
+            for _ in 0..60 { if s.w.mouth.is_none_or(|m| m - s.w.z < 40) && s.w.legal() >> DOWN & 1 == 1 { s.step(DOWN); } }
+            (s.w.inv[LOG], s.w.inv[PLANK], s.w.inv[STICK], s.w.inv[COBBLE]) = (0, 0, 1, 40);
+            s.w.own(1, 85);
+            assert_eq!(spare(&s.w, &Near::new(&s.w), s.w.legal(), false), None, "還夠用就不管");
+            s.w.own(1, 75);
+            let begin = s.w.steps;
+            while !s.done && s.w.steps < begin + 300 && s.w.left[1] < USES[1] {
+                (s.w.food, s.w.clock) = (20, 0);
+                let near = Near::new(&s.w);
+                let can = s.w.legal();
+                let other = || (0..TASKS).find_map(|t| next(&s.w, &near, can, t)).map_or(WAIT, |n| n.0);
+                let a = spare(&s.w, &near, can, s.w.steps > begin).unwrap_or_else(other);
+                s.step(a);
+            }
+            won += (s.w.left[1] >= USES[1]) as u32;
+        }
+        assert!(won >= 40, "50 個世界只有 {won} 個補到鎬");
     }
 
     /// 沒有牛的時候一直找食物：要到處看，不能在兩格之間來回走

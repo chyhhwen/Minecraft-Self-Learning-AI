@@ -22,6 +22,8 @@ const ENOUGH: i32 = 6;
 const FAR: i32 = 48;
 /// 幾格內的水邊看得到
 const LOOK: i32 = 12;
+/// 伺服器不給挖的地方，附近幾格內也不要試，多半是同一塊保護區
+const CLOSED: i32 = 16;
 /// 做一個麵包要幾個小麥
 const BREAD: i32 = 3;
 const HOES: [ItemKind; 4] = [ItemKind::WoodenHoe, ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
@@ -77,9 +79,11 @@ pub struct Farmer {
     left: u32,
     /// 試過不行的地方
     bad: Vec<BlockPos>,
+    /// 伺服器不給挖的地方
+    closed: Vec<BlockPos>,
 }
 impl Farmer {
-    pub fn new() -> Self { Farmer { farms: load(), left: STEPS, bad: vec![] } }
+    pub fn new() -> Self { Farmer { farms: load(), left: STEPS, bad: vec![], closed: vec![] } }
 
     fn near(&self, me: BlockPos) -> impl Iterator<Item = Farm> { self.farms.iter().copied().filter(move |f| f.far(me) <= FAR && !self.bad.contains(&f.spot)) }
 
@@ -116,15 +120,19 @@ impl Farmer {
         self.left = self.left.saturating_sub(1);
         if w.mouth.is_some() { return Ok(roam()); }
         if seeds < SEEDS {
-            let Some(grass) = grass(bot, fence, me)? else { return Ok(roam()) };
-            pick(bot, fence, grass).await?;
+            let Some(grass) = grass(bot, fence, me, &self.bad, &self.closed)? else { return Ok(roam()) };
+            if let Err(e) = pick(bot, fence, grass).await {
+                // 同一叢不要一直試。被怪物打斷的不算
+                match e.to_string().as_str() { act::DISTURBED => {} act::DENIED => self.closed.push(grass), _ => self.bad.push(grass) }
+                return Err(e);
+            }
             return Ok(Next::Did("採種子"));
         }
         if !self.hoe(bot) { return self.make(bot, w, me, can, ItemKind::WoodenHoe, w.inv[STICK] < 2, 2).await; }
         let found = {
             let world = bot.world()?;
             let world = world.read();
-            site(|p| world.get_block_state(p), fence, me, &self.bad)
+            site(|p| world.get_block_state(p), fence, me, &self.bad, &self.closed)
         };
         match found { Some(f) => self.visit(bot, fence, me, f).await, None if spare => Ok(roam()), None => Ok(Next::Rest) }
     }
@@ -242,7 +250,7 @@ fn bare(s: BlockState) -> bool { s.is_air() || act::replaceable(s) && see::solid
 fn wet(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Water }
 
 /// 附近最適合開田的地方：露天的草地或泥土，4 格內有水，離別人蓋的東西夠遠
-fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos, bad: &[BlockPos]) -> Option<Farm> {
+fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos, bad: &[BlockPos], closed: &[BlockPos]) -> Option<Farm> {
     let built = see::buildings(&at, me, LOOK + 1, &fence.farms);
     let good = |p: BlockPos| at(p.down(1)).is_some_and(tillable) && at(p).is_some_and(bare) && at(p.up(1)).is_some_and(bare);
     // 水要跟泥土一樣高，或高一格
@@ -259,7 +267,7 @@ fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos
     for x in -LOOK..=LOOK { for z in -LOOK..=LOOK { for y in -3..=3 { for east in [true, false] {
         let f = Farm { spot: me + BlockPos::new(x, y, z), east };
         let sky = (2..=12).all(|n| at(f.spot.up(n)).is_some_and(|s| see::solid(s).is_none()));
-        if !sky || bad.contains(&f.spot) || !f.lane().into_iter().all(good) { continue; }
+        if !sky || bad.contains(&f.spot) || shut(f.spot, closed) || !f.lane().into_iter().all(good) { continue; }
         let cells = f.plots();
         if cells.iter().chain(&f.lane()).any(|&p| fence.out(p) || see::close(p, &built) || fence.farms.iter().any(|o| o.has(p))) { continue; }
         let n = cells.iter().filter(|&&p| good(p) && damp(p)).count() as i32;
@@ -271,8 +279,11 @@ fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos
     best.map(|b| b.1)
 }
 
+/// 在伺服器不給挖的地方附近
+fn shut(p: BlockPos, closed: &[BlockPos]) -> bool { closed.iter().any(|c| (c.x - p.x).abs().max((c.z - p.z).abs()) <= CLOSED) }
+
 /// 點得到的雜草，近的先
-fn grass(bot: &Client, fence: &Fence, me: BlockPos) -> azalea::Result<Option<BlockPos>> {
+fn grass(bot: &Client, fence: &Fence, me: BlockPos, bad: &[BlockPos], closed: &[BlockPos]) -> azalea::Result<Option<BlockPos>> {
     use BlockKind::*;
     let mut all: Vec<BlockPos> = {
         let world = bot.world()?;
@@ -280,7 +291,7 @@ fn grass(bot: &Client, fence: &Fence, me: BlockPos) -> azalea::Result<Option<Blo
         let at = |p| world.get_block_state(p);
         let built = see::buildings(at, me, RADIUS, &fence.farms);
         (-RADIUS..=RADIUS).flat_map(|x| (-2..=2).flat_map(move |y| (-RADIUS..=RADIUS).map(move |z| me + BlockPos::new(x, y, z))))
-            .filter(|&p| at(p).is_some_and(|s| matches!(s.into(), ShortGrass | TallGrass | Fern | LargeFern)) && !fence.out(p) && !see::close(p, &built)).collect()
+            .filter(|&p| at(p).is_some_and(|s| matches!(s.into(), ShortGrass | TallGrass | Fern | LargeFern)) && !bad.contains(&p) && !shut(p, closed) && !fence.out(p) && !see::close(p, &built)).collect()
     };
     all.sort_by_key(|&p| { let d = p - me; d.x * d.x + d.y * d.y + d.z * d.z });
     for p in all { if act::aim(bot, p, false)?.is_some() { return Ok(Some(p)); } }
@@ -344,22 +355,23 @@ mod tests {
     fn picks_a_wet_open_place() {
         let fence = Fence::default();
         let lake: Vec<_> = (3..=9).flat_map(|x| (-9..=9).map(move |z| (x, -1, z, BlockKind::Water))).collect();
-        let f = site(world(&lake), &fence, ME, &[]).expect("湖邊可以種");
+        let f = site(world(&lake), &fence, ME, &[], &[]).expect("湖邊可以種");
         assert!(f.plots().iter().chain(&f.lane()).all(|p| p.x < 3));
-        assert!(site(world(&[]), &fence, ME, &[]).is_none(), "沒有水");
-        assert_ne!(site(world(&lake), &fence, ME, &[f.spot]).unwrap().spot, f.spot, "試過不行就換地方");
+        assert!(site(world(&[]), &fence, ME, &[], &[]).is_none(), "沒有水");
+        assert_ne!(site(world(&lake), &fence, ME, &[f.spot], &[]).unwrap().spot, f.spot, "試過不行就換地方");
+        assert!(site(world(&lake), &fence, ME, &[], &[ME]).is_none(), "伺服器不給挖的地方附近");
         let mut house = lake.clone();
         house.push((0, 0, 0, BlockKind::OakPlanks));
-        if let Some(f) = site(world(&house), &fence, ME, &[]) { assert!(f.plots().iter().chain(&f.lane()).all(|p| p.x.abs().max(p.z.abs()) > 5), "離房子太近：{f:?}"); }
+        if let Some(f) = site(world(&house), &fence, ME, &[], &[]) { assert!(f.plots().iter().chain(&f.lane()).all(|p| p.x.abs().max(p.z.abs()) > 5), "離房子太近：{f:?}"); }
         // 水在 11 格外也看得到
         let pond = [(11, -1, 0, BlockKind::Water)];
-        assert!(site(world(&pond), &fence, ME, &[]).is_some());
+        assert!(site(world(&pond), &fence, ME, &[], &[]).is_some());
         let mut roof = lake.clone();
         for x in -20..=20 { for z in -20..=20 { roof.push((x, 4, z, BlockKind::OakLeaves)); } }
-        assert!(site(world(&roof), &fence, ME, &[]).is_none(), "樹下");
+        assert!(site(world(&roof), &fence, ME, &[], &[]).is_none(), "樹下");
         // 不跟以前的田重疊
         let old = Fence { farms: vec![f], ..Default::default() };
-        if let Some(g) = site(world(&lake), &old, ME, &[]) { assert!(!g.plots().iter().chain(&g.lane()).any(|&p| f.has(p))); }
+        if let Some(g) = site(world(&lake), &old, ME, &[], &[]) { assert!(!g.plots().iter().chain(&g.lane()).any(|&p| f.has(p))); }
     }
 
     /// 自己的田不算別人家，別人的田算

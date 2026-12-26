@@ -318,7 +318,7 @@ async fn dig(bot: &Client, fence: &Fence, column: BlockPos, kind: Block) -> Try 
     for t in 0..60 {
         if see::bag(bot)?[item] > had[item] { return Ok(()); }
         // 伺服器不同意的話，方塊會變回來
-        if t == 15 && block(bot, at)? == before { return Err("伺服器沒讓它挖掉".into()); }
+        if t == 15 && block(bot, at)? == before { return Err(DENIED.into()); }
         if t >= 15 { fetch(bot, fence, |k| see::item(k) == Some(item))?; }
         bot.wait_ticks(1).await;
     }
@@ -350,11 +350,18 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     // 石頭和礦拿最好的鎬；土和木頭不要用鎬，會白白磨損
     if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
     face(bot, point).await?;
+    let hp = bot.health()?;
     bot.start_mining(at);
     bot.wait_ticks(2).await;
-    while bot.is_mining() { bot.wait_ticks(1).await; }
+    let mut t = 2;
+    while bot.is_mining() {
+        bot.wait_ticks(1).await;
+        t += 1;
+        // 要挖很久的話，被打或怪物靠過來就先停。很快就挖好的不停，挖洞躲怪物才來得及
+        if t > 20 && (bot.health()? < hp || close(bot)?.is_some()) { return Err(DISTURBED.into()); }
+    }
     bot.wait_ticks(4).await; // 伺服器不同意的話，方塊會變回來
-    if block(bot, at)? == before { Err("伺服器沒讓它挖掉".into()) } else { Ok(()) }
+    if block(bot, at)? == before { Err(DENIED.into()) } else { Ok(()) }
 }
 
 /// 往腳下挖一格，掉下去站好
@@ -415,8 +422,27 @@ pub async fn up(bot: &Client) -> Try {
 /// 腳離開那一格了，放方塊才不會卡到自己
 fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }
 
+/// 方塊變回來了，多半是受保護的地方
+pub const DENIED: &str = "伺服器沒讓它挖掉";
+/// 挖到一半有怪物，不是那一格的問題
+pub const DISTURBED: &str = "有怪物，先不挖";
+
+/// 現在就打得到的怪物裡最近的，在哪一格。斜的也算。苦力怕不算，靠近打會爆炸，照原本的躲
+pub fn close(bot: &Client) -> azalea::Result<Option<BlockPos>> {
+    let eye = bot.eye_position()?;
+    let mut best: Option<(f64, BlockPos)> = None;
+    for (foe, kind) in see::foes(bot)? {
+        if kind == Kind::Creeper { continue; }
+        let (feet, size) = (foe.position()?, foe.dimensions()?);
+        let body = feet.up(size.height as f64 / 2.);
+        let far = eye.distance_to(body);
+        if far < 3. && best.is_none_or(|b| far < b.0) && reaches(bot, direction_looking_at(eye, body), far)? { best = Some((far, see::block_at(feet))); }
+    }
+    Ok(best.map(|b| b.1))
+}
+
 /// 打一下 at 那格的怪物
-async fn fight(bot: &Client, at: BlockPos) -> Try {
+pub async fn fight(bot: &Client, at: BlockPos) -> Try {
     let here = |p: Vec3| { let d = see::block_at(p) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 };
     let Some((foe, _)) = see::foes(bot)?.into_iter().find(|(e, _)| e.position().is_ok_and(here)) else { return Err("怪物走開了".into()) };
     SWORDS.iter().chain(&PICKS).any(|&p| bot.hold(p).is_ok());

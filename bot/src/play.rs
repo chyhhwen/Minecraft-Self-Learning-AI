@@ -15,6 +15,9 @@ const PREPARE: u32 = 200;
 /// 為了煮肉最多花幾步去準備熔爐和燃料，煮成一次就重新算
 const COOK: u32 = 100;
 
+/// 為了補一把鎬最多花幾步，鎬夠用了就重新算
+const SPARE: u32 = 300;
+
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
@@ -53,6 +56,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
     let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());
+    let (mut spare, mut patching) = (SPARE, false);
     state.0.lock().unwrap().fence.farms = farmer.farms.clone();
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
@@ -141,6 +145,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 prepare -= bench.is_some() as u32; // 躲怪物的時候不算
             }
         }
+        // 鎬快用完了就先補一把，不然會困在地底用手挖
+        if bench.is_none() && w.foes.is_empty() && float.is_none() {
+            match task::spare(&w, &Near::new(&w), can, patching) {
+                Some(a) if spare > 0 => { spare -= 1; patching = true; (bench, why) = (Some(a), "補鎬"); }
+                Some(_) => {}
+                None => (spare, patching) = (SPARE, false),
+            }
+        }
         // 沒有煤也沒有炭，身邊又剛好有熔爐：把原木燒成炭
         if bench.is_none() && cook > 0 && w.foes.is_empty() && float.is_none() && act::can_char(&w) {
             if let Some(at) = act::furnace(bot, &w)? {
@@ -210,6 +222,22 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
+        // 怪物已經貼上來，又不是要走開、墊高或封洞，就先打。AI 只看得到正前後左右的，斜的會漏掉
+        if float.is_none() && !matches!(a, 0..=3 | UP | CAP) && let Some(at) = act::close(bot)? {
+            {
+                let mut log = state.0.lock().unwrap();
+                log.doing = "保命：打怪物".into();
+                println!("[{}] 第 {} 步  打怪物  血 {:.1} 座標 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z);
+            }
+            // 最多等武器冷卻加出手，不會超過 3 秒
+            match tokio::time::timeout(Duration::from_secs(3), act::fight(bot, at)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => println!("        沒打到：{e}"),
+                Err(_) => println!("        沒打到：3 秒內沒出手"),
+            }
+            (job, no) = (None, 0);
+            continue;
+        }
         // 在水裡只能游，要做別的就先上岸再想
         if float.is_some() && (a > 3 || w.swims(w.front_of(a).0, w.front_of(a).1, w.z).is_none() && !w.free(w.front_of(a).0, w.front_of(a).1)) {
             shore(bot, &fence).await?;
@@ -237,6 +265,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             Ok(()) if a == 10 => log.goals[8] = true,
             Ok(()) if a == UP || a == CAP => w.put(a),
             Ok(()) => {}
+            Err(f) if f.why == act::DISTURBED => { println!("        {}", f.why); job = None; }
             Err(f) => {
                 println!("        沒做成（{:.1} 秒）：{}", start.elapsed().as_secs_f32(), f.why);
                 (no, job) = (1 << a, None);
