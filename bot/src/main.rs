@@ -4,8 +4,11 @@
 mod act;
 mod farm;
 mod go;
+mod home;
 mod light;
+mod magic;
 mod menu;
+mod mood;
 mod play;
 #[cfg(test)]
 mod scenes;
@@ -91,6 +94,19 @@ async fn handle(bot: Client, event: Event, state: State) {
         }
     }
     if let Event::Packet(p) = &event && menu::asked().is_some() { menu::heard(p); }
+    if let Event::Packet(p) = &event {
+        use azalea::protocol::packets::game::c_boss_event::Operation;
+        match &**p {
+            ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
+            ClientboundGamePacket::BossEvent(e) => match &e.operation {
+                Operation::Add(a) => *magic::FOE.lock().unwrap() = Some(a.progress),
+                Operation::UpdateProgress(p) => *magic::FOE.lock().unwrap() = Some(*p),
+                Operation::Remove => *magic::FOE.lock().unwrap() = None,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {

@@ -647,7 +647,7 @@ pub fn creeper(bot: &Client) -> azalea::Result<bool> {
 }
 
 /// 要放方塊在 at：點旁邊哪一塊的哪個位置。跟 hook 不同，上下的方塊也可以
-fn grip(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<(BlockPos, Vec3)> {
+pub fn grip(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<(BlockPos, Vec3)> {
     [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)].into_iter().map(|(x, y, z)| (at + BlockPos::new(x, y, z), at.center() + Vec3::new(x as f64 * 0.51, y as f64 * 0.51, z as f64 * 0.51))).find(|&(wall, p)| {
         let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
         !hit.miss && hit.block_pos == wall && hit.block_pos.offset_with_direction(hit.direction) == at
@@ -865,7 +865,7 @@ pub fn fetch(bot: &Client, fence: &Fence, want: impl Fn(ItemKind) -> bool) -> az
 // ---------- 合成、放東西、燒
 
 /// 做一個東西。伺服器慢的時候成品會來不及出現，所以沒做成就等一下再試一次
-async fn craft(bot: &Client, what: impl Into<Kinds>, table: Option<BlockPos>) -> Try {
+pub async fn craft(bot: &Client, what: impl Into<Kinds>, table: Option<BlockPos>) -> Try {
     let what = what.into();
     let before = count(bot, &what)?;
     let Err(e) = craft_once(bot, &what, before, table).await else { return Ok(()) };

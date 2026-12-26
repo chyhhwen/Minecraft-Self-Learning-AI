@@ -1,8 +1,10 @@
 //! 打開伺服器外掛的選單，把裡面寫的字印出來。只有明講要點哪一格才會點。
 //! 用法：menu 後面依序寫要做的事：sf 是蹲下加 F，f 是按 F，/開頭是指令，數字是點那一格，r 加數字是點右鍵，
-//! cast1 是對天空放技能列第 1 格。例如 menu sf 11 /rpgshop
+//! cast1 是在技能模式裡對最近的怪物放第 1 格 20 秒，fight 是打 30 秒怪物，wait 是等 10 秒，grave 是拿回身邊墓碑裡的東西，
+//! build 是蓋家，store 是放東西進箱子，leave 是出門，magic 是用魔法打看到的怪物，visit 是回家修理、放東西再出門，
+//! ? 加指令是問後面可以接什麼，lock 是試物品欄有沒有鎖住，dig 是往下挖一格，手上才有東西。例如 menu sf 11 /rpgshop
 use crate::act::Try;
-use azalea::{BlockPos, core::direction::Direction, prelude::*, registry::item::{ItemComponentsExt, ItemStack, components::{CustomName, ItemName, Lore}}, protocol::packets::game::{ClientboundGamePacket, ServerboundPlayerAction, s_player_action::Action}};
+use azalea::{BlockPos, physics::collision::BlockWithShape, core::direction::Direction, prelude::*, registry::item::{ItemComponentsExt, ItemStack, components::{CustomName, ItemName, Lore}}, protocol::packets::game::{ClientboundGamePacket, ServerboundPlayerAction, ServerboundCommandSuggestion, s_player_action::Action}};
 
 /// 要依序做的事：數字是點那一格，其他是打開選單
 pub fn asked() -> Option<Vec<String>> {
@@ -18,27 +20,78 @@ pub async fn show(bot: Client, todo: Vec<String>) {
 }
 
 async fn look(bot: &Client, todo: &[String]) -> Try {
-    // 開選單的時候不能動。血少又在地底就先把自己圍起來，再等血回來，也讓外掛載入這個玩家的資料。被打就離線
-    let mut hp = bot.health()?;
-    let me = crate::see::block_at(bot.position()?);
-    let under = { let world = bot.world()?; let world = world.read(); crate::see::buried(|p| world.get_block_state(p), me).is_some() };
-    if hp < 16. && under {
-        for (e, kind) in crate::see::foes(bot)? { if let Ok(p) = e.position() { println!("附近有 {kind:?} 在 {:.0} {:.0} {:.0}", p.x, p.y, p.z); } }
-        let (put, shut) = crate::act::shell(bot, me, 0).await?;
-        println!("放了 {} 塊，{}", put.len(), if shut { "四面都堵住了" } else { "還有洞" });
-    }
-    for t in 0..1800 {
-        let now = bot.health()?;
-        if now < hp { return Err(format!("被打了，血 {now:.1}，先離線").into()); }
-        hp = now;
-        if t >= 60 && (hp >= 16. || bot.hunger()?.food < 18) { break; }
-        bot.wait_ticks(1).await;
-    }
+    bot.wait_ticks(60).await; // 等外掛載入這個玩家的資料
     for what in todo {
-        if bot.health()? < hp { return Err("被打了，先離線".into()); }
         println!("== {what}");
         if let Some(n) = what.strip_prefix("cast").and_then(|n| n.parse::<u8>().ok()).filter(|n| (1..=8).contains(n)) {
             cast(bot, n).await?;
+            continue;
+        }
+        // 按 F 之後切換幾格，看伺服器會不會把手換回來
+        if what == "lock" {
+            bot.set_selected_hotbar_slot(4);
+            bot.wait_ticks(10).await;
+            press_f(bot);
+            for slot in [8, 5, 0] {
+                bot.wait_ticks(15).await;
+                bot.set_selected_hotbar_slot(slot);
+                bot.wait_ticks(15).await;
+                println!("  換到第 {} 格，手上是第 {} 格", slot + 1, bot.selected_hotbar_slot()? + 1);
+            }
+            press_f(bot);
+            bot.wait_ticks(15).await;
+            continue;
+        }
+        // 問伺服器一個指令後面可以接什麼，不會執行
+        if let Some(cmd) = what.strip_prefix('?') {
+            bot.write_packet(ServerboundCommandSuggestion { id: 1, command: cmd.into() });
+            bot.wait_ticks(20).await;
+            continue;
+        }
+        // 蓋家、把東西放進箱子、出門
+        if what == "build" { crate::home::build(bot).await?; continue; }
+        if what == "store" { crate::home::store(bot).await?; continue; }
+        // 試清理用：在走道放一塊土，當成別人偷放的
+        if what == "junk" { crate::home::junk(bot).await?; continue; }
+        // 試修理用：打破自己家的一塊，座標從屋子中間算
+        if let Some(at) = what.strip_prefix("break:") {
+            let n: Vec<i32> = at.split(',').filter_map(|n| n.parse().ok()).collect();
+            let (Some(h), &[x, y, z]) = (crate::home::load(), &n[..]) else { return Err("沒有家，或座標不是三個數字".into()) };
+            crate::act::break_block(bot, h.0 + BlockPos::new(x, y, z)).await?;
+            println!("  打破了 {at}");
+            continue;
+        }
+        if what == "visit" { println!("  {}", if crate::home::visit(bot).await? { "回過家了" } else { "回不了家" }); continue; }
+        if what == "leave" { crate::home::leave(bot).await?; continue; }
+        // 照玩的時候那樣用魔法：最多等 40 秒，看到 5 格外的怪物就打
+        if what == "magic" {
+            let fence = crate::see::Fence { farms: crate::farm::load(), ..Default::default() };
+            for t in 0..800 {
+                bot.wait_ticks(1).await;
+                let Some(f) = crate::magic::seen(bot)?.into_iter().next().filter(|f| f.0 >= 5.) else { continue };
+                println!("  等了 {} 秒，看到 {:.1} 格外的怪物，血 {:.1}", t / 20, f.0, bot.health()?);
+                println!("  放了 {} 次，血 {:.1}，還在技能模式：{}", crate::magic::duel(bot, &fence).await?, bot.health()?, crate::magic::on(bot)?);
+                break;
+            }
+            continue;
+        }
+        if what == "grave" { grave(bot).await?; continue; }
+        // 等 10 秒，脫離戰鬥才能用指令
+        if what == "wait" { bot.wait_ticks(200).await; continue; }
+        // 拿最強的武器打 30 秒身邊的怪物，死了就停
+        if what == "fight" {
+            println!("  {}", hands(bot)?);
+            let begin = std::time::Instant::now();
+            while begin.elapsed().as_secs() < 30 && bot.health()? > 0. {
+                if let Some(at) = crate::act::close(bot)? { println!("  {}，血 {:.1}，{}", crate::act::fight(bot, at).await.map_or_else(|e| e.to_string(), |_| "打到了".into()), bot.health()?, hands(bot)?); }
+                bot.wait_ticks(2).await;
+            }
+            continue;
+        }
+        if what == "dig" {
+            crate::act::down(bot).await?;
+            bot.wait_ticks(20).await;
+            println!("  {}", hands(bot)?);
             continue;
         }
         if let Ok(n) = what.trim_start_matches('r').parse::<usize>() {
@@ -68,25 +121,78 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
 fn press_f(bot: &Client) {
     bot.write_packet(ServerboundPlayerAction { action: Action::SwapItemWithOffhand, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
 }
-/// 對天空試放一次技能列第 n 格：按 F 進技能模式，切到快捷欄第 n 格，再按 F 離開
-async fn cast(bot: &Client, n: u8) -> Try {
-    if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); bot.wait_ticks(10).await; }
-    let left = |bot: &Client| bot.menu().map(|m| m.slot(45usize).map_or(String::new(), words));
-    let had = left(bot)?;
-    bot.set_direction(0., -80.);
-    bot.set_selected_hotbar_slot(8); // 本來就在第 n 格的話，切過去不會送出去
-    bot.wait_ticks(10).await;
-    println!("  按 F");
-    press_f(bot);
-    bot.wait_ticks(20).await;
-    println!("  按 {n}，手上現在是第 {} 格", bot.selected_hotbar_slot()? + 1);
-    bot.set_selected_hotbar_slot(n - 1);
-    bot.wait_ticks(40).await;
-    println!("  再按 F，手上現在是第 {} 格", bot.selected_hotbar_slot()? + 1);
-    press_f(bot);
+/// 找身邊 4 格內的墓碑（玩家頭顱），點右鍵；沒拿到東西就看打開了什麼
+async fn grave(bot: &Client) -> Try {
+    bot.wait_ticks(60).await; // 等傳送完、四周載入
+    let me = crate::see::block_at(bot.position()?);
+    let head = {
+        let world = bot.world()?;
+        let world = world.read();
+        let mut all: Vec<BlockPos> = (-4..=4).flat_map(|x| (-4..=4).flat_map(move |y| (-4..=4).map(move |z| me + BlockPos::new(x, y, z))))
+            .filter(|&p| world.get_block_state(p).is_some_and(|s| s.to_trait().id().contains("player"))).collect();
+        all.sort_by_key(|p| { let d = *p - me; d.x * d.x + d.y * d.y + d.z * d.z });
+        all.first().copied()
+    };
+    println!("  站在 {} {} {}，血 {:.1}，墓碑在 {head:?}", me.x, me.y, me.z, bot.health()?);
+    let Some(head) = head else { return Err("身邊沒有墓碑".into()) };
+    let d = azalea::bot::direction_looking_at(bot.eye_position()?, head.center());
+    bot.set_direction(d.y_rot(), d.x_rot());
+    bot.wait_ticks(3).await;
+    bot.block_interact(head);
     bot.wait_ticks(30).await;
-    println!("  左手本來是「{had}」，現在是「{}」", left(bot)?);
+    print(bot)?;
+    // 打開的是墓碑就全部拿回來
+    let open = bot.get_container()?;
+    if open.id() == 0 { return Ok(()); }
+    if !open.title()?.is_some_and(|t| t.to_string().contains("Grave")) { return Err("打開的不是墓碑".into()); }
+    let slots = open.menu()?.slots();
+    for n in (0..slots.len() - 36).filter(|&n| slots[n].is_present()) { open.shift_click(n); bot.wait_ticks(4).await; }
+    bot.wait_ticks(20).await;
+    open.send_close();
+    bot.wait_ticks(10).await;
+    let menu = bot.menu()?;
+    println!("  拿回來以後，背包：{}", menu.slots().iter().filter(|i| i.is_present()).map(|i| title(i).unwrap_or(format!("{}×{}", i.kind().to_str().trim_start_matches("minecraft:"), i.count()))).collect::<Vec<_>>().join("、"));
     Ok(())
+}
+/// 已經在技能模式裡：20 秒內對看得到的怪物一直放技能列第 n 格
+async fn cast(bot: &Client, n: u8) -> Try {
+    let (begin, mut last) = (std::time::Instant::now(), None::<std::time::Instant>);
+    while begin.elapsed().as_secs() < 20 && bot.health()? > 0. {
+        if let Some(who) = aim(bot)? && last.is_none_or(|t| t.elapsed().as_millis() > 3300) {
+            bot.wait_ticks(2).await; // 等伺服器收到新的方向
+            println!("  放第 {n} 格，對準 {who}，血 {:.1}", bot.health()?);
+            bot.set_selected_hotbar_slot(n - 1);
+            last = Some(std::time::Instant::now());
+        }
+        bot.wait_ticks(1).await;
+    }
+    if last.is_none() { println!("  20 秒都沒看到怪物"); }
+    Ok(())
+}
+/// 看向 25 格內看得到的最近的怪物，回傳是什麼、多遠
+fn aim(bot: &Client) -> azalea::Result<Option<String>> {
+    let eye = bot.eye_position()?;
+    let mut all = vec![];
+    for (e, kind) in crate::see::foes(bot)? {
+        let (Ok(p), Ok(size)) = (e.position(), e.dimensions()) else { continue };
+        let p = p.up(size.height as f64 / 2.);
+        let far = p.distance_to(eye);
+        let world = bot.world()?;
+        let world = world.read();
+        let clear = (1..(far * 4.) as i32).all(|i| {
+            let k = i as f64 / (far * 4.);
+            let at = crate::see::block_at(azalea::Vec3::new(eye.x + (p.x - eye.x) * k, eye.y + (p.y - eye.y) * k, eye.z + (p.z - eye.z) * k));
+            world.get_block_state(at).is_some_and(|s| s.is_collision_shape_empty())
+        });
+        if far <= 25. && clear { all.push((far, format!("{kind:?} {:?}，{far:.1} 格", e.minecraft_id().ok()), p)); }
+    }
+    let Some((_, name, p)) = all.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)) else { return Ok(None) };
+    let d = azalea::bot::direction_looking_at(eye, p);
+    bot.set_direction(d.y_rot(), d.x_rot());
+    Ok(Some(name))
+}
+fn hands(bot: &Client) -> azalea::Result<String> {
+    Ok(format!("右手「{}」左手「{}」", words(&bot.get_held_item()?), bot.menu()?.slot(45usize).map_or(String::new(), words)))
 }
 
 /// 伺服器送來的、可能跟選單有關的東西
@@ -101,7 +207,9 @@ pub fn heard(p: &ClientboundGamePacket) {
         AddEntity(e) => println!("  出現 {:?}", e.entity_type),
         SystemChat(c) if c.overlay => println!("  畫面下方：{}", c.content),
         TabList(t) => println!("  Tab 畫面：{} ／ {}", t.header.to_string().replace('\n', "｜"), t.footer.to_string().replace('\n', "｜")),
-        Commands(_) => println!("  收到指令清單"),
+        DamageEvent(e) => println!("  受傷：{:?} 被 {:?} 打", e.entity_id, e.source_cause_id),
+        LevelParticles(e) => println!("  粒子：{}", format!("{:?}", e.particle).chars().take(60).collect::<String>()),
+        CommandSuggestions(c) => println!("  可以接：{}", c.suggestions.list().iter().map(|s| s.text()).collect::<Vec<_>>().join("、")),
         GameEvent(e) => println!("  遊戲事件：{e:?}"),
         Login(l) => println!("  遊戲模式：{:?}", l.common.game_type),
         SetExperience(e) => println!("  經驗條：{} 級 {:.2}", e.experience_level, e.experience_progress),

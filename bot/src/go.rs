@@ -85,8 +85,8 @@ fn shun(p: BlockPos, foes: &[BlockPos], far: i32) -> bool { foes.iter().any(|f| 
 /// 從 foe 往反方向是幾度，東邊是 0
 fn away(me: BlockPos, foe: BlockPos) -> f64 { ((me.z - foe.z) as f64).atan2((me.x - foe.x) as f64).to_degrees() }
 
-/// 在地面上往精英怪的反方向衝刺 24 格左右，正後方不通就偏一點。不挖東西
-pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos]) -> act::Try {
+/// 在地面上往怪物的反方向衝刺 far 格左右，正後方不通就偏一點。不挖東西
+pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos], far: f64) -> act::Try {
     let me = see::block_at(bot.position()?);
     let foe = *foes.first().ok_or("沒有怪物")?;
     let path = {
@@ -96,7 +96,7 @@ pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos]) -> act::Try {
         let near = 3.min((foe.x - me.x).abs().max((foe.z - me.z).abs()) - 1).max(0);
         let get = |p| if fence.out(p) || shun(p, foes, near) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
         [0., 40., -40., 80., -80.].iter().find_map(|turn| {
-            let mid = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe) + turn, 24.);
+            let mid = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe) + turn, far);
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 4)
         }).ok_or("沒有路可以逃")?
     };

@@ -1,4 +1,5 @@
 //! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿 3 個遊戲日。
+use crate::mood::{self, Mood};
 use crate::{Log, State, TICKS, act, farm::{Farmer, Next}, online, see};
 use azalea::prelude::*;
 use azalea::registry::builtin::ItemKind;
@@ -8,6 +9,8 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::Ordering::Relaxed, ti
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 /// 試過不行的格子要避開幾步
 const SHUT: u32 = 30;
+/// 每玩幾 tick 回家一趟，10 分鐘
+const VISIT: u32 = 12_000;
 /// 一步裡同一種東西多出超過這麼多，就不是自己挖或做的。自己一次最多做 4 個，順路多撿幾個也不會到
 const GIFT: i32 = 16;
 /// 一場最多花幾步去準備裝備，找不到樹就算了
@@ -61,6 +64,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         Ok(Err(e)) => println!("讀不到角色狀態：{e}"),
         Err(_) => println!("讀不到角色狀態：12 秒沒讀完"),
     }
+    // 有家的話，先回家修理、放東西，再出門
+    match crate::home::visit(bot).await { Ok(true) => { println!("從家裡出發"); mood::say(bot, Mood::Start); }, Ok(false) => {} Err(e) => println!("        {e}") }
     let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
     println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
@@ -79,7 +84,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
     let mut thirsty = true; // 補血藥水還能不能用
     let mut special = vec![]; // 商店買的或撿到的特別東西
+    let mut back = VISIT; // 玩到第幾 tick 要回家一趟
     let (mut runs, mut ran) = (0, 0); // 連續逃了幾次，和到第幾步以前先不要再逃
+    let mut magic = 0; // 到第幾步以前先不要再試著用魔法
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
@@ -173,12 +180,22 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 continue;
             }
         }
+        // 每隔一陣子回家一趟，東西放箱子，死了才不會全掉
+        if w.ticks >= back && w.foes.is_empty() && float.is_none() {
+            println!("[{}] 第 {} 步  回家一趟", online(&state.0.lock().unwrap()), step + 1);
+            state.0.lock().unwrap().doing = "回家".into();
+            match crate::home::visit(bot).await {
+                Ok(true) => { back = w.ticks + VISIT; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
+                Ok(false) => back = w.ticks + 1200, // 沒有家，或剛打完架不能傳送，一分鐘後再試
+                Err(e) => { println!("        {e}"); back = w.ticks + 1200; roamed = true; continue; }
+            }
+        }
         let lacks = act::lacks(bot)?;
         let want: u32 = lacks.iter().map(|l| l.1).sum();
         let (mut bench, mut why) = (None, "準備裝備");
         // 血或飽食不到一半，先處理食物，裝備、補鎬、種田都等一下
         let fed = act::has_food(bot);
-        if float.is_none() && let Some(a) = task::recover(&w, &Near::new(&w), can, fed) { (bench, why) = (Some(a), if a == WAIT { "休息回血" } else { "先找食物" }); }
+        if float.is_none() && let Some(a) = task::recover(&w, &Near::new(&w), can, fed) { (bench, why) = (Some(a), if a == WAIT { "休息回血" } else { mood::say(bot, Mood::Hungry); "先找食物" }); }
         let weak = bench.is_some() || task::weak(&w) && fed;
         if !weak && prepare > 0 && w.foes.is_empty() && float.is_none() {
             match act::wear(bot, me).await {
@@ -193,7 +210,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 let wood = act::planks_for(what);
                 if !stick && w.inv[PLANK] >= wood && w.near(Block::Table) && !act::cannot(bot, &w)? >> 8 & 1 == 1 {
                     match act::forge(bot, &w, me, what).await {
-                        Ok(()) => { println!("        做好 {}", what.to_str()); prepare = PREPARE; }
+                        Ok(()) => { println!("        做好 {}", what.to_str()); mood::say(bot, Mood::Made); prepare = PREPARE; }
                         Err(e) => { println!("        {} 沒做成：{e}", what.to_str()); prepare = prepare.saturating_sub(20); }
                     }
                     continue;
@@ -318,6 +335,21 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
+        if bot.health()? <= act::HURT { mood::say(bot, Mood::Hurt); }
+        // 在地面上，怪物還有一段距離就用魔法打。太近的話來不及進技能模式，照原本的打
+        if step >= magic && w.mouth.is_none() && float.is_none() && bot.health()? > act::HURT && crate::magic::learned()
+            && let Some(foe) = crate::magic::seen(bot)?.first().filter(|f| f.0 >= 5.) {
+            println!("[{}] 第 {} 步  用魔法打 {:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, foe.0, bot.health()?);
+            state.0.lock().unwrap().doing = "用魔法打怪物".into();
+            mood::say(bot, Mood::Magic);
+            let shot = crate::magic::duel(bot, &fence).await?; // 離不開技能模式就什麼都不能做，只好結束
+            println!("        放了 {shot} 次，血 {:.1}", bot.health()?);
+            if shot > 0 && crate::magic::seen(bot)?.is_empty() { mood::say(bot, Mood::Won); }
+            magic = step + if shot == 0 { 10 } else { 2 };
+            all = crate::bag(bot)?;
+            (roamed, job, no) = (true, None, 0);
+            continue;
+        }
         // 看到精英怪就逃，牠們有 65 滴血以上，打不贏。地面上往反方向衝刺；地底先堵住再往反方向挖
         let bad: Vec<_> = act::elites(bot, 16.)?.into_iter().filter(|p| w.foes.iter().any(|f| (f.x - w.x, f.y - w.y, f.z - w.z) == (p.x - me.x, p.z - me.z, p.y - me.y))).collect();
         if bad.is_empty() && step > ran + 40 { runs = 0; }
@@ -325,10 +357,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             runs += 1;
             {
                 let mut log = state.0.lock().unwrap();
+                mood::say(bot, Mood::Scared);
                 log.doing = "保命：逃離精英怪".into();
                 println!("[{}] 第 {} 步  逃離精英怪  血 {:.1} 座標 {} {} {} 怪物在 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z, bad[0].x, bad[0].y, bad[0].z);
             }
-            let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad).await } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
+            let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad, 24.).await } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
                 let first = (0..4).max_by_key(|&d| DIRS[d].0 * (bad[0].x - me.x) + DIRS[d].1 * (bad[0].z - me.z)).unwrap_or(0);
                 let shut = act::shell(bot, me, first).await;
                 if let Ok((put, _)) = &shut { for p in put { w.placed(p.x - me.x + w.x, p.z - me.z + w.y, p.y); } }
@@ -398,6 +431,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             // 每次換方向，也越走越遠，才不會又回到同一個地方
             let far = 12 * ((turns - 1) % 3 + 1);
             println!("[{}] 第 {} 步  在原地打轉，往別的方向走 {far} 格", online(&state.0.lock().unwrap()), step + 1);
+            mood::say(bot, Mood::Lost);
             state.0.lock().unwrap().doing = "換個方向走".into();
             roamed = true;
             if let Err(e) = crate::go::detour(bot, &fence, rng.below(360) as f64, far as f64).await { println!("        {e}"); }

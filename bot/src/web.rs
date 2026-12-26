@@ -89,7 +89,8 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let menu = bot.query_self::<&Inventory, _>(|i| i.inventory_menu.clone())?;
     let slot = |i: usize| menu.slot(i).map_or(Value::Null, stack);
     let worn: Vec<Value> = Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).map(slot).collect();
-    let rpg = crate::menu::RPG.lock().unwrap().clone();
+    let mut rpg = crate::menu::RPG.lock().unwrap().clone();
+    if let Some((now, most)) = crate::magic::mana(&crate::magic::BAR.lock().unwrap()) { rpg.lines.push(format!("法力 {now}/{most}")); }
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food, "skin": skin,
