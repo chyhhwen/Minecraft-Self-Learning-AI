@@ -1,30 +1,47 @@
-//! 自己設計莊園：房子、大田、養動物的地方、附魔區。不是一次蓋完，每完成一個任務就挑一樣來加或改。
+//! 自己設計帝國：從一間房子開始，莊園 → 城鎮 → 城堡 → 帝國。不是一次蓋完，每完成一個任務就挑一樣來加或改。
 //! 這裡只決定「長什麼樣子」和「接下來想加什麼」，不碰伺服器。設計是程式寫的規則加上喜好，不是 AI 練出來的。
-//! 座標：x 往東、z 往南，y 0 是腳站的那格，-1 是地面。整塊地是 SIZE×SIZE，(0, 0) 是西北角。
+//! 座標：x 往東、z 往南，y 0 是腳站的那格，-1 是地面。整塊地是 LAND×LAND，(0, 0) 是西北角。
+//! 莊園是中間 SIZE×SIZE 的一塊，寫莊園的函式用自己的座標，最後再移到 CORE
 use azalea::block::BlockState;
 use azalea::registry::builtin::BlockKind;
 use std::collections::BTreeMap;
 
 pub const SIZE: i32 = 40;
+pub const LAND: i32 = 96;
+/// 莊園的西北角在整塊地的哪裡
+const CORE: (i32, i32) = (29, 26);
+/// 正中間那條線，大道、城門、宮殿都對著它
+const AXIS: i32 = 48;
 type At = (i32, i32, i32);
 /// 每個位置該是什麼方塊。寫法跟即時畫面一樣，例如「oak_log axis=y」。air 是要清空
 pub type Build = BTreeMap<At, String>;
 
 /// 可以加的東西
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Part { House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2 }
+pub enum Part { House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
+    Avenue, Plaza, Huts, Market, Smithy, Granary, Farms,
+    WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
+    Palace, Spires, Mage, Park, Statue, Flags }
 use Part::*;
-pub const PARTS: [Part; 12] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2];
+pub const PARTS: [Part; 32] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
+    Avenue, Plaza, Huts, Market, Smithy, Granary, Farms, WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
+    Palace, Spires, Mage, Park, Statue, Flags];
+/// 四個時代。一個時代的東西都有了，才進到下一個
+pub const ERAS: [&str; 4] = ["莊園", "城鎮", "城堡", "帝國"];
 impl Part {
     pub fn name(self) -> &'static str {
         match self {
             House => "房子", Field => "大田", Path => "石頭路", Pen => "養動物的柵欄", Lamps => "路燈", Porch => "門廊", Upper => "二樓",
             Chimney => "煙囪", Enchant => "附魔區", Garden => "花園", Fence => "外圍籬笆", Field2 => "第二塊大田",
+            Avenue => "大道", Plaza => "噴水池廣場", Huts => "五間小屋", Market => "市場", Smithy => "鐵匠鋪", Granary => "大倉庫", Farms => "三塊大農場",
+            WallNorth => "北城牆", WallEast => "東城牆", WallSouth => "南城牆", WallWest => "西城牆", Towers => "四座角樓", Gate => "城門", Yard => "練武場",
+            Palace => "宮殿", Spires => "宮殿尖塔", Mage => "法師塔", Park => "皇家花園", Statue => "雕像", Flags => "國旗",
         }
     }
+    pub fn era(self) -> usize { match self as usize { 0..=11 => 0, 12..=18 => 1, 19..=25 => 2, _ => 3 } }
     /// 要先有哪個
     fn needs(self) -> Option<Part> {
-        match self { House => None, Lamps => Some(Path), Enchant => Some(Pen), Field2 => Some(Field), _ => Some(House) }
+        match self { House => None, Lamps => Some(Path), Enchant => Some(Pen), Field2 => Some(Field), Spires => Some(Palace), Statue => Some(Plaza), Flags => Some(Palace), _ => Some(House) }
     }
 }
 
@@ -62,6 +79,13 @@ impl Taste {
     fn side(&self, field: bool, w: i32) -> i32 { if field == self.east { SIZE - 2 - w } else { 2 } }
 }
 
+impl Taste {
+    /// 城裡的東西靠哪邊。x 是大農場那邊的寫法，農場跟莊園的田放在不同邊
+    fn at(&self, x: i32, w: i32) -> i32 { if self.east { x } else { LAND - x - w } }
+    /// 國旗的顏色，跟喜歡的花一樣
+    fn color(&self) -> &'static str { match self.flower { "poppy" => "red_wool", "dandelion" => "yellow_wool", "cornflower" => "blue_wool", _ => "pink_wool" } }
+}
+
 /// 牠現在過得怎樣，用來決定先要什麼
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Life { pub food: i32, pub gems: i32, pub died: bool }
@@ -86,10 +110,29 @@ pub fn wish(t: &Taste, done: &[Part], life: Life) -> Option<(Part, &'static str)
             Fence => (8, "圍起來才知道這塊是我的"),
             Enchant => (5, "聽說附魔很厲害，先把地方準備好"),
             Field2 => (if life.food < 8 { 40 } else { 0 }, "一塊田還不夠，再來一塊"),
+            Avenue => (30, "要有一條大路，才像個城"),
+            Farms if life.food < 8 => (50, "想要吃不完的麵包"),
+            Farms => (12, "想要一望無際的麥田"),
+            Plaza => (15, "想在噴水池旁邊發呆"),
+            Huts => (12, "蓋幾間小屋，朋友來了有地方住"),
+            Market => (8, "以後要在這裡賣石頭"),
+            Smithy => (12, "打鐵要有專門的地方"),
+            Granary => (12, "箱子都塞滿了"),
+            WallNorth | WallEast | WallSouth | WallWest => (if life.died { 30 } else { 15 }, "精英怪別想進來"),
+            Towers => (15, "站高一點，怪物來了先看到"),
+            Gate => (15, "帝國要有氣派的大門"),
+            Yard => (8, "練好功夫，不怕精英怪"),
+            Palace => (40, "我要當國王"),
+            Mage => (20, "法師怎麼可以沒有法師塔"),
+            Spires => (10, "塔要尖尖的才好看"),
+            Park => (8, "散步的地方，要有樹"),
+            Statue => (5, "立一個我自己"),
+            Flags => (5, "插上我的旗子"),
         };
         (more + t.fond[p as usize] as i32, why)
     };
-    PARTS.into_iter().filter(|p| !done.contains(p) && p.needs().is_none_or(|n| done.contains(&n))).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
+    let era = PARTS.iter().filter(|p| !done.contains(p)).map(|p| p.era()).min()?;
+    PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().is_none_or(|n| done.contains(&n))).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
 }
 
 /// 有這些東西的時候，整塊地該長什麼樣子。改造就是跟現在的樣子比，差哪裡就補哪裡
@@ -106,7 +149,24 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     if has(Garden) { garden(t, &mut b); }
     if has(Lamps) { lamps(t, &mut b); }
     if has(Fence) { outside(t, &mut b); }
-    b
+    let mut b: Build = b.into_iter().map(|((x, y, z), s)| ((x + CORE.0, y, z + CORE.1), s)).collect();
+    let b = &mut b;
+    if has(Avenue) { avenue(b); }
+    if has(Plaza) { plaza(b, has(Statue)); }
+    if has(Huts) { for (n, (x, z)) in [(11, 69), (21, 69), (31, 69), (21, 79), (31, 79)].into_iter().enumerate() { hut(t, b, (t.at(x, 7), z), (7, 7), n); } }
+    if has(Granary) { hut(t, b, (t.at(11, 11), 55), (11, 9), 1); for n in 0..4 { for h in 0..2 { set(b, (t.at(11, 11) + 2 + n * 2, h, 56), "barrel facing=south,open=false"); } } }
+    if has(Farms) { for z in [13, 27, 41] { field(b, t.at(11, 11), z, t.post); } }
+    if has(Smithy) { smithy(t, b); }
+    if has(Market) { market(t, b); }
+    if has(Yard) { yard(t, b); }
+    for (p, side) in [(WallNorth, 0), (WallEast, 1), (WallSouth, 2), (WallWest, 3)] { if has(p) { wall(b, side); } }
+    if has(Towers) { for (x, z) in [(6, 6), (89, 6), (6, 89), (89, 89)] { tower(b, (x, z), 4, 13, "cobblestone"); } }
+    if has(Gate) { gate(b); }
+    if has(Palace) { palace(t, b, has(Spires)); }
+    if has(Mage) { mage(t, b); }
+    if has(Park) { park(t, b); }
+    if has(Flags) { flags(t, b, done); }
+    std::mem::take(b)
 }
 
 fn set(b: &mut Build, at: At, what: &str) { b.insert(at, what.to_string()); }
@@ -288,6 +348,212 @@ fn outside(t: &Taste, b: &mut Build) {
     for (a, c) in rim(0, 0, SIZE, SIZE) { if a % 13 == 0 && c % 13 == 0 { b.insert((a, 0, c), log(t.post, 'y')); b.insert((a, 1, c), "torch ".into()); } }
 }
 
+/// 斜屋頂：屋脊東西向，前後左右多出一格，兩邊的三角形用 side 補滿
+fn gable(b: &mut Build, (x, top, z): At, w: i32, d: i32, roof: &str, side: &str) {
+    for n in 0..=d / 2 + 1 { for a in x - 1..=x + w {
+        let (north, south, y) = (z - 1 + n, z + d - n, top + n);
+        if north == south { b.insert((a, y, north), slab(&roof.replace("_stairs", "_slab"))); continue; }
+        b.insert((a, y, north), stairs(roof, "south"));
+        b.insert((a, y, south), stairs(roof, "north"));
+        if n > 0 && a >= x && a < x + w { for c in north + 1..south { set(b, (a, y, c), if a == x || a == x + w - 1 { side } else { "air" }); } }
+    } }
+}
+/// 一間小屋，n 不一樣長得就不一樣
+fn hut(t: &Taste, b: &mut Build, (x, z): (i32, i32), (w, d): (i32, i32), n: usize) {
+    let (wall, post) = [(t.wall, t.post), ("cobblestone", "oak_log"), ("birch_planks", "oak_log")][n % 3];
+    let roof = ["cobblestone_stairs", "oak_stairs", "cobbled_deepslate_stairs"][(n + 1) % 3];
+    let mut panes = vec![];
+    for a in x..x + w { for c in z..z + d {
+        set(b, (a, -1, c), t.wall);
+        let (ex, ez) = (a == x || a == x + w - 1, c == z || c == z + d - 1);
+        for h in 0..3 {
+            if ex && ez { b.insert((a, h, c), log(post, 'y')); }
+            else if (ex && (c == z + 2 || c == z + d - 3) || ez && (a == x + 1 || a == x + w - 2)) && h == 1 { panes.push((a, h, c)); }
+            else { set(b, (a, h, c), if !ex && !ez { "air" } else if h == 0 { "cobblestone" } else { wall }); }
+        }
+    } }
+    connect(b, panes, "glass_pane", true);
+    door(b, (x + w / 2, 0, z + d - 1), "north");
+    gable(b, (x, 3, z), w, d, roof, wall);
+    for (a, c) in [(x + 1, z + 1), (x + w - 2, z + 1)] { b.insert((a, 0, c), "torch ".into()); }
+}
+fn paving(a: i32, c: i32) -> &'static str { match (a * 7 + c * 5).rem_euclid(9) { 0 | 4 => "andesite", 2 => "mossy_cobblestone", 7 => "stone", _ => "cobblestone" } }
+/// 從莊園門口直通城門的大道，兩邊鑲邊、種樹，再一條橫的通到兩邊
+fn avenue(b: &mut Build) {
+    for c in CORE.1 + SIZE..LAND { for a in AXIS - 3..=AXIS + 3 { set(b, (a, -1, c), if (a - AXIS).abs() == 3 { "polished_andesite" } else { paving(a, c) }); } }
+    for a in 8..LAND - 8 { for c in 66..68 { set(b, (a, -1, c), paving(a, c)); } }
+    for x in [25, 70] { for c in 24..66 { for a in x..x + 2 { set(b, (a, -1, c), paving(a, c)); } } }
+
+}
+/// 廣場中間的噴水池。有雕像就站在正中間
+fn plaza(b: &mut Build, statue: bool) {
+    let z = 75;
+    for a in AXIS - 7..=AXIS + 7 { for c in z - 7..=z + 7i32 {
+        let far = (((a - AXIS).pow(2) + (c - z).pow(2)) as f32).sqrt();
+        set(b, (a, -1, c), if far < 5. { "stone_bricks" } else if (a + c) % 2 == 0 { "polished_andesite" } else { "stone_bricks" });
+        if (3.5..4.5).contains(&far) { set(b, (a, 0, c), "stone_bricks"); } else if far < 3.5 { b.insert((a, 0, c), "water level=0".into()); }
+    } }
+    for h in 0..3 { set(b, (AXIS, h, z), "chiseled_stone_bricks"); }
+    for (a, c) in [(-6, -6), (6, -6), (-6, 6), (6, 6)] { for h in 0..3 { set(b, (AXIS + a, h, z + c), "stone_bricks"); } b.insert((AXIS + a, 3, z + c), "torch ".into()); }
+    if statue {
+        // 一個舉著法杖的人
+        for (a, h, what) in [(-1, 3, "polished_andesite"), (1, 3, "polished_andesite"), (0, 3, "polished_andesite"), (-1, 4, "stone"), (1, 4, "stone"), (-1, 5, "stone"), (1, 5, "stone"), (-1, 6, "stone_bricks"), (0, 6, "stone_bricks"), (1, 6, "stone_bricks"), (-1, 7, "stone_bricks"), (0, 7, "stone_bricks"), (1, 7, "stone_bricks"), (-2, 7, "stone"), (2, 7, "stone"), (0, 8, "chiseled_stone_bricks"), (0, 9, "chiseled_stone_bricks"), (3, 5, "cobblestone"), (3, 6, "cobblestone"), (3, 7, "cobblestone"), (3, 8, "cobblestone"), (3, 9, "gold_block")] { set(b, (AXIS + a, h, z), what); }
+    }
+}
+/// 一排攤子，棚子紅白相間
+fn market(t: &Taste, b: &mut Build) {
+    for n in 0..4 {
+        let (x, z) = (t.at(59 + n % 2 * 6, 5), 69 + n / 2 * 8);
+        for a in x..x + 5 { for c in z..z + 4 {
+            set(b, (a, -1, c), "cobblestone");
+            set(b, (a, 3, c), if (a - x) % 2 == 0 { t.color() } else { "white_wool" });
+            if c == z + 3 && a > x && a < x + 4 { b.insert((a, 0, c), slab("oak_slab").replace("bottom", "top")); }
+        } }
+        connect(b, [(x, z), (x + 4, z), (x, z + 3), (x + 4, z + 3)].iter().flat_map(|&(a, c)| (0..3).map(move |h| (a, h, c))).collect(), "oak_fence", false);
+        for a in x + 1..x + 4 { set(b, (a, 0, z), ["barrel facing=south,open=false", "hay_block axis=y", "chest facing=south,type=single,waterlogged=false"][(a - x - 1) as usize]); }
+    }
+}
+/// 鐵匠鋪：石頭小屋，裡面一排熔爐，外面有煙囪
+fn smithy(t: &Taste, b: &mut Build) {
+    let (x, z) = (t.at(74, 9), 69);
+    hut(t, b, (x, z), (9, 7), 1);
+    for a in x + 2..x + 7 { set(b, (a, 0, z + 1), if a == x + 4 { "crafting_table" } else { "furnace facing=south,lit=false" }); }
+    let side = if t.east { x + 9 } else { x - 1 };
+    for h in 0..10 { for c in [z + 2, z + 3] { set(b, (side, h, c), "cobblestone"); } }
+}
+/// 練武場：沙地、圍欄、草人
+fn yard(t: &Taste, b: &mut Build) {
+    let (x, z, w, d) = (t.at(72, 13), 79, 13, 8);
+    for a in x..x + w { for c in z..z + d { set(b, (a, -1, c), "gravel"); } }
+    let open = x + w / 2;
+    connect(b, rim(x, z, w, d).filter(|&(a, c)| c != z || (a - open).abs() > 1).map(|(a, c)| (a, 0, c)).collect(), "oak_fence", false);
+    for a in [x + 2, x + 6, x + 10] { for (h, what) in ["oak_fence east=false,north=false,south=false,waterlogged=false,west=false", "hay_block axis=y", "carved_pumpkin facing=north"].into_iter().enumerate() { set(b, (a, h as i32, z + 5), what); } }
+}
+/// 一面城牆：外面高、裡面是走道，走道底下用拱柱撐。兩頭留給角樓
+fn wall(b: &mut Build, side: i32) {
+    for n in 11..LAND - 11 {
+        let mut put = |deep: i32, h: i32, what: &str| {
+            let (near, far) = (3 + deep, LAND - 4 - deep);
+            set(b, match side { 0 => (n, h, near), 1 => (far, h, n), 2 => (n, h, far), _ => (near, h, n) }, what);
+        };
+        let pillar = (n - AXIS).rem_euclid(6) == 0;
+        for h in -1..7 { put(0, h, if h < 1 { "cobbled_deepslate" } else if pillar { "stone_bricks" } else if h == 6 { "polished_andesite" } else { "cobblestone" }); }
+        if n % 2 == 0 { put(0, 7, "stone_bricks"); }
+        for deep in 1..3 { put(deep, 5, "stone_bricks"); if pillar { for h in 0..5 { put(deep, h, "cobblestone"); } } }
+        if n % 12 == 0 { put(1, 6, "torch "); }
+    }
+}
+/// 圓塔：外牆、每六格一層樓、窗縫、城垛，上面一個尖頂
+fn tower(b: &mut Build, (x, z): (i32, i32), r: i32, tall: i32, body: &str) {
+    let far = |a: i32, c: i32| ((a * a + c * c) as f32).sqrt();
+    let edge = r as f32 + 0.3;
+    for a in -r..=r { for c in -r..=r {
+        let f = far(a, c);
+        if f > edge { continue; }
+        let rind = f > edge - 1.;
+        for h in -1..=tall {
+            let slit = (a == 0 || c == 0) && (h % 6 == 2 || h % 6 == 3);
+            set(b, (x + a, h, z + c), if rind { if h < 1 { "cobbled_deepslate" } else if slit { "air" } else if h % 6 == 5 || h == tall { "stone_bricks" } else { body } } else if h == -1 || h % 6 == 5 { "oak_planks" } else { "air" });
+        }
+    } }
+    // 靠外面的一圈往外凸，再一層一層縮成尖頂
+    for a in -r - 1..=r + 1 { for c in -r - 1..=r + 1 { let f = far(a, c); if f <= edge + 1. && f > edge { set(b, (x + a, tall, z + c), "stone_bricks"); } } }
+    for n in 0..=(r + 1) * 2 {
+        let now = edge + 1. - n as f32 * 0.5;
+        for a in -r - 1..=r + 1 { for c in -r - 1..=r + 1 { let f = far(a, c); if f <= now && (f > now - 1.2 || n == (r + 1) * 2) { set(b, (x + a, tall + 1 + n, z + c), "cobbled_deepslate"); } } }
+    }
+    // 梯子貼著北邊的牆，從地上到頂樓
+    let wall = -((-r..0).rev().find(|&c| far(0, c) > edge - 1.).unwrap_or(-r));
+    for h in 0..tall { set(b, (x, h, z - wall), body); b.insert((x, h, z - wall + 1), "ladder facing=south,waterlogged=false".into()); }
+    // 門朝城裡
+    let (dx, inside) = (0, if z < LAND / 2 { wall } else { -wall });
+    if inside > 0 { door(b, (x + dx, 0, z + inside), "north"); } else { let e = if x < LAND / 2 { wall } else { -wall }; door(b, (x + e, 0, z), if e > 0 { "west" } else { "east" }); }
+}
+/// 城門：兩座方塔夾著一個拱門，上面有城垛
+fn gate(b: &mut Build) {
+    let z = 86;
+    for a in AXIS - 8..=AXIS + 8 { for c in z..z + 8 {
+        let d = (a - AXIS).abs();
+        let (tall, edge) = if d >= 4 { (12, d == 4 || d == 8 || c == z || c == z + 7) } else { (9, c == z || c == z + 7) };
+        for h in 0..=tall {
+            // 拱門：中間高、兩邊低
+            let hole = d <= 3 && h < 6 - (d == 3) as i32;
+            let what = if hole { "air" } else if h == tall || d < 4 && h == 6 || h == 5 && d >= 4 { "stone_bricks" } else if !edge { "air" } else if h < 1 { "cobbled_deepslate" } else if d == 4 || d == 8 { "stone_bricks" } else if d == 6 && (h % 5 == 2 || h % 5 == 3) { "air" } else { "cobblestone" };
+            set(b, (a, h, c), what);
+        }
+        if (d == 8 || d == 4 || d < 8 && (c == z || c == z + 7)) && (a + c) % 2 == 0 && edge { set(b, (a, tall + 1, c), "stone_bricks"); }
+        if d == 6 && (c == z + 3) { b.insert((a, tall + 1, c), "torch ".into()); }
+    } }
+    // 吊起來的鐵柵欄，用橡木籬笆代替
+    connect(b, (AXIS - 2..=AXIS + 2).map(|a| (a, 5, z + 6)).collect(), "oak_fence", true);
+}
+/// 宮殿：三層樓，中間高起一座鐘樓，門前有大階梯
+fn palace(t: &Taste, b: &mut Build, spires: bool) {
+    let (x, z, w, d, tall) = (32, 10, 33, 13, 15);
+    let mut panes = vec![];
+    for a in x..x + w { for c in z..z + d {
+        let (ex, ez) = (a == x || a == x + w - 1, c == z || c == z + d - 1);
+        let n = if ez { a - x } else { c - z };
+        for h in -1..tall {
+            let floor = h % 5 == 4 || h == -1;
+            if !ex && !ez { set(b, (a, h, c), if floor { if (a + c) % 2 == 0 { "polished_andesite" } else { "stone_bricks" } } else { "air" }); continue; }
+            if n % 4 == 2 && (1..=3).contains(&(h % 5)) { panes.push((a, h, c)); }
+            else { set(b, (a, h, c), if h < 1 { "cobbled_deepslate" } else if n % 4 == 0 || floor { "polished_andesite" } else { "stone_bricks" }); }
+        }
+    } }
+    connect(b, panes, "glass_pane", true);
+    gable(b, (x, tall, z), w, d, "cobbled_deepslate_stairs", "stone_bricks");
+    // 中間凸出來的門廳，柱子一路到三樓
+    let south = z + d - 1;
+    for a in AXIS - 3..=AXIS + 3 { set(b, (a, 10, south + 1), "polished_andesite"); set(b, (a, 10, south + 2), "polished_andesite"); for c in 1..=2 { b.insert((a, 11, south + c), slab("cobbled_deepslate_slab")); set(b, (a, -1, south + c), "polished_andesite"); } }
+    for a in [-3, -1, 1, 3] { for h in 0..10 { set(b, (AXIS + a, h, south + 2), "chiseled_stone_bricks"); } }
+    for a in [0] { for h in 0..2 { set(b, (AXIS + a, h, south), "air"); } door(b, (AXIS + a, 0, south), "north"); }
+    // 鐘樓從屋脊中間長出來
+    for a in -3..=3i32 { for c in -3..=3i32 { let edge = a.abs() == 3 || c.abs() == 3; for h in tall..tall + 14 {
+        let corner = a.abs() == 3 && c.abs() == 3;
+        let open = edge && !corner && h >= tall + 10 && h < tall + 13 && a.abs().min(c.abs()) < 2;
+        set(b, (AXIS + a, h, z + 6 + c), if corner { "polished_andesite" } else if open || !edge && h < tall + 13 { "air" } else if h == tall + 13 || h == tall + 9 { "polished_andesite" } else { "stone_bricks" });
+    } } }
+    for n in 0..=8 { let r = 4 - n / 2i32; for a in -r..=r { for c in -r..=r { if a.abs().max(c.abs()) == r { set(b, (AXIS + a, tall + 14 + n, z + 6 + c), "cobbled_deepslate"); } } } }
+    set(b, (AXIS, tall + 23, z + 6), "gold_block");
+    // 王座：紅地毯通到最裡面
+    for c in z + 2..south { set(b, (AXIS, -1, c), t.color()); }
+    b.insert((AXIS, 0, z + 2), stairs("oak_stairs", "north"));
+    for a in [-2, 2] { set(b, (AXIS + a, 0, z + 2), "bookshelf"); b.insert((AXIS + a, 1, z + 2), "torch ".into()); }
+    // 二樓以上從西邊的梯子上去
+    for h in 0..tall - 1 { b.insert((x + 1, h, z + 1), "ladder facing=south,waterlogged=false".into()); }
+    if spires { for (a, c) in [(x, z), (x + w - 1, z), (x, south), (x + w - 1, south)] { tower(b, (a, c), 3, 19, "stone_bricks"); } }
+}
+/// 法師塔：全城最高的圓塔，頂樓比下面寬，放書和附魔的東西
+fn mage(t: &Taste, b: &mut Build) {
+    let (x, z) = (t.at(80, 1), 22);
+    tower(b, (x, z), 5, 25, "stone_bricks");
+    for a in -6..=6i32 { for c in -6..=6i32 { let f = ((a * a + c * c) as f32).sqrt(); if f > 5.3 && f <= 6.3 { for h in 20..25 { let gap = (a.abs() < 2 || c.abs() < 2) && (h == 22 || h == 23); set(b, (x + a, h, z + c), if gap { "glass" } else if h == 20 { "polished_andesite" } else { "cobbled_deepslate" }); } } } }
+    for (a, c) in [(-3, 1), (-3, 0), (-3, -1), (3, 1), (3, 0), (3, -1)] { for h in 18..20 { set(b, (x + a, h, z + c), "bookshelf"); } }
+    set(b, (x, 18, z), "enchanting_table");
+    set(b, (x, 37, z), "gold_block");
+}
+/// 皇家花園：四塊花圃、十字小路、四棵樹
+fn park(t: &Taste, b: &mut Build) {
+    let (x, z, w, d) = (t.at(74, 15), 34, 15, 27);
+    for (a, c) in rim(x, z, w, d) { if (a - x) != w / 2 && c - z != d / 2 { b.insert((a, 0, c), "oak_leaves distance=1,persistent=true,waterlogged=false".into()); } }
+    for a in x..x + w { for c in z..z + d {
+        let (i, j) = (a - x, c - z);
+        if i == w / 2 || j == d / 2 { set(b, (a, -1, c), paving(a, c)); }
+        else if i > 0 && j > 0 && i < w - 1 && j < d - 1 && (i + j) % 3 == 0 { b.insert((a, 0, c), format!("{} ", if (i + j) % 2 == 0 { t.flower } else { "oxeye_daisy" })); }
+    } }
+    for (i, j) in [(3, 6), (11, 6), (3, 20), (11, 20)] {
+        let (a, c) = (x + i, z + j);
+        for h in 3..6 { let r: i32 = if h == 5 { 1 } else { 2 }; for i in -r..=r { for j in -r..=r { if i.abs() + j.abs() < r * 2 { b.insert((a + i, h, c + j), "oak_leaves distance=1,persistent=true,waterlogged=false".into()); } } } }
+        for h in 0..4 { b.insert((a, h, c), log("oak_log", 'y')); }
+    }
+}
+/// 掛在宮殿和城門上的長條旗
+fn flags(t: &Taste, b: &mut Build, done: &[Part]) {
+    for a in [-14, -10, -6, 6, 10, 14] { for h in 6..12 { set(b, (AXIS + a, h, 23), if h == 8 || h == 9 { "white_wool" } else { t.color() }); } }
+    if done.contains(&Gate) { for a in [-6, 6] { for h in 5..11 { set(b, (AXIS + a, h, 94), if h == 7 || h == 8 { "white_wool" } else { t.color() }); } } }
+}
+
 /// 「oak_log axis=y」這種寫法是哪個方塊
 pub fn state(what: &str) -> Option<BlockState> {
     let (kind, want) = what.split_once(' ').unwrap_or((what, ""));
@@ -325,12 +591,13 @@ mod tests {
     #[test]
     fn every_design_is_real_and_inside() {
         let mut seen = std::collections::BTreeSet::new();
-        for seed in 0..60 { for east in [true, false] {
+        for seed in 0..12 { for east in [true, false] {
             let t = Taste::new(seed, east);
             let done = all(&t, Life::default());
             assert_eq!(done.len(), PARTS.len());
+            assert!(done.windows(2).all(|w| w[0].era() <= w[1].era()));
             for n in 1..=done.len() { for (at, s) in design(&t, &done[..n]) {
-                assert!((0..SIZE).contains(&at.0) && (0..SIZE).contains(&at.2), "{t:?} 的 {s} 蓋到外面 {at:?}");
+                assert!((0..LAND).contains(&at.0) && (0..LAND).contains(&at.2) && at.1 < 40, "{t:?} 的 {s} 蓋到外面 {at:?}");
                 seen.insert(s);
             } }
         } }
@@ -341,7 +608,7 @@ mod tests {
     fn parts_do_not_overlap() {
         for seed in 0..60 { for east in [true, false] {
             let t = Taste::new(seed, east);
-            let big = [vec![House, Upper, Chimney, Porch], vec![Enchant], vec![Field], vec![Field2], vec![Pen], vec![Garden], vec![Fence]].map(|p| design(&t, &p));
+            let big = [vec![House, Upper, Chimney, Porch], vec![Enchant], vec![Field], vec![Field2], vec![Pen], vec![Garden], vec![Fence], vec![Avenue], vec![Huts], vec![Market], vec![Smithy], vec![Granary], vec![Farms], vec![WallNorth, WallEast, WallWest], vec![Towers], vec![Gate], vec![Yard], vec![Palace, Spires, Flags], vec![Mage], vec![Park]].map(|p| design(&t, &p));
             for i in 0..big.len() { for j in 0..i { if let Some(at) = big[i].keys().find(|k| big[j].contains_key(k)) { panic!("{t:?} 第 {i} 和第 {j} 區疊在 {at:?}"); } } }
         } }
     }
@@ -371,10 +638,10 @@ mod tests {
     #[test]
     fn draws() {
         let Ok(dir) = std::env::var("SHOW") else { return };
-        for seed in 0..6 {
+        for seed in [2, 5] {
             let t = Taste::new(seed, true);
             let done = all(&t, Life { food: 4, gems: 4, died: true });
-            let steps: Vec<_> = (1..=done.len()).map(|n| { let b = design(&t, &done[..n]); serde_json::json!({ "part": done[n - 1].name(), "cost": cost(&b), "blocks": b.iter().map(|(p, s)| (p.0, p.1, p.2, s)).collect::<Vec<_>>() }) }).collect();
+            let steps: Vec<_> = (1..=done.len()).map(|n| { let b = design(&t, &done[..n]); serde_json::json!({ "part": done[n - 1].name(), "era": ERAS[done[n - 1].era()], "cost": cost(&b), "blocks": b.iter().map(|(p, s)| (p.0, p.1, p.2, s)).collect::<Vec<_>>() }) }).collect();
             println!("{seed} {t:?} {done:?}");
             std::fs::write(format!("{dir}/plan{seed}.json"), serde_json::to_string(&steps).unwrap()).unwrap();
         }

@@ -70,7 +70,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](classes.md)
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
 - `bot/src/magic.rs`：用技能模式放魔法打怪物
-- `bot/src/estate.rs`：設計莊園的樣子和先後順序，還沒接上
+- `bot/src/estate.rs`：設計帝國的樣子和先後順序，還沒接上
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，跟玩家聊天
 - `bot/src/light.rs`：地底太黑就插火把
 - `bot/src/go.rs`：走到指定的座標、游泳、掉進水裡游上岸
