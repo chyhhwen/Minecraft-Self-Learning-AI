@@ -1,12 +1,15 @@
 //! 用瀏覽器看 bot 的畫面。只有這台電腦連得到，而且只能看，不能操作。
-use crate::{State, bag, online, see};
+use crate::{State, online, see};
 use azalea::ecs::query::Without;
 use azalea::entity::{EntityKindComponent, LocalEntity, LookDirection, Position, dimensions::EntityDimensions};
 use azalea::entity::metadata::{AbstractAgeableBaby, AbstractCubeMobSize, ItemItem, ZombieBaby};
+use azalea::entity::inventory::Inventory;
+use azalea::inventory::Player;
 use azalea::player::GameProfileComponent;
+use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}};
 use azalea::{BlockPos, block::BlockState, prelude::*};
-use mc_self_learn::world::GOAL_NAMES;
-use serde_json::json;
+use mc_self_learn::world::{GOAL_NAMES, World};
+use serde_json::{Value, json};
 use std::{io, path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -36,6 +39,7 @@ async fn answer(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
         "/live" => return live(tab, bot, log).await,
         "/blocks" => ("application/octet-stream", blocks(&bot).unwrap_or_default()),
         "/game.jar" => ("application/octet-stream", game().unwrap_or_default()),
+        "/lang" => ("application/json", lang().unwrap_or(b"{}".to_vec())),
         _ => ("text/plain", vec![]),
     };
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
@@ -46,22 +50,28 @@ async fn answer(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
 /// 每 0.1 秒送一次現在的狀態，直到網頁關掉
 async fn live(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
     tab.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\n").await?;
-    loop {
-        // 剛重生的瞬間會讀不到，下一次再送
-        let now = now(&bot, &log).map_or(String::new(), |s| format!("data: {s}\n\n"));
+    for n in 0.. {
+        // 剛重生的瞬間會讀不到，下一次再送。四周的格子比較多，半秒送一次就好
+        let now = now(&bot, &log, n % 5 == 0).map_or(String::new(), |s| format!("data: {s}\n\n"));
         tab.write_all(now.as_bytes()).await?;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    Ok(())
 }
 
-fn now(bot: &Client, log: &State) -> azalea::Result<String> {
+fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let (p, look) = (bot.position()?, bot.direction()?);
     let (time, doing, steps, goals, fence) = {
         let log = log.0.lock().unwrap();
         (online(&log), log.doing.clone(), log.steps, log.goals, log.fence.clone())
     };
     // 拆任務的程式也是看這個，每格一個十六進位數字
-    let view: String = see::look(bot, &fence)?.view().iter().map(|k| format!("{k:x}")).collect();
+    let view: Option<String> = if map {
+        let mut w = World::sized(see::AREA);
+        w.eyes = see::EYES;
+        see::update(bot, &fence, &mut w)?;
+        Some(w.view().iter().map(|k| format!("{k:x}")).collect())
+    } else { None };
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死
@@ -74,11 +84,23 @@ fn now(bot: &Client, log: &State) -> azalea::Result<String> {
         mobs.extend(mob.ok().flatten());
     }
     let skin = bot.query_self::<Option<&GameProfileComponent>, _>(|who| who.and_then(skin).cloned())?;
+    // 開著箱子的時候 bot.menu() 是箱子，所以直接拿自己的背包
+    let menu = bot.query_self::<&Inventory, _>(|i| i.inventory_menu.clone())?;
+    let slot = |i: usize| menu.slot(i).map_or(Value::Null, stack);
+    let worn: Vec<Value> = Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).map(slot).collect();
+    let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food, "skin": skin,
-        "bag": bag(bot)?, "view": view, "mobs": mobs, "time": time, "doing": doing, "steps": steps,
+        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "time": time, "doing": doing, "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
+}
+
+/// 背包的一格：是什麼、幾個、還能用幾次、新的能用幾次
+fn stack(i: &ItemStack) -> Value {
+    if i.is_empty() { return Value::Null; }
+    let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
+    json!({ "id": short(i.kind().to_str()), "n": i.count(), "left": most - i.get_component::<Damage>().map_or(0, |d| d.amount), "most": most })
 }
 
 fn short(id: &str) -> &str { id.trim_start_matches("minecraft:") }
@@ -129,6 +151,18 @@ fn game() -> Option<Vec<u8>> {
         (m.len() > 10_000_000).then_some((m.modified().ok()?, jar)) // 模組載入器的版本只有空殼
     });
     std::fs::read(jars.max()?.1).ok()
+}
+
+/// 你裝的 Minecraft 的中文名稱表。檔名是雜湊，要先查目錄
+fn lang() -> Option<Vec<u8>> {
+    let assets = PathBuf::from(std::env::var_os("APPDATA")?).join(".minecraft/assets");
+    let mut lists: Vec<_> = std::fs::read_dir(assets.join("indexes")).ok()?.flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+    lists.sort();
+    lists.iter().rev().find_map(|(_, list)| {
+        let list: Value = serde_json::from_slice(&std::fs::read(list).ok()?).ok()?;
+        let hash = list["objects"]["minecraft/lang/zh_tw.json"]["hash"].as_str()?;
+        std::fs::read(assets.join("objects").join(hash.get(..2)?).join(hash)).ok()
+    })
 }
 
 #[cfg(test)]

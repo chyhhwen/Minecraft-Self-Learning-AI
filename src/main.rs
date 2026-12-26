@@ -54,25 +54,35 @@ fn eval(games: u64) -> std::io::Result<()> {
 }
 
 fn replay(seed: u64) -> std::io::Result<()> {
+    const AIR: u8 = 12;
     let net = Net::load(MODEL)?;
-    let mut old = Sim::new(seed);
-    // 只畫 AI 知道的，沒看過的是 c
-    let kind = |w: &World, i: usize| { let (x, y) = ((i % SIZE) as i32, (i / SIZE) as i32); w.age(x, y).map_or(12, |_| w.at(x, y) as u8) };
-    let map: String = (0..SIZE * SIZE).map(|i| format!("{:x}", kind(&old.w, i))).collect();
-    let frame = |s: &Sim, prev: &Sim, act: i32, task: i32| {
+    let start = Sim::new(seed);
+    let mut old = start.clone();
+    let code = |b: Option<Block>| b.map_or(AIR, |b| b as u8);
+    let seen = |w: &World, i: usize| w.age((i % SIZE) as i32, (i / SIZE) as i32).is_some();
+    let frame = |s: &Sim, prev: Option<&Sim>, act: i32, task: i32| {
         let w = &s.w;
-        let d: Vec<String> = (0..SIZE * SIZE).filter(|&i| kind(w, i) != kind(&prev.w, i)).map(|i| format!("[{i},{}]", kind(w, i))).collect();
+        // 這一步才看到的柱子，和挖掉、放上去的方塊
+        let new: Vec<String> = (0..SIZE * SIZE).filter(|&i| seen(w, i) && !prev.is_some_and(|p| seen(&p.w, i))).map(|i| i.to_string()).collect();
+        let dug: Vec<String> = s.changed().iter().filter(|(p, b)| prev.is_none_or(|o| o.changed().get(p) != Some(b)))
+            .map(|(p, &b)| format!("[{},{},{},{}]", p.0, p.1, p.2, code(b))).collect();
         let c: Vec<String> = w.cows.iter().map(|c| format!("[{},{}]", c.0, c.1)).collect();
-        let m: Vec<String> = w.foes.iter().map(|f| format!("[{},{}]", f.x, f.y)).collect();
+        let m: Vec<String> = w.foes.iter().map(|f| format!("[{},{},{}]", f.x, f.y, f.z)).collect();
         let g: Vec<u8> = w.goals.iter().map(|&g| g as u8).collect();
-        format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}],{task},{},[{}],{}]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), d.join(","), w.z, m.join(","), w.clock)
+        format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}],{task},{},[{}],{},[{}]]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), new.join(","), w.z, m.join(","), w.clock, dug.join(","))
     };
-    let mut frames = vec![frame(&old, &old, -1, -1)];
-    let end = ppo::play(Some(&net), seed, |s, a, t| { frames.push(frame(s, &old, a as i32, t as i32)); old = s.clone(); }).w;
+    let (mut frames, mut deep) = (vec![frame(&old, None, -1, -1)], old.w.z);
+    let end = ppo::play(Some(&net), seed, |s, a, t| { frames.push(frame(s, Some(&old), a as i32, t as i32)); deep = deep.min(s.w.z); old = s.clone(); }).w;
+    // 整塊地的方塊，從最深再下去幾格到樹頂，一層一層排
+    let n = SIZE as i32;
+    let layer = |z: i32| -> String { (0..n * n).map(|i| format!("{:x}", code(start.block(i % n, i / n, z)))).collect() };
+    let low = (deep - 6).max(BEDROCK);
+    let high = (64..).find(|&z| layer(z).chars().all(|c| c == 'c')).unwrap();
+    let land: String = (low..high).map(layer).collect();
     let data = format!(
-        "{{seed:{seed},size:{SIZE},map:\"{map}\",actions:{ACTION_NAMES:?},tasks:{TASK_NAMES:?},goals:{GOAL_NAMES:?},items:{ITEM_NAMES:?},frames:[{}]}}",
+        "{{seed:{seed},size:{SIZE},low:{low},land:\"{land}\",actions:{ACTION_NAMES:?},tasks:{TASK_NAMES:?},goals:{GOAL_NAMES:?},items:{ITEM_NAMES:?},frames:[{}]}}",
         frames.join(","));
     fs::write("runs/replay.html", include_str!("replay.html").replace("/*DATA*/null", &data))?;
-    println!("runs/replay.html：世界 {seed}，{} 步，里程碑 {}/{GOALS}", end.steps, end.goals.iter().filter(|&&g| g).count());
+    println!("runs/replay.html：世界 {seed}，{} 步，最深到高度 {deep}，里程碑 {}/{GOALS}", end.steps, end.goals.iter().filter(|&&g| g).count());
     Ok(())
 }

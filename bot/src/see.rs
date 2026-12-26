@@ -8,11 +8,13 @@ use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}}, tags::blocks as tag};
 use azalea::{BlockPos, EntityRef, Vec3, world::WorldName};
-use mc_self_learn::world::*;
+use mc_self_learn::{task::{self, Near}, world::*};
 use std::{collections::HashMap, sync::LazyLock};
 
 /// 記得住的範圍邊長幾格，會跟著 bot 走
 pub const AREA: usize = 96;
+/// AI 玩的時候看得到前後左右幾格
+pub const EYES: i32 = 16;
 /// 離別人蓋的東西幾格以內不要挖，也不要打那裡的動物
 const HOME: i32 = 5;
 
@@ -45,13 +47,14 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     {
         let world = bot.world()?;
         let world = world.read();
-        built = buildings(|p| world.get_block_state(p), me, &fence.farms);
+        built = buildings(|p| world.get_block_state(p), me, w.eyes, &fence.farms);
         // 還沒載入的、不能去的地方、別人家旁邊的都當成牆：不要挖
         w.look(|x, y, z| {
             let p = me + BlockPos::new(x, z, y);
             if fence.out(p) { return Some(Block::Wall); }
             if crop(p, me, &fence.farms) { return Some(Block::Water); }
-            guarded(cell_at(|p| world.get_block_state(p), p), p, &built)
+            let b = cell_at(|p| world.get_block_state(p), p);
+            guarded(if x.abs().max(y.abs()) > RADIUS { exposed(b, p, |p| world.get_block_state(p)) } else { b }, p, &built)
         });
     }
     {
@@ -64,8 +67,12 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
         let at = block_at(cow.position()?);
         if fence.out(at) || close(at, &built) { continue; } // 別人家旁邊的可能是養的
         let d = at - me;
-        if d.x.abs() <= RADIUS && d.y.abs() <= 1 && d.z.abs() <= RADIUS { seen.push((w.x + d.x, w.y + d.z)); }
+        let far = d.x.abs().max(d.z.abs());
+        if far <= w.eyes && d.y.abs() <= if far <= RADIUS { 1 } else { 4 } { seen.push((w.x + d.x, w.y + d.z)); }
     }
+    // 走不到的不算，不然會一直以為有東西吃
+    w.cows = seen;
+    let seen = if Near::of(w, task::COW).reaches_cow() { std::mem::take(&mut w.cows) } else { vec![] };
     w.see_cows(seen);
     w.clock = crate::clock();
     let night = w.night();
@@ -101,9 +108,15 @@ fn made(s: BlockState) -> bool {
     })).collect());
     MADE[s.id() as usize]
 }
-/// 四周有哪些人蓋的方塊
-pub fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, farms: &[Farm]) -> Vec<BlockPos> {
-    let r = RADIUS + 1 + HOME;
+/// 遠處的礦要露在外面才看得到，埋著的看起來就是石頭
+fn exposed(b: Option<Block>, p: BlockPos, at: impl Fn(BlockPos) -> Option<BlockState>) -> Option<Block> {
+    let ore = matches!(b, Some(Block::Coal | Block::Iron | Block::Diamond));
+    let open = || [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)].into_iter().any(|n| at(n).is_some_and(space));
+    if ore && !open() { Some(Block::Stone) } else { b }
+}
+/// 前後左右 eyes 格內的東西，5 格內有哪些人蓋的方塊
+pub fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, eyes: i32, farms: &[Farm]) -> Vec<BlockPos> {
+    let r = eyes + 1 + HOME;
     (-r..=r).flat_map(|x| (-3 - HOME..=6 + HOME).flat_map(move |y| (-r..=r).map(move |z| me + BlockPos::new(x, y, z)))).filter(|&p| at(p).is_some_and(made) && !farms.iter().any(|f| f.has(p))).collect()
 }
 /// 自己田裡腳的高度那層，AI 會看成過不去。人已經在田裡的話，走道要留給它走出來
@@ -369,6 +382,19 @@ mod tests {
         assert_eq!(up((8..14).map(|y| (0, y, 0, OakLog)).chain([(0, 14, 0, OakLeaves)]).collect(), 0), None);
     }
 
+    /// 遠處埋著的礦看不到，露在外面的才看得到
+    #[test]
+    fn no_x_ray() {
+        use BlockKind::*;
+        for (air, want) in [(vec![], Block::Stone), (vec![(9, 1, 0, Air)], Block::Iron)] {
+            // 東邊一整塊石頭，裡面有一塊鐵礦
+            let put: Vec<_> = (6..=14).flat_map(|x| (0..=6).flat_map(move |y| (-3..=3).map(move |z| (x, y, z, Stone)))).chain([(9, 0, 0, IronOre)]).chain(air).collect();
+            let at = world(put);
+            let p = BlockPos::new(9, 0, 0);
+            assert_eq!(exposed(cell_at(|p| Some(at(p)), p), p, |p| Some(at(p))), Some(want));
+        }
+    }
+
     /// 別人家旁邊的牆、樹和地板都不挖；自己放的東西和天然的不算別人家
     #[test]
     fn leaves_houses_alone() {
@@ -378,7 +404,7 @@ mod tests {
         // 東邊是原木牆，再過去幾格有一扇門
         for (door, want) in [(6, Block::Water), (7, Block::Tree)] {
             let at = world(vec![(1, 0, 0, OakLog), (1, 1, 0, OakLog), (door, 0, 0, OakDoor)]);
-            let built = buildings(|p| Some(at(p)), BlockPos::new(0, 0, 0), &[]);
+            let built = buildings(|p| Some(at(p)), BlockPos::new(0, 0, 0), RADIUS, &[]);
             let mut w = World::blank();
             w.look(|x, y, z| { let p = BlockPos::new(x, z, y); guarded(cell_at(|p| Some(at(p)), p), p, &built) });
             assert_eq!((w.at(w.x + 1, w.y), w.at(w.x, w.y + 1)), (want, Block::Grass), "門在 {door} 格外");

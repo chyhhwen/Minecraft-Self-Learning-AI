@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 pub const SIZE: usize = 48;
 pub const RADIUS: i32 = 4;
-const VIEW: i32 = 2 * RADIUS + 1;
 /// 一場最多幾 tick，一秒是 20
 pub const MAX_TICKS: u32 = 3 * DAY;
 /// 一個世界最多幾隻牛。也可能一隻都沒有，AI 要學會找不到就先做別的
@@ -83,6 +82,8 @@ fn column(at: impl Fn(i32) -> Option<Block>, roof: bool) -> (Block, i32) {
 pub struct World {
     /// 記得住的範圍，邊長幾格。迷你世界是 SIZE，真遊戲裡可以更大
     size: usize,
+    /// 看得到前後左右幾格。迷你世界是 RADIUS，真遊戲裡可以更遠
+    pub eyes: i32,
     pub x: i32, pub y: i32,
     /// 腳的高度
     pub z: i32,
@@ -155,7 +156,7 @@ impl World {
     pub fn sized(size: usize) -> Self {
         let c = size as i32 / 2;
         World {
-            size,
+            size, eyes: RADIUS,
             x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
             floor: None, roof: None, cover: false, sealable: false, mouth: None, mine: vec![], trail: vec![],
             cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0, swim: None }; size * size],
@@ -208,7 +209,8 @@ impl World {
     }
     /// 記下視野裡可以游泳的水面。at 是（東, 南）那根柱子的水面比腳高多少。看完四周再呼叫
     pub fn see_water(&mut self, at: impl Fn(i32, i32) -> Option<i32>) {
-        for y in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
+        let r = self.eyes;
+        for y in -r..=r { for x in -r..=r {
             let Some(i) = self.index(self.x + x, self.y + y) else { continue };
             self.cells[i].swim = at(x, y).map(|n| self.z + n);
         } }
@@ -272,16 +274,17 @@ impl World {
         }
     }
 
-    /// 看四周 9×9。at 是（東, 南, 上）那格的方塊，以腳站的那格為準，None 是身體可以穿過去。
+    /// 看四周，前後左右各 eyes 格。at 是（東, 南, 上）那格的方塊，以腳站的那格為準，None 是身體可以穿過去。
     /// 訓練和真遊戲都走這裡，所以看到的規則一樣
     pub fn look(&mut self, at: impl Fn(i32, i32, i32) -> Option<Block>) {
         // 先把會用到的方塊抄出來，每一格要看好幾次
-        const W: i32 = VIEW + 2;
+        let r = self.eyes;
+        let wide = 2 * r + 3;
         const LOW: i32 = -3;
         const TALL: i32 = 7;
-        let mut near = [None; (W * W * TALL) as usize];
-        let id = |x: i32, y: i32, z: i32| (((z - LOW) * W + y + RADIUS + 1) * W + x + RADIUS + 1) as usize;
-        for z in LOW..LOW + TALL { for y in -RADIUS - 1..=RADIUS + 1 { for x in -RADIUS - 1..=RADIUS + 1 {
+        let mut near = vec![None; (wide * wide * TALL) as usize];
+        let id = |x: i32, y: i32, z: i32| (((z - LOW) * wide + y + r + 1) * wide + x + r + 1) as usize;
+        for z in LOW..LOW + TALL { for y in -r - 1..=r + 1 { for x in -r - 1..=r + 1 {
             near[id(x, y, z)] = at(x, y, z);
         } } }
         let far = &at;
@@ -295,7 +298,7 @@ impl World {
         self.sealable = at(0, 0, 2).is_none() && DIRS.iter().any(|&(x, y)| at(x, y, 2).is_some_and(|b| b != Block::Water));
         if self.roof == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z + 2)) { self.roof = Some(Block::Stone); }
         if self.floor == Some(Block::Wall) && self.mine.contains(&(self.x, self.y, self.z - 1)) { self.floor = Some(Block::Stone); }
-        for y in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
+        for y in -r..=r { for x in -r..=r {
             let Some(i) = self.index(self.x + x, self.y + y) else { continue };
             let (mut block, up) = column(|z| at(x, y, z), self.roof.is_some() && x.abs() + y.abs() == 1);
             if matches!(block, Block::Dirt | Block::Stone | Block::Coal | Block::Iron | Block::Diamond) && (wet(x, y, 0) || wet(x, y, 1)) { block = Block::Water; }
@@ -386,10 +389,10 @@ impl World {
         ok.iter().enumerate().fold(0, |m, (k, &b)| m | (b as u32) << k)
     }
 
-    /// 四周 9×9 每一格是哪一種，牛是 COW。給人看的
+    /// 看得到的每一格是哪一種，牛是 COW。給人看的
     pub fn view(&self) -> Vec<u8> {
         let mut v = vec![];
-        for y in self.y - RADIUS..=self.y + RADIUS { for x in self.x - RADIUS..=self.x + RADIUS {
+        for y in self.y - self.eyes..=self.y + self.eyes { for x in self.x - self.eyes..=self.x + self.eyes {
             v.push(if self.cows.contains(&(x, y)) { COW } else { self.at(x, y) as u8 });
         } }
         v
@@ -469,7 +472,7 @@ fn noise(rng: &mut Rng, cell: usize) -> Vec<f32> {
 const TRUNK: i32 = 5;
 /// 土有幾層，再下去是石頭
 const SOIL: i32 = 3;
-const BEDROCK: i32 = -60;
+pub const BEDROCK: i32 = -60;
 
 /// 世界裡的一隻怪物。step：再幾 tick 走下一格；wait：再幾 tick 能打，苦力怕是已經嘶嘶幾 tick；
 /// lost：幾 tick 沒看到人，超過 5 秒就不追了
@@ -574,6 +577,10 @@ impl Sim {
         self.w.see_cows(self.cows.iter().copied()
             .filter(|c| (c.0 - x).abs() <= RADIUS && (c.1 - y).abs() <= RADIUS && (land.top(c.0, c.1).0 - z).abs() <= 1).collect());
     }
+
+    /// 重播用的：真正的方塊，和挖掉、放上去的那些
+    pub fn block(&self, x: i32, y: i32, z: i32) -> Option<Block> { self.land.at(x, y, z) }
+    pub fn changed(&self) -> &HashMap<(i32, i32, i32), Option<Block>> { &self.land.changed }
 
     /// 怪物過一 tick：出現、曬太陽、走過來、打人。數字照 Java 版的簡單難度
     fn mobs(&mut self) {

@@ -49,6 +49,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
     let mut w = World::sized(see::AREA); // 這場看過的地方都記在這裡
+    w.eyes = see::EYES;
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
     let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());

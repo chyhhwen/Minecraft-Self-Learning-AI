@@ -6,6 +6,7 @@ use azalea::prelude::*;
 use azalea::registry::{HolderSet, builtin::ItemKind};
 use azalea::{BlockPos, ecs::query::With, entity::metadata::{Item, ItemItem}};
 use mc_self_learn::{task::{self, Near}, world::*};
+use std::collections::HashSet;
 
 /// 種過的田記在這裡，下一場還找得到
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/farms.txt");
@@ -19,6 +20,8 @@ const SEEDS: i32 = 6;
 const ENOUGH: i32 = 6;
 /// 幾格以內的田才回去收，再遠找路太慢
 const FAR: i32 = 48;
+/// 幾格內的水邊看得到
+const LOOK: i32 = 12;
 /// 做一個麵包要幾個小麥
 const BREAD: i32 = 3;
 const HOES: [ItemKind; 4] = [ItemKind::WoodenHoe, ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
@@ -106,8 +109,11 @@ impl Farmer {
             }
             grows |= ages.len() >= BREAD as usize;
         }
-        if grows || self.left == 0 { return Ok(Next::Rest); }
-        self.left -= 1;
+        // 步數用完就不特地去找了，但種子和鋤頭都有的話，路過水邊還是順手種
+        let ready = seeds >= SEEDS && self.hoe(bot);
+        if grows || self.left == 0 && (!ready || w.mouth.is_some()) { return Ok(Next::Rest); }
+        let spare = self.left > 0;
+        self.left = self.left.saturating_sub(1);
         if w.mouth.is_some() { return Ok(roam()); }
         if seeds < SEEDS {
             let Some(grass) = grass(bot, fence, me)? else { return Ok(roam()) };
@@ -120,7 +126,7 @@ impl Farmer {
             let world = world.read();
             site(|p| world.get_block_state(p), fence, me, &self.bad)
         };
-        match found { Some(f) => self.visit(bot, fence, me, f).await, None => Ok(roam()) }
+        match found { Some(f) => self.visit(bot, fence, me, f).await, None if spare => Ok(roam()), None => Ok(Next::Rest) }
     }
 
     fn hoe(&self, bot: &Client) -> bool { act::count(bot, &HOES.to_vec().into()).is_ok_and(|n| n > 0) }
@@ -237,12 +243,20 @@ fn wet(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Water }
 
 /// 附近最適合開田的地方：露天的草地或泥土，4 格內有水，離別人蓋的東西夠遠
 fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos, bad: &[BlockPos]) -> Option<Farm> {
-    let built = see::buildings(&at, me, &fence.farms);
+    let built = see::buildings(&at, me, LOOK + 1, &fence.farms);
     let good = |p: BlockPos| at(p.down(1)).is_some_and(tillable) && at(p).is_some_and(bare) && at(p.up(1)).is_some_and(bare);
     // 水要跟泥土一樣高，或高一格
-    let damp = |p: BlockPos| (-4..=4).any(|x| (-4..=4).any(|z| [-1, 0].iter().any(|&y| at(p + BlockPos::new(x, y, z)).is_some_and(wet))));
+    let mut damp = HashSet::new();
+    let r = LOOK + 5;
+    for x in -r..=r { for z in -r..=r { for y in -4..=3 {
+        let p = me + BlockPos::new(x, y, z);
+        if !at(p).is_some_and(wet) { continue; }
+        for a in -4..=4 { for b in -4..=4 { for up in 0..=1 { damp.insert(p + BlockPos::new(a, up, b)); } } }
+    } } }
+    if damp.is_empty() { return None; }
+    let damp = |p: BlockPos| damp.contains(&p);
     let mut best = None;
-    for x in -RADIUS..=RADIUS { for z in -RADIUS..=RADIUS { for y in -1..=1 { for east in [true, false] {
+    for x in -LOOK..=LOOK { for z in -LOOK..=LOOK { for y in -3..=3 { for east in [true, false] {
         let f = Farm { spot: me + BlockPos::new(x, y, z), east };
         let sky = (2..=12).all(|n| at(f.spot.up(n)).is_some_and(|s| see::solid(s).is_none()));
         if !sky || bad.contains(&f.spot) || !f.lane().into_iter().all(good) { continue; }
@@ -264,7 +278,7 @@ fn grass(bot: &Client, fence: &Fence, me: BlockPos) -> azalea::Result<Option<Blo
         let world = bot.world()?;
         let world = world.read();
         let at = |p| world.get_block_state(p);
-        let built = see::buildings(at, me, &fence.farms);
+        let built = see::buildings(at, me, RADIUS, &fence.farms);
         (-RADIUS..=RADIUS).flat_map(|x| (-2..=2).flat_map(move |y| (-RADIUS..=RADIUS).map(move |z| me + BlockPos::new(x, y, z))))
             .filter(|&p| at(p).is_some_and(|s| matches!(s.into(), ShortGrass | TallGrass | Fern | LargeFern)) && !fence.out(p) && !see::close(p, &built)).collect()
     };
@@ -336,9 +350,12 @@ mod tests {
         assert_ne!(site(world(&lake), &fence, ME, &[f.spot]).unwrap().spot, f.spot, "試過不行就換地方");
         let mut house = lake.clone();
         house.push((0, 0, 0, BlockKind::OakPlanks));
-        if let Some(f) = site(world(&house), &fence, ME, &[]) { panic!("離房子太近：{f:?}"); }
+        if let Some(f) = site(world(&house), &fence, ME, &[]) { assert!(f.plots().iter().chain(&f.lane()).all(|p| p.x.abs().max(p.z.abs()) > 5), "離房子太近：{f:?}"); }
+        // 水在 11 格外也看得到
+        let pond = [(11, -1, 0, BlockKind::Water)];
+        assert!(site(world(&pond), &fence, ME, &[]).is_some());
         let mut roof = lake.clone();
-        for x in -9..=9 { for z in -9..=9 { roof.push((x, 4, z, BlockKind::OakLeaves)); } }
+        for x in -20..=20 { for z in -20..=20 { roof.push((x, 4, z, BlockKind::OakLeaves)); } }
         assert!(site(world(&roof), &fence, ME, &[]).is_none(), "樹下");
         // 不跟以前的田重疊
         let old = Fence { farms: vec![f], ..Default::default() };
@@ -351,8 +368,8 @@ mod tests {
         let f = Farm { spot: BlockPos::new(2, 0, 0), east: true };
         let mut put = vec![];
         for p in f.plots() { put.push((p.x, -1, p.z, BlockKind::Farmland)); put.push((p.x, 0, p.z, BlockKind::Wheat)); }
-        assert!(see::buildings(world(&put), ME, &[f]).is_empty());
-        assert_eq!(see::buildings(world(&put), ME, &[]).len(), 12);
+        assert!(see::buildings(world(&put), ME, RADIUS, &[f]).is_empty());
+        assert_eq!(see::buildings(world(&put), ME, RADIUS, &[]).len(), 12);
     }
 
     #[test]

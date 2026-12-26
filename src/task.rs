@@ -95,6 +95,8 @@ impl Near {
         let first = if w.mouth.is_some() && cost(ODD) < cost(UNSEEN) { ODD } else { UNSEEN };
         [first, STALE, ODD].into_iter().find(|&k| self.0[k].is_some())
     }
+    /// 走得到牛
+    pub fn reaches_cow(&self) -> bool { self.0[COW].is_some() }
     /// 探索正要去的那一格
     pub fn target(&self, w: &World) -> Option<(i32, i32)> { self.unknown(w).map(|k| self.1[k]) }
 }
@@ -202,9 +204,11 @@ pub fn bench(w: &World, near: &Near, can: u32, stick: bool, wood: u32) -> Option
 pub fn stove(w: &World, near: &Near, can: u32, fuel: bool) -> Option<usize> {
     if let Some(a) = guard(w, can) { return Some(a); }
     let (i, old) = (&w.inv, near.0[FURNACE].is_some());
-    if !old && i[COBBLE] < 8 { return next(w, near, can, 1).map(|n| n.0); }
     // 放工作台會用掉 4 片木板，剩下的還要夠當燃料
     let wood = i[PLANK] + i[LOG] * 4 >= if i[COAL] > 0 { 4 } else { 8 };
+    // 在地面上先砍樹再下去挖石頭，不用多跑一趟
+    if !old && i[COBBLE] < 8 && (wood || w.mouth.is_some()) { return next(w, near, can, 1).map(|n| n.0); }
+    if old && !fuel && i[LOG] > 0 && can >> 5 & 1 == 1 { return Some(5); } // 木板也能燒
     let a = if if old { fuel } else { wood || w.near(Block::Table) } { bring(w, near, can, Block::Furnace) } else { None };
     a.filter(|&a| can >> a & 1 == 1).or_else(|| next(w, near, can, TREE).map(|n| n.0))
 }

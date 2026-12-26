@@ -8,27 +8,39 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 sys
 #gl,#tags{position:fixed;inset:0;width:100%;height:100%}
 #gl{cursor:grab;touch-action:none}#gl.eyes{cursor:default}#tags{pointer-events:none}
 .box{position:fixed;background:#1b1f1ae0;border-radius:6px;padding:10px 14px}
-#info{top:12px;left:12px;max-width:340px}#info p{margin:0}#info .tip{font-size:13px;color:#b4bba6}
-#ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:180px;margin:6px 0}
-#key{display:flex;flex-wrap:wrap;gap:2px 12px;width:180px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
+#left{position:fixed;top:12px;left:12px;bottom:12px;width:352px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;overflow-y:auto;pointer-events:none;scrollbar-width:thin}
+#left .box{position:static;pointer-events:auto;flex:none}
+#info p{margin:0}#info .tip{font-size:13px;color:#b4bba6}
+#ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:198px;margin:6px 0;image-rendering:pixelated}
+#key{display:flex;flex-wrap:wrap;gap:2px 12px;width:198px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
 #hud{bottom:12px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px)}
 #life{display:flex;gap:24px;justify-content:center;white-space:nowrap}
 #life i{display:inline-block;width:18px;height:18px;margin-right:1px;vertical-align:-3px;background-size:100%;image-rendering:pixelated}
-#bag{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;margin-top:6px}
-#bag img{width:32px;height:32px;margin-right:4px;vertical-align:middle;image-rendering:pixelated}
+.slots{display:grid;grid-template-columns:repeat(9,36px)}
+.slot{position:relative;width:36px;height:36px;background:#33392f;border:1px solid #141713;display:grid;place-items:center;font-size:11px;overflow:hidden}
+.slot img{width:28px;height:28px;object-fit:cover;object-position:top;image-rendering:pixelated}.slot img.none{opacity:.35}
+.slot b{position:absolute;right:2px;bottom:-1px;font-size:13px;line-height:1.2;text-shadow:1px 1px #000,-1px 0 #000}
+.slot u{position:absolute;left:3px;right:3px;bottom:2px;height:3px;background:#000}.slot u i{display:block;height:100%}
+.slot.now{outline:2px solid #fff;outline-offset:-2px;z-index:1}
+#bar{margin-top:6px;justify-content:center}
+#bag h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}#bag .slots+h2,#bag ul+h2{margin-top:10px}
+#wear{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.35;display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}#wear li{display:flex;align-items:center;gap:6px}#wear .slot{flex:none}#wear small{color:#b4bba6;font-size:12px}
+#acts{list-style:none;margin:6px 0 0;padding:0;font-size:13px;color:#b4bba6}#acts li{display:flex;justify-content:space-between;gap:12px}#acts li:first-child{color:#e8eadf;font-size:15px}
+@media(max-width:760px){#ai{display:none}#left{bottom:120px}}
 #msg{top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px}#msg:empty{display:none}
 button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:3px 12px;margin:6px 4px 4px 0;cursor:pointer}
 button.on{background:#4f6f3a;border-color:#8fc46a}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
-<div class="box" id="info"><div id="stat"></div>
+<div id="left"><div class="box" id="info"><div id="stat"></div>
  <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
- <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><p class="tip" id="note"></p></div>
-<div class="box" id="ai">AI 看到的（上是北）<canvas id="grid" width="180" height="180"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p></div>
-<div class="box" id="hud"><div id="life"></div><div id="bag"></div></div>
+ <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><button id="open" class="on">背包</button><ul id="acts"></ul><p class="tip" id="note"></p></div>
+<div class="box" id="bag"></div></div>
+<div class="box" id="ai">AI 看到的（上是北）<canvas id="grid" width="198" height="198"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p></div>
+<div class="box" id="hud"><div id="life"></div><div id="bar" class="slots"></div></div>
 <div class="box" id="msg">讀取遊戲材質…</div>
 <script>
-const $ = id => document.getElementById(id), RAD = Math.PI / 180;
+const O = [0, 0, 0], $ = id => document.getElementById(id), RAD = Math.PI / 180;
 const memo = f => { const m = new Map(); return k => { if (!m.has(k)) m.set(k, f(k)); return m.get(k); }; };
 const rgb = h => [h >> 16, h >> 8 & 255, h & 255].map(v => v / 255);
 const short = s => s.replace('minecraft:', '');
@@ -316,8 +328,29 @@ async function person(pack) {
     const arm = slim && (i === 2 || i === 3), size = [arm ? 3 : w, h, d], at = [arm && i === 2 ? x + 1 : x, y, z], how = { wide: 64, high: old ? 32 : 64 };
     const parts = limb(at, size, old && uv[1] === 48 ? BODY[i - 1][2] : uv, skin, { ...how, flip: old && uv[1] === 48 });
     if (i ? !old : hat) parts.push(...limb(at, size, over, skin, { ...how, grow: Array(3).fill(i ? .25 : .5) }));
-    return i ? parts : parts.map(f => ({ ...f, neck: [0, 1.5, 0] }));
+    return i ? parts.map(f => ({ ...f, part: i })) : parts.map(f => ({ ...f, neck: [0, 1.5, 0] }));
   });
+}
+
+// ---------- 身上的裝備和手上的東西。part 是跟著身體哪一塊動：2 右手、3 左手、4 右腳、5 左腳
+const cloth = memo(async name => wear(find(`textures/${name}.png`)));
+const ARMOR = { helmet: [[0], 1], chestplate: [[1, 2, 3], 1.01], leggings: [[1, 4, 5], .5], boots: [[4, 5], 1] };
+async function armor(id) {
+  const [, metal, kind] = /^(\w+?)_(helmet|chestplate|leggings|boots)$/.exec(id) ?? [], [parts, grow] = ARMOR[kind] ?? [];
+  const skin = parts && await cloth(`entity/equipment/humanoid${kind === 'leggings' ? '_leggings' : ''}/${metal.replace('golden', 'gold')}`);
+  // 盔甲的材質只有右手右腳，左邊的是左右相反
+  return skin && parts.flatMap(i => limb(BODY[i][1], BODY[i][0], BODY[i === 3 || i === 5 ? i - 1 : i][2], skin, { wide: 64, high: 32, flip: i === 3 || i === 5, grow: Array(3).fill(grow) })
+    .map(f => i ? { ...f, part: i } : { ...f, neck: [0, 1.5, 0] }));
+}
+/** 握在右手：工具斜斜朝前，方塊縮小拿著 */
+async function held(id) {
+  const faces = await thing(id) ?? [], flat = faces.length === 2, s = flat ? 1.7 : 1.3;
+  return faces.map(f => ({ ...f, part: 2, v: f.v.map((_, i, v) => { const j = i - i % 3, [x, y, z] = [v[j], v[j + 1], v[j + 2]]; return [-.375 - z * s, .6 + y * s, flat ? (x + .25) * s - .1 : x * s + .2][i % 3]; }) }));
+}
+/** 盾牌：平常掛在左手外側，擋的時候舉到前面 */
+async function shield(up) {
+  const skin = await cloth('entity/shield/shield_base_nopattern');
+  return skin && limb([-6, -11, 0], [12, 22, 1], [0, 0], skin, { wide: 64, high: 64, move: p => (up ? p : turn(p, 1, 90, O)).map((v, i) => v + (up ? [2, 17, 8] : [8.6, 13, 1])[i]) }).map(f => up ? f : { ...f, part: 3 });
 }
 
 // ---------- 生物的外形：寫在遊戲的程式碼裡，不是資料檔，所以把遊戲建外形的那段程式讀出來跑一遍
@@ -444,7 +477,7 @@ async function run(owner, id, args = []) {
 }
 
 // ---------- 生物：外形和材質都用名稱找。材質不管底線和順序，例如 polar_bear 是 bear/polarbear，oak_boat 是 boat/oak
-const letters = s => [...s.replaceAll('_', '')].sort().join(''), O = [0, 0, 0];
+const letters = s => [...s.replaceAll('_', '')].sort().join('');
 let zoo = null;
 const openZoo = () => zoo ??= run(GEOM + 'LayerDefinitions', 'createRoots()Ljava/util/Map;').catch(e => { if (e !== 'done') console.warn(e); }).then(() => {
   const at = new Map();
@@ -496,12 +529,13 @@ function sight(key, make) {
   return looks.get(key);
 }
 function drawActors(at, close, t) {
-  const place = (faces, to, [yaw, pitch], size) => {
+  const place = (faces, to, [yaw, pitch], size, pose) => {
     const [X, Y, Z] = to.map((v, i) => v - at[i]), c = Math.cos(yaw * RAD), s = Math.sin(yaw * RAD), nod = Math.cos(pitch * RAD), dip = Math.sin(pitch * RAD);
     for (const f of faces) {
       const v = Array(12);
       for (let i = 0; i < 12; i += 3) {
         let x = f.v[i], y = f.v[i + 1], z = f.v[i + 2];
+        if (pose && f.part > 1) { const h = f.part < 4 ? 1.375 : .75, a = pose[f.part] * RAD, up = y - h; y = h + up * Math.cos(a) - z * Math.sin(a); z = up * Math.sin(a) + z * Math.cos(a); } // 手繞著肩膀、腳繞著腰轉
         if (f.neck) { const [, h, d] = f.neck, up = y - h, out = z - d; y = h + up * nod - out * dip; z = d + up * dip + out * nod; } // 頭另外上下轉
         v[i] = (x * c - z * s) * size; v[i + 1] = y * size; v[i + 2] = (x * s + z * c) * size;
       }
@@ -509,19 +543,31 @@ function drawActors(at, close, t) {
     }
   };
   actors.n = 0;
-  for (const m of close ? now.mobs : [{ kind: 'player', skin: now.skin, ...me }, ...now.mobs]) {
+  if (!close) {
+    // 自己：走路擺手擺腳，挖和打的時候揮右手，等武器冷卻時舉盾牌
+    const step = Math.sin(walk.at * 2.4) * 45 * walk.go, off = now.worn[4]?.id, block = off === 'shield' && now.busy === 'hit';
+    const swing = now.busy === 'dig' ? -50 - 35 * Math.sin(t / 70) : t - walk.hit < 300 ? -80 * Math.sin((t - walk.hit) / 300 * Math.PI) : null;
+    const pose = [0, 0, swing ?? -step - 8, block ? -50 : step, step, -step], put = faces => place(faces, me.at, me.look, .9375, pose);
+    put(sight('player ' + now.skin, () => person(now.skin)));
+    for (const w of now.worn.slice(0, 4)) if (w) put(sight('armor ' + w.id, () => armor(w.id)));
+    const hand = now.bag[27 + now.held];
+    if (hand) put(sight('held ' + hand.id, () => held(hand.id)));
+    if (off === 'shield') put(sight('shield ' + block, () => shield(block)));
+  }
+  for (const m of now.mobs) {
     if (m.kind === 'player') place(sight('player ' + m.skin, () => person(m.skin)), m.at, m.look, .9375);
     else if (m.item) place(sight('item ' + m.item, () => thing(m.item)), m.at, [t / 20, 0], 1);
     else place(sight(m.kind + m.baby, () => animal(m.kind, m.baby)), m.at, m.look, m.size ?? 1);
   }
-  // 白框：AI 看得到的 9×9
-  const [a, b, c] = me.at.map((v, i) => (i === 1 ? v + .02 : Math.floor(v) - 4) - at[i]), side = { tile: PLAIN, flat: true, uv: [0, 0, 0, 0] };
-  for (const [from, to] of [[[0, 0, 0], [144, 1, 1]], [[0, 0, 143], [144, 1, 144]], [[0, 0, 0], [1, 1, 144]], [[143, 0, 0], [144, 1, 144]]]) for (const f of cuboid(from, to, () => side)) actors.add(f, a, b, c);
+  // 白框：AI 看得到的範圍
+  const n = Math.sqrt(now.view.length), N = n * 16, [a, b, c] = me.at.map((v, i) => (i === 1 ? v + .02 : Math.floor(v) - (n - 1) / 2) - at[i]), side = { tile: PLAIN, flat: true, uv: [0, 0, 0, 0] };
+  for (const [from, to] of [[[0, 0, 0], [N, 1, 1]], [[0, 0, N - 1], [N, 1, N]], [[0, 0, 0], [1, 1, N]], [[N - 1, 0, 0], [N, 1, N]]]) for (const f of cuboid(from, to, () => side)) actors.add(f, a, b, c);
   actors.send();
 }
 
 // ---------- 視角：角度跟遊戲一樣，yaw 0 看南邊、順時針增加，pitch 正的是往下看
 let now = null, me = null, eyes = false, last = 0;
+const walk = { at: 0, go: 0, hit: -1e9 }; // 走了多遠、擺動多大、上次出手的時間
 const cam = { yaw: null, pitch: 30, far: 7 };
 const ahead = (yaw, pitch) => [-Math.sin(yaw * RAD) * Math.cos(pitch * RAD), -Math.sin(pitch * RAD), Math.cos(yaw * RAD) * Math.cos(pitch * RAD)];
 function matrix(e, yaw, pitch, aspect) {
@@ -538,7 +584,10 @@ function frame(t) {
   // 平滑移動，傳送就直接跳過去
   const k = me && Math.hypot(...now.at.map((v, i) => v - me.at[i])) < 8 ? 1 - Math.exp(-dt * 15) : 1;
   me ??= { at: now.at, look: now.look };
+  const was = me.at;
   me = { at: me.at.map((v, i) => v + (now.at[i] - v) * k), look: [me.look[0] + ((now.look[0] - me.look[0] + 540) % 360 + 360) % 360 * k - 180 * k, me.look[1] + (now.look[1] - me.look[1]) * k] };
+  const gone = k === 1 ? 0 : Math.hypot(me.at[0] - was[0], me.at[2] - was[2]);
+  walk.at += gone; walk.go += (Math.min(1, gone / Math.max(dt, .001) / 3) - walk.go) * Math.min(1, dt * 8);
   cam.yaw ??= me.look[0] + 25;
 
   const c = $('gl'), tags = $('tags'), W = c.clientWidth * devicePixelRatio | 0, H = c.clientHeight * devicePixelRatio | 0;
@@ -579,17 +628,38 @@ const row = async (n, name, [none, half, full]) => {
   const [a, b, c] = await Promise.all([none, half, full].map(p => picture('gui/sprites/hud/' + p)));
   return `<span>${name} ${a ? Array.from({ length: 10 }, (_, i) => `<i style="background-image:${n > i * 2 + 1 ? `url(${c}),` : n > i * 2 ? `url(${b}),` : ''}url(${a})"></i>`).join('') : ''} ${n}</span>`;
 };
-const item = memo(async id => { for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`]) { const u = await picture(p); if (u) return `<img src="${u}" alt="${id}" title="${id}">`; } return id + ' '; });
+let names_zh = {};
+const called = id => names_zh['item.minecraft.' + id] ?? names_zh['block.minecraft.' + id] ?? id;
+const icon = memo(async id => { for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`, `block/${id}_top`, 'gui/sprites/container/slot/' + id]) { const u = await picture(p); if (u) return `<img src="${u}" alt="">`; } return called(id).slice(0, 3); });
+/** 一格：圖、數量、剩多少耐久。none 是空著時畫的圖 */
+async function cell(s, now, none) {
+  if (!s) { const u = none && await picture('gui/sprites/container/slot/' + none); return `<div class="slot${now ? ' now' : ''}">${u ? `<img class="none" src="${u}" alt="">` : ''}</div>`; }
+  const k = s.most ? s.left / s.most : 1, title = called(s.id) + (s.n > 1 ? ` ×${s.n}` : '') + (s.most ? `，還能用 ${s.left} / ${s.most} 次` : '');
+  return `<div class="slot${now ? ' now' : ''}" title="${title}">${await icon(s.id)}${s.n > 1 ? `<b>${s.n}</b>` : ''}${k < 1 ? `<u><i style="width:${k * 100}%;background:hsl(${k * 120} 90% 45%)"></i></u>` : ''}</div>`;
+}
+const cells = async (list, held = -1) => (await Promise.all(list.map((s, i) => cell(s, i === held)))).join('');
+const PLACES = [['頭', 'helmet'], ['身體', 'chestplate'], ['腿', 'leggings'], ['腳', 'boots'], ['左手', 'shield']];
+const acts = []; // 最近做的動作，新的在前面，一樣的合在一起
+function did() {
+  const [a] = acts;
+  if (a?.what === now.doing) { if (a.step !== now.steps) { a.n++; a.step = now.steps; } } else acts.unshift({ what: now.doing, n: 1, step: now.steps, time: now.time });
+  acts.length = Math.min(acts.length, 7);
+  put('acts', acts.map(a => `<li><span>${a.what}${a.n > 1 ? ` ×${a.n}` : ''}</span><span>${a.time}</span></li>`).join(''));
+}
 async function show() {
-  const { at, look, view, bag } = now, way = Math.round(look[0] / 90) & 3;
-  put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}</p><p>動作：${now.doing}${now.steps ? `（第 ${now.steps} 步）` : ''}</p>${now.goals.length ? `<p id="goals">里程碑 ${now.goals.length}/14：${now.goals.join('、')}</p>` : ''}`);
-  const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16));
-  kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % 9 * 20, (i / 9 | 0) * 20, 20, 20); });
-  g.fillStyle = '#ff4d3d'; g.fillRect(82, 82, 16, 16);
-  const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]; g.fillStyle = '#fff'; g.fillRect(88 + dx * 6, 88 + dy * 6, 4, 4);
+  const { at, look, view, bag, worn, held } = now, way = Math.round(look[0] / 90) & 3;
+  put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}${now.steps ? `　第 ${now.steps} 步` : ''}</p>${now.goals.length ? `<p id="goals">里程碑 ${now.goals.length}/14：${now.goals.join('、')}</p>` : ''}`);
+  const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
+  kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % n * s, (i / n | 0) * s, s, s); });
+  g.fillStyle = '#ff4d3d'; g.fillRect(mid, mid, s, s);
+  const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]; g.fillStyle = '#fff'; g.fillRect(mid + dx * s + s / 4, mid + dy * s + s / 4, s / 2, s / 2);
   put('key', [...new Set(kinds)].sort((a, b) => a - b).map(k => `<span><i style="background:${COL[k]}"></i>${KEY[k]}</span>`).join('') + '<span><i style="background:#ff4d3d"></i>bot</span>');
   put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full']), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join(''));
-  put('bag', (await Promise.all(Object.entries(bag).map(async ([k, n]) => `<span>${await item(k)}×${n}</span>`))).join('') || '背包是空的');
+  const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], used = bag.filter(Boolean).length;
+  put('bar', await cells(hot, held));
+  const wearing = await Promise.all([[hand, '右手'], ...PLACES.map(([where, none], i) => [worn[i], where, none])].map(async ([s, where, none]) =>
+    `<li>${await cell(s, false, none)}<span>${where}：${s ? called(s.id) : '沒有'}${s?.most ? `<br><small>剩 ${s.left} / ${s.most} 次</small>` : ''}</span></li>`));
+  put('bag', `<h2>穿的和拿的</h2><ul id="wear">${wearing.join('')}</ul><h2>背包（用了 ${used} / 36 格）</h2><div class="slots">${await cells(main)}</div><div class="slots" style="margin-top:6px">${await cells(hot, held)}</div>`);
 }
 
 // ---------- 操作
@@ -597,6 +667,7 @@ function look(own) {
   eyes = own; $('eyes').className = own ? 'on' : ''; $('side').className = own ? '' : 'on'; $('gl').className = own ? 'eyes' : '';
   $('tip').textContent = own ? 'bot 看哪裡就顯示哪裡' : '拖曳轉方向，滾輪拉遠近';
 }
+$('open').onclick = () => { const on = $('bag').hidden; $('bag').hidden = !on; $('open').className = on ? 'on' : ''; };
 $('side').onclick = () => look(false); $('eyes').onclick = () => look(true);
 $('gl').onpointerdown = e => $('gl').setPointerCapture(e.pointerId);
 $('gl').onpointermove = e => { if (e.buttons) { cam.yaw += e.movementX * .3; cam.pitch = Math.max(-89, Math.min(89, cam.pitch + e.movementY * .3)); } };
@@ -604,8 +675,9 @@ $('gl').onwheel = e => { cam.far = Math.max(2, Math.min(30, cam.far * (e.deltaY 
 
 async function start() {
   await openGame();
+  names_zh = await (await fetch('/lang')).json().catch(() => ({}));
   const live = new EventSource('/live');
-  live.onmessage = e => { now = JSON.parse(e.data); $('msg').textContent = world ? '' : '讀取地形…'; show(); };
+  live.onmessage = e => { const d = JSON.parse(e.data); d.view ??= now?.view; if (!d.view) return; if (d.busy === 'hit' && now?.busy !== 'hit') walk.hit = performance.now(); now = d; did(); $('msg').textContent = world ? '' : '讀取地形…'; show(); };
   live.onerror = () => { $('msg').textContent = 'bot 不在線上，開起來就會自動接上'; };
   pull(); requestAnimationFrame(frame);
 }
