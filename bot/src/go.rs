@@ -25,7 +25,7 @@ struct Move { way: Way, dig: Vec<BlockPos>, to: BlockPos }
 /// 指令是 go 就走過去，是 way 就只印出打算怎麼走。做完就離線
 pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
     let r = tokio::select! {
-        r = tokio::time::timeout(Duration::from_secs(300), travel(&bot, to, really)) => r.unwrap_or_else(|_| Err("5 分鐘內沒走到".into())),
+        r = tokio::time::timeout(Duration::from_secs(2400), travel(&bot, to, really)) => r.unwrap_or_else(|_| Err("40 分鐘內沒走到".into())),
         _ = crate::play::died(&state) => Err("死了".into()),
     };
     println!("{}", r.map_or_else(|e| format!("沒走到：{e}"), |_| if really { "走到了".into() } else { "只看路線，沒有動".into() }));
@@ -37,7 +37,7 @@ async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn 
     bot.wait_ticks(40).await; // 等四周載入
     if really { hike(bot, to).await?; }
     let start = see::block_at(bot.position()?);
-    for _ in 0..10 {
+    for _ in 0..30 {
         let me = see::block_at(bot.position()?);
         let path = {
             let world = bot.world()?;
@@ -59,7 +59,7 @@ async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn 
         rise(bot).await?;
         bot.wait_ticks(10).await;
     }
-    Err("重找 10 次路還是走不到".into())
+    Err("重找 30 次路還是走不到".into())
 }
 
 /// 太遠的地方還沒載入，找不到路。所以一段一段走，走到剩 LEG 格以內。路上不挖東西
@@ -187,9 +187,24 @@ fn name(bot: &Client, p: BlockPos) -> String {
     bot.world().ok().and_then(|w| w.read().get_block_state(p)).map_or("沒載入".into(), |s| format!("{:?}", BlockKind::from(s)))
 }
 
+/// 血少的時候，把身上的東西吃到飽再走
+async fn heal(bot: &Client) -> act::Try {
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    for _ in 0..8 {
+        match act::eat(bot).await {
+            Ok(true) => println!("        吃了東西，飽食 {} 血 {:.1}", bot.hunger()?.food, bot.health()?),
+            Ok(false) => break,
+            Err(e) => { println!("        {e}"); break; }
+        }
+    }
+    Ok(())
+}
+
 async fn follow(bot: &Client, path: &[Move]) -> act::Try {
     for m in path {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        if m.way != Way::Swim && bot.health()? <= act::HURT { heal(bot).await?; }
+        tokio::time::timeout(Duration::from_secs(30), async {
             if m.way != Way::Swim { bot.walk(WalkDirection::None); bot.set_jumping(false); }
             for &p in &m.dig { act::break_block(bot, p).await?; }
             match m.way {
@@ -198,7 +213,7 @@ async fn follow(bot: &Client, path: &[Move]) -> act::Try {
                 Way::Up => act::up(bot).await,
                 Way::Swim => return swim(bot, m.to).await,
             }
-        }).await.map_err(|_| "這一步 20 秒沒做完")??;
+        }).await.map_err(|_| "這一步 30 秒沒做完")??;
         if m.way != Way::Swim { bot.set_jumping(false); }
         if m.way != Way::Swim && see::block_at(bot.position()?) != m.to { return Err("停在別的地方".into()); }
     }

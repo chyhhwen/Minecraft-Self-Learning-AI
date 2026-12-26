@@ -13,7 +13,7 @@ const OLD: u32 = 100;
 
 /// 找得到的東西，排在前面的 6 種剛好是前 6 個任務要找的
 const NEAR: usize = 11;
-const TREE: usize = 0; pub const COW: usize = 5; const TABLE: usize = 6; const FURNACE: usize = 7;
+const TREE: usize = 0; const COAL_ORE: usize = 2; const IRON_ORE: usize = 3; pub const GEM: usize = 4; pub const COW: usize = 5; const TABLE: usize = 6; const FURNACE: usize = 7;
 const UNSEEN: usize = 8; const ODD: usize = 9; const STALE: usize = 10;
 
 /// 要找的方塊，和附近沒有的話要往下挖到多深。樹不用挖，石頭一直挖就有；礦照 Java 版的分布，鑽石再下去岩漿太多
@@ -213,6 +213,58 @@ pub fn stove(w: &World, near: &Near, can: u32, fuel: bool) -> Option<usize> {
     a.filter(|&a| can >> a & 1 == 1).or_else(|| next(w, near, can, TREE).map(|n| n.0))
 }
 
+/// 記住哪個任務一直做不出東西。同一個做了 150 步都沒多拿到什麼，就先放棄 500 步
+#[derive(Default)]
+pub struct Stuck { tries: [u32; TASKS], until: [u32; TASKS], had: [u32; TASKS] }
+impl Stuck {
+    /// 每做一步任務 t 就記一次
+    pub fn note(&mut self, w: &World, t: usize) {
+        let Some(&item) = [LOG, COBBLE, COAL, ORE, DIAMOND].get(t) else { return };
+        if w.inv[item] > self.had[t] { self.tries[t] = 0; }
+        self.had[t] = w.inv[item];
+        self.tries[t] += 1;
+        if self.tries[t] > 150 { (self.tries[t], self.until[t]) = (0, w.steps + 500); }
+    }
+    fn skip(&self, w: &World, t: usize) -> bool { w.steps < self.until[t] }
+}
+
+/// 血或飽食不到一半，要先處理食物
+pub fn weak(w: &World) -> bool { w.hp <= 10 || w.food <= 10 }
+/// 需不需要打動物：有點餓了或血少，身上的食物 n 份又不夠
+pub fn wants_meat(w: &World, n: i32) -> bool { n < 4 && (w.food <= 14 || weak(w)) }
+/// 真遊戲裡虛弱的時候先做什麼。飽食 18 以上才會回血：夠飽就休息，不夠又沒吃的就去找動物。
+/// 找了很久都沒有動物，或身上有吃的（會先煮再吃），就不管
+pub fn recover(w: &World, near: &Near, can: u32, fed: bool) -> Option<usize> {
+    if !weak(w) || !w.foes.is_empty() { return None; }
+    if w.food >= 18 { return (can >> WAIT & 1 == 1).then_some(WAIT); }
+    if fed || w.barren() { return None; }
+    next(w, near, can, COW).map(|n| n.0)
+}
+
+/// 真遊戲裡湊裝備用的：做出石鎬之後，先囤木頭，再挖鐵、燒鐵，湊到 want 個鐵錠。做好裝備才輪到鑽石。
+/// fed 是身上有吃的。血少又沒吃的就先去找，不然血不會回來。輪不到這裡管就是 None，照 AI 選的
+pub fn outfit(w: &World, near: &Near, can: u32, want: u32, fed: bool, stuck: &Stuck) -> Option<usize> {
+    let ok = |t: usize| !stuck.skip(w, t) && next(w, near, can, t).is_some();
+    let i = &w.inv;
+    if w.left[1] + w.left[2] == 0 { return None; }
+    if !fed && weak(w) && !w.barren() && ok(COW) { return Some(COW); }
+    let cost = |k: usize| near.0[k].map_or(u32::MAX, |n| n.0);
+    // 工作台、熔爐、盾牌、木棒都要木頭，在地底才發現不夠就要爬上來
+    let wood = i[PLANK] + i[LOG] * 4;
+    if w.mouth.is_none() && (wood < 8 || wood < 40 && cost(TREE) <= 20) && ok(TREE) { return Some(TREE); }
+    if i[INGOT] >= want { return None; }
+    // 煤在比較高的地方，鐵在比較深的地方：路過看到煤就先存著，不要等要燒了才找。一塊能燒 8 個
+    if i[COAL] < 5 && cost(COAL_ORE) <= if i[COAL] < 2 { 20 } else { 8 } && ok(COAL_ORE) { return Some(COAL_ORE); }
+    if i[COAL] == 0 && (w.z > 40 || i[ORE] + i[INGOT] >= want) && ok(COAL_ORE) { return Some(COAL_ORE); }
+    // 多湊一點再燒，熔爐在旁邊就一次燒完
+    if i[ORE] > 0 && i[COAL] > 0 && (cost(FURNACE) <= 10 || i[ORE] >= 8 || i[ORE] + i[INGOT] >= want) {
+        let put = i[COBBLE] >= 8 && (wood >= 4 || cost(TABLE) <= 10);
+        if (cost(FURNACE) <= 10 || put) && ok(8) { return Some(8); }
+        if !put && ok(TREE) { return Some(TREE); }
+    }
+    ok(IRON_ORE).then_some(IRON_ORE)
+}
+
 /// 真遊戲裡補鎬用的：鎬剩下的次數快不夠挖回地面了，就先做一把石鎬，沒木頭就去砍樹。
 /// 全壞掉的話用手挖一塊石頭要 8 秒，怪物來了也跑不掉。
 /// on 是已經開始補了：往上走離地面會越來越近，要補到做好才停
@@ -334,6 +386,71 @@ mod tests {
             won += ready(&s.w) as u32;
         }
         assert!(won >= 40, "50 個世界只有 {won} 個準備好");
+    }
+
+    #[test]
+    fn leaves_animals_alone_until_it_needs_them() {
+        let mut w = Sim::new(3).w;
+        for (hp, food, bag, want) in [(20, 20, 0, false), (20, 15, 0, false), (20, 14, 0, true), (20, 14, 4, false), (9, 17, 0, true), (9, 17, 5, false)] {
+            (w.hp, w.food) = (hp, food);
+            assert_eq!(wants_meat(&w, bag), want, "血 {hp} 飽食 {food} 身上 {bag} 份");
+        }
+    }
+
+    #[test]
+    fn food_comes_first_when_weak() {
+        let mut s = Sim::new(3);
+        s.w.foes.clear();
+        let mut ask = |hp, food, fed| {
+            (s.w.hp, s.w.food) = (hp, food);
+            recover(&s.w, &Near::new(&s.w), s.w.legal(), fed)
+        };
+        assert_eq!(ask(20, 11, false), None, "還好就照平常");
+        assert_eq!(ask(1, 18, false), Some(WAIT), "夠飽就等血回來");
+        assert!(ask(1, 16, false).is_some_and(|a| a != WAIT), "血少又不夠飽就去找吃的");
+        assert!(ask(20, 10, false).is_some_and(|a| a != WAIT), "飽食一半以下也是");
+        assert_eq!(ask(1, 16, true), None, "身上有吃的就先煮");
+    }
+
+    /// 空手開始，一小時內要湊到整套裝備的 30 個鐵錠
+    #[test]
+    fn gathers_iron_for_the_whole_outfit() {
+        let (mut won, mut dead, mut most, mut ticks) = (0, 0, vec![], 0);
+        for seed in 0..40 {
+            let mut s = Sim::new(seed);
+            (s.w.inv, s.elites) = ([0; ITEMS], false);
+            for k in 0..3 { s.w.own(k, 0); }
+            let (mut job, mut on, mut left, mut hist, mut stuck) = (None, false, 300, [0; TASKS], Stuck::default());
+            while !s.done && s.w.inv[INGOT] < 30 {
+                s.w.clock = 0;
+                let near = Near::new(&s.w);
+                let can = s.w.legal();
+                let fix = spare(&s.w, &near, can, on);
+                (on, left) = if fix.is_some() { (true, left - (left > 0) as u32) } else { (false, 300) };
+                let fix = fix.filter(|_| left > 0);
+                let a = fix.unwrap_or_else(|| {
+                    let more = job.filter(|j: &(usize, u32)| j.1 > 0).and_then(|(t, n)| Some((t, n, next(&s.w, &near, can, t)?)));
+                    let (t, n, (a, last)) = more.unwrap_or_else(|| {
+                        let t = outfit(&s.w, &near, can, 30, false, &stuck).or_else(|| [7, 6, IRON_ORE, 1, TREE, COW].into_iter().find(|&t| next(&s.w, &near, can, t).is_some()));
+                        t.map_or((0, 0, (WAIT, true)), |t| (t, LIMIT, next(&s.w, &near, can, t).unwrap()))
+                    });
+                    job = (!last).then(|| (t, n.max(1) - 1));
+                    hist[t] += 1;
+                    stuck.note(&s.w, t);
+                    a
+                });
+                let had = s.w.inv[INGOT];
+                s.step(a);
+                // 迷你世界一塊煤燒一個，真遊戲燒 8 個
+                if s.w.inv[INGOT] > had && had % 8 != 0 { s.w.inv[COAL] += 1; }
+            }
+            let n = s.w.inv[INGOT];
+            if n < 30 { println!("{seed}：錠{n} 分{} z{} 鎬{:?} 背包{:?} 血{} 食{} 各任務{hist:?}", s.w.ticks / 1200, s.w.z, s.w.left, s.w.inv, s.w.hp, s.w.food); }
+            most.push(n);
+            if n >= 30 { won += 1; ticks += s.w.ticks; } else if s.w.ticks < MAX_TICKS { dead += 1; }
+        }
+        println!("湊到 {won}/40，死 {dead}，平均 {} 分鐘，各場鐵錠 {most:?}", ticks / 1200 / won.max(1));
+        assert!(won >= 20, "40 個世界只有 {won} 個湊到，死了 {dead} 個：{most:?}");
     }
 
     /// 真的發生過：在地底 40 格深、沒有木頭，鎬全用壞，用手挖石頭的時候被殭屍打死

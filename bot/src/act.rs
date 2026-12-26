@@ -29,14 +29,14 @@ const YAW: [f32; 4] = [180., 0., 90., -90.];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 
 const SWORDS: [ItemKind; 2] = [ItemKind::DiamondSword, ItemKind::IronSword];
-/// 要做的裝備和各要幾個鐵錠，先做最擋傷害的。鑽石的只穿撿回來的，不會自己拿鑽石去做
+/// 要做的裝備和各要幾個鐵錠。劍和盾牌便宜又最能保命，先做；再來是最擋傷害的。鑽石的只穿撿回來的，不會自己拿鑽石去做
 const GEAR: [(ItemKind, ItemKind, u32); 7] = [
+    (ItemKind::IronSword, ItemKind::DiamondSword, 2),
+    (ItemKind::Shield, ItemKind::Shield, 1),
     (ItemKind::IronChestplate, ItemKind::DiamondChestplate, 8),
     (ItemKind::IronLeggings, ItemKind::DiamondLeggings, 7),
-    (ItemKind::IronSword, ItemKind::DiamondSword, 2),
     (ItemKind::IronHelmet, ItemKind::DiamondHelmet, 5),
     (ItemKind::IronBoots, ItemKind::DiamondBoots, 4),
-    (ItemKind::Shield, ItemKind::Shield, 1),
     (ItemKind::Bucket, ItemKind::WaterBucket, 3),
 ];
 /// 做這件裝備還要幾片木板
@@ -54,15 +54,14 @@ fn worn_at(what: ItemKind) -> Option<usize> {
     })
 }
 
-/// 下一件該做的裝備。沒有鐵鎬的話，留 3 個鐵錠給它
-pub fn lacks(bot: &Client, w: &World) -> azalea::Result<Option<ItemKind>> {
-    let spare = w.inv[INGOT].saturating_sub(if w.left[2] == 0 { 3 } else { 0 });
+/// 還沒有的裝備，照順序，和各要幾個鐵錠
+pub fn lacks(bot: &Client) -> azalea::Result<Vec<(ItemKind, u32)>> {
     let menu = bot.menu()?;
     let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
         menu.slots()[menu.player_slots_range()].iter().any(|i| i.kind() == iron || i.kind() == gem)
             || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(|i| i.is_present()))
     };
-    Ok(GEAR.iter().find(|g| g.2 <= spare && !has(g)).map(|g| g.0))
+    Ok(GEAR.iter().filter(|g| !has(g)).map(|g| (g.0, g.2)).collect())
 }
 
 /// 用身邊的工作台做一件裝備
@@ -514,6 +513,8 @@ const RAW: [(ItemKind, ItemKind); 4] = [
 ];
 /// 飽食剩這麼少，還沒煮也先吃，不要餓到扣血
 const STARVING: u32 = 6;
+/// 走遠路時血剩這麼少，就先停下來吃東西
+pub const HURT: f32 = 10.;
 /// 一次最多煮幾塊，一塊要 10 秒
 const BATCH: i32 = 4;
 
@@ -525,14 +526,16 @@ pub async fn eat(bot: &Client) -> Try<bool> {
     let mut what: Kinds = ready.into();
     if full <= STARVING && count(bot, &what)? == 0 { what = food(); }
     if full > 17 || count(bot, &what)? == 0 { return Ok(false); }
-    // 點到方塊的話，遊戲會當成要用那個方塊，不會吃。找一個伸手碰不到東西的方向，樹下就不能往上看
+    // 點到方塊的話，遊戲會當成要用那個方塊，不會吃。找一個伸手碰不到東西的方向
     let mut look = [-90., -45., 0.].into_iter().flat_map(|x| YAW.map(|y| LookDirection::new(y, x)));
     let reach = bot.attributes()?.block_interaction_range.calculate();
-    let Some(d) = look.find(|&d| reaches(bot, d, reach).unwrap_or(false)) else { return Ok(false) }; // 走幾步再試
+    let open = look.find(|&d| reaches(bot, d, reach).unwrap_or(false));
+    let d = open.unwrap_or(now);
     bot.hold(what)?;
     bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await;
-    bot.start_use_item();
+    // 在直井裡四面都是方塊，就直接跟伺服器說要用手上的東西
+    if open.is_some() { bot.start_use_item(); } else { bot.write_packet(ServerboundUseItem { hand: InteractionHand::MainHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() }); }
     let ate = swallowed(bot, full).await;
     bot.set_direction(now.y_rot(), now.x_rot());
     ate

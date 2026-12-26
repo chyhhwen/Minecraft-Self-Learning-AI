@@ -56,7 +56,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
     let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());
-    let (mut spare, mut patching) = (SPARE, false);
+    let (mut spare, mut patching, mut stuck) = (SPARE, false, task::Stuck::default());
     state.0.lock().unwrap().fence.farms = farmer.farms.clone();
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
@@ -84,12 +84,21 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let (dx, dz) = w.follow();
         (home.x, home.z) = (home.x + dx, home.z + dz);
         see::update(bot, &fence, &mut w)?;
+        // 不需要肉就當作沒看到動物，才不會看到就殺
+        let hunt = task::wants_meat(&w, act::count(bot, &act::food())?);
+        if !hunt { w.cows.clear(); }
         // 一開始就在地底的話，要知道地面在上面，找樹才會往上挖
         if step == 0 {
             let world = bot.world()?;
             let world = world.read();
             w.mouth = see::buried(|p| world.get_block_state(p), me);
             if let Some(top) = w.mouth { println!("        在地底，地面在高度 {top}"); }
+        }
+        // 大洞穴頭上空空的，會以為已經回到地面，就再也不往上爬。真的發生過，在地底困了 45 分鐘
+        if w.mouth.is_none() {
+            let world = bot.world()?;
+            let world = world.read();
+            w.mouth = see::buried(|p| world.get_block_state(p), me);
         }
         if w.inv != had {
             had = w.inv;
@@ -124,19 +133,26 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 continue;
             }
         }
+        let lacks = act::lacks(bot)?;
+        let want: u32 = lacks.iter().map(|l| l.1).sum();
         let (mut bench, mut why) = (None, "準備裝備");
-        if prepare > 0 && w.foes.is_empty() && float.is_none() {
+        // 血或飽食不到一半，先處理食物，裝備、補鎬、種田都等一下
+        let fed = act::has_food(bot);
+        if float.is_none() && let Some(a) = task::recover(&w, &Near::new(&w), can, fed) { (bench, why) = (Some(a), if a == WAIT { "休息回血" } else { "先找食物" }); }
+        let weak = bench.is_some() || task::weak(&w) && fed;
+        if !weak && prepare > 0 && w.foes.is_empty() && float.is_none() {
             match act::wear(bot, me).await {
                 Ok(0) => {}
                 Ok(n) => { println!("        穿上 {n} 件裝備"); continue; }
                 Err(e) => { println!("        {e}，這場不再試"); prepare = 0; continue; }
             }
-            if let Some(what) = act::lacks(bot, &w)? {
+            // 照順序一件一件做，鐵錠不夠下一件就先去湊
+            if let Some(&(what, _)) = lacks.first().filter(|l| l.1 <= w.inv[INGOT]) {
                 let stick = what == ItemKind::IronSword && w.inv[STICK] == 0;
                 let wood = act::planks_for(what);
                 if !stick && w.inv[PLANK] >= wood && w.near(Block::Table) && !act::cannot(bot, &w)? >> 8 & 1 == 1 {
                     match act::forge(bot, &w, me, what).await {
-                        Ok(()) => { println!("        做好 {}", what.to_str()); prepare -= 1; }
+                        Ok(()) => { println!("        做好 {}", what.to_str()); prepare = PREPARE; }
                         Err(e) => { println!("        {} 沒做成：{e}", what.to_str()); prepare = prepare.saturating_sub(20); }
                     }
                     continue;
@@ -146,7 +162,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
         }
         // 鎬快用完了就先補一把，不然會困在地底用手挖
-        if bench.is_none() && w.foes.is_empty() && float.is_none() {
+        if !weak && w.foes.is_empty() && float.is_none() {
             match task::spare(&w, &Near::new(&w), can, patching) {
                 Some(a) if spare > 0 => { spare -= 1; patching = true; (bench, why) = (Some(a), "補鎬"); }
                 Some(_) => {}
@@ -216,8 +232,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 // 田在長的時候不用去找動物，看得到的才打
                 let rest = legal & !(1 << task::COW);
                 if w.cows.is_empty() && rest != 0 && farmer.growing(bot, me)? { legal = rest; }
-                task::observe(&w, &near, &mut o);
-                let t = sample(&net.forward(&o, legal).p, legal, &mut rng);
+                if !hunt && legal & !(1 << task::COW) != 0 { legal &= !(1 << task::COW); }
+                // 裝備還沒做齊就不下去挖鑽石
+                if want > 0 && legal & !(1 << task::GEM) != 0 { legal &= !(1 << task::GEM); }
+                let t = if let Some(t) = (want > 0).then(|| task::outfit(&w, &near, can, want, fed, &stuck)).flatten() { t } else {
+                    task::observe(&w, &near, &mut o);
+                    sample(&net.forward(&o, legal).p, legal, &mut rng)
+                };
                 // 只有剛失敗的那一步會一個都不能選，先隨便轉個方向
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
@@ -243,6 +264,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             shore(bot, &fence).await?;
             if crate::go::afloat(bot)?.is_none() { job = None; continue; }
         }
+        if bench.is_none() && want > 0 { stuck.note(&w, t); }
         if a == DOWN { w.mouth.get_or_insert(w.z); }
         job = (!last).then_some((t, left - 1));
         {
@@ -254,7 +276,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let (start, t0) = (Instant::now(), TICKS.load(Relaxed));
         let did = act::act(bot, &w, &fence, me, a).await;
         let mut log = state.0.lock().unwrap();
-        if t == task::COW { w.seek(TICKS.load(Relaxed) - t0); }
+        if t == task::COW || why == "先找食物" { w.seek(TICKS.load(Relaxed) - t0); }
         no = 0;
         if did.is_ok() {
             let (n, real, mini) = &mut log.spent[a];
