@@ -158,7 +158,7 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
             continue;
         };
         let had = logs()?;
-        let did = async { if me != by { crate::go::hop(bot, fence, by, 200).await?; } act::break_block(bot, log).await }.await;
+        let did = async { if me != by { crate::go::hop(bot, fence, by, 200).await?; } if block == BlockKind::OakLog { crate::fell::whole(bot, fence, log).await } else { act::break_block(bot, log).await } }.await;
         if let Err(e) = did { println!("        砍不到 {} {} {}：{e}", log.x, log.y, log.z); bad.push(log); continue; }
         for _ in 0..12 {
             if logs()? > had { break; }
@@ -265,11 +265,13 @@ async fn climb(bot: &Client, fence: &Fence, h: Home, left: &mut Vec<BlockPos>) -
 
 /// 用 /home 回家：壞掉的修好、血補好、用不到的放箱子，再出門。戰鬥中回不去。回傳有沒有回到家
 pub async fn visit(bot: &Client) -> Try<bool> {
-    let Some(h) = load() else { return Ok(false) };
-    let inside = |p: BlockPos| { let d = p - h.0; d.x.abs().max(d.z.abs()) <= 1 && (-1..=1).contains(&d.y) };
+    if load().is_none() && crate::build::door().is_none() { return Ok(false); }
+    // 傳送到哪一間就整理哪一間
+    let old = |p: BlockPos| load().is_some_and(|h| { let d = p - h.0; d.x.abs().max(d.z.abs()) <= 1 && (-1..=1).contains(&d.y) });
+    let inside = |p: BlockPos| old(p) || crate::build::indoors(p);
     if !inside(see::block_at(bot.position()?)) {
         act::halt(bot, see::block_at(bot.position()?)).await?;
-        bot.chat("/home");
+        bot.chat(if crate::build::door().is_some() { "/home estate" } else { "/home" }); // 新家在伺服器上的名字是 estate
         for _ in 0..160 {
             bot.wait_ticks(1).await;
             if inside(see::block_at(bot.position()?)) { break; }
@@ -278,6 +280,13 @@ pub async fn visit(bot: &Client) -> Try<bool> {
         bot.wait_ticks(40).await; // 等四周載入
     }
     println!("        回到家了");
+    if crate::build::indoors(see::block_at(bot.position()?)) {
+        let logs = match crate::manor::settle(bot).await { Ok(n) => n, Err(e) => { println!("        {e}"); 0 } };
+        leave(bot).await?;
+        crate::manor::chop(bot, logs).await?;
+        return Ok(true);
+    }
+    let h = load().ok_or("還沒有家")?;
     // 修不好或放不了也照樣出門
     if let Err(e) = tidy(bot, h).await { println!("        {e}"); }
     if act::block(bot, h.table()).is_ok_and(is(BlockKind::CraftingTable)) && let Err(e) = act::upgrade(bot, h.table()).await { println!("        鑽石裝沒做成：{e}"); }

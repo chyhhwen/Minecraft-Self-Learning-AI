@@ -1,4 +1,4 @@
-//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿 3 個遊戲日。
+//! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿時間。
 use crate::mood::{self, Mood};
 use crate::{Log, State, TICKS, act, farm::{Farmer, Next}, online, see};
 use azalea::prelude::*;
@@ -28,10 +28,14 @@ fn paces(walked: &[(i32, i32)]) -> bool {
 /// 走了幾步、踩過的不到幾格算打轉：兩三格間來回，或繞著一棵樹轉圈
 const LOOPS: [(usize, usize); 2] = [(12, 3), (40, 12)];
 
+/// 最多玩幾 tick：play 後面寫幾小時，沒寫就 6 小時。算成績的場次用 play 1
+fn most() -> u32 { hours(std::env::args().nth(2)) * 72000 }
+fn hours(arg: Option<String>) -> u32 { arg.and_then(|a| a.parse().ok()).unwrap_or(6).clamp(1, 48) }
+
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
-        r = game(&bot, &state) => r.map_or_else(|e| format!("玩不下去：{e}"), |_| format!("玩滿 {} 分鐘", MAX_TICKS / 1200)),
+        r = game(&bot, &state) => r.map_or_else(|e| format!("玩不下去：{e}"), |_| format!("玩滿 {} 分鐘", most() / 1200)),
         _ = died(&state) => "死了".into(),
     };
     end(&mut state.0.lock().unwrap(), &why);
@@ -165,7 +169,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         {
             let mut log = state.0.lock().unwrap();
             for (item, goal) in HAD { log.goals[goal] |= had[item] > 0; }
-            if w.ticks >= MAX_TICKS { break; }
+            if w.ticks >= most() { break; }
             (w.goals, log.steps) = (log.goals, step + 1);
         }
         // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有食物就先當作吃過，不然會一直殺牛
@@ -185,7 +189,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         }
         // 每隔一陣子回家一趟，東西放箱子，死了才不會全掉
         // 鐵的都齊了、鑽石又夠，就提早回去用家裡的工作台做，免得在地底找木頭做工作台
-        let gem = w.ticks >= gemmed && crate::home::load().is_some() && act::lacks(bot)?.is_empty() && act::gems(bot, w.inv[DIAMOND])?.is_some();
+        let gem = w.ticks >= gemmed && (crate::home::load().is_some() || crate::build::door().is_some()) && act::lacks(bot)?.is_empty() && act::gems(bot, w.inv[DIAMOND])?.is_some();
         if (w.ticks >= back || gem) && w.foes.is_empty() && float.is_none() {
             println!("[{}] 第 {} 步  回家一趟", online(&state.0.lock().unwrap()), step + 1);
             state.0.lock().unwrap().doing = "回家".into();
@@ -224,7 +228,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     continue;
                 }
                 // 鑽石裝有家就回家做，不在外面找木頭
-                if lacks.is_empty() && crate::home::load().is_some() { bench = None; } else { bench = task::bench(&w, &Near::new(&w), can, stick, wood); }
+                if lacks.is_empty() && (crate::home::load().is_some() || crate::build::door().is_some()) { bench = None; } else { bench = task::bench(&w, &Near::new(&w), can, stick, wood); }
                 prepare -= bench.is_some() as u32; // 躲怪物的時候不算
             }
         }
@@ -494,6 +498,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let (n, real, mini) = &mut log.spent[a];
             (*n, *real, *mini) = (*n + 1, *real + TICKS.load(Relaxed) - t0, *mini + w.ticks(a));
         }
+        if did.is_ok() && last && bench.is_none() { crate::manor::TASKS.fetch_add(1, Relaxed); }
         match did {
             Ok(()) if a == 7 => log.goals[3] = true,
             Ok(()) if a == 10 => log.goals[8] = true,

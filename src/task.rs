@@ -302,7 +302,7 @@ pub fn observe(w: &World, near: &Near, o: &mut Obs) {
     for g in w.goals { if g { o.push((p, 1.0)); } p += 1; }
     o.push((p, w.hp as f32 / 20.0));
     o.push((p + 1, w.food as f32 / 20.0));
-    o.push((p + 2, w.ticks as f32 / MAX_TICKS as f32));
+    o.push((p + 2, w.ticks.min(MAX_TICKS) as f32 / MAX_TICKS as f32));
     o.push((p + 3, w.z as f32 / 64.0));
     o.push((p + 4, w.mouth.map_or(0.0, |m| (m - w.z) as f32 / 64.0)));
     let hour = w.clock as f32 / DAY as f32 * std::f32::consts::TAU;

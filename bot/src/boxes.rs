@@ -31,8 +31,13 @@ fn carry(k: ItemKind) -> usize {
 
 fn file(n: usize) -> String { format!("{}/../runs/box{n}.txt", env!("CARGO_MANIFEST_DIR")) }
 
+/// 照上次的紀錄，箱子裡有幾個這種東西
+pub fn holds(what: &str) -> i32 {
+    (0..KINDS.len()).filter_map(|n| std::fs::read_to_string(file(n)).ok()).flat_map(|s| s.lines().filter_map(|l| l.split_once(' ')).filter(|(_, k)| *k == what).filter_map(|(n, _)| n.parse::<i32>().ok()).collect::<Vec<_>>()).sum()
+}
+
 /// 走到第 n 個箱子前面打開
-async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::ContainerHandle> {
+async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::ContainerHandle> {
     let front = at.south(1);
     build::cross(bot, front).await?;
     if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
@@ -57,7 +62,7 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         let mut mine: Vec<usize> = spare.iter().filter(|a| a.1 == n).map(|a| a.0).collect();
         if n == KINDS.len() - 1 { mine.append(&mut left); }
         if mine.is_empty() { continue; }
-        let Some(at) = all[n] else { left.append(&mut mine); continue };
+        let Some(at) = all.get(n).copied().flatten() else { left.append(&mut mine); continue };
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
@@ -88,7 +93,7 @@ pub async fn take(bot: &Client, all: &[Option<BlockPos>], what: &str) -> Try {
     let mut order = vec![sort(k)];
     if order[0] != KINDS.len() - 1 { order.push(KINDS.len() - 1); }
     for n in order {
-        let Some(at) = all[n] else { continue };
+        let Some(at) = all.get(n).copied().flatten() else { continue };
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;

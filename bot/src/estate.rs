@@ -92,7 +92,9 @@ impl Taste {
 pub struct Life { pub food: i32, pub gems: i32, pub died: bool }
 
 /// 剛完成一個任務，接下來想加什麼，和為什麼。全部都有了就是 None
-pub fn wish(t: &Taste, done: &[Part], life: Life) -> Option<(Part, &'static str)> {
+pub fn wish(t: &Taste, done: &[Part], life: Life) -> Option<(Part, &'static str)> { wish_from(t, done, life, |_| true) }
+/// 只從 ok 的裡面挑
+pub fn wish_from(t: &Taste, done: &[Part], life: Life, ok: impl Fn(Part) -> bool) -> Option<(Part, &'static str)> {
     let score = |p: Part| {
         let (more, why) = match p {
             House => (200, "先有個像樣的家，才談得上別的"),
@@ -133,7 +135,7 @@ pub fn wish(t: &Taste, done: &[Part], life: Life) -> Option<(Part, &'static str)
         (more + t.fond[p as usize] as i32, why)
     };
     let era = PARTS.iter().filter(|p| !done.contains(p)).map(|p| p.era()).min()?;
-    PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().iter().all(|n| done.contains(n))).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
+    PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().iter().all(|n| done.contains(n)) && ok(*p)).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
 }
 
 /// 有這些東西的時候，整塊地該長什麼樣子。改造就是跟現在的樣子比，差哪裡就補哪裡
@@ -265,7 +267,7 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d - 2), "torch ".into()); }
     if chimney {
         // 在西邊的外牆，比屋脊高兩格
-        for h in 0..top + half + 2 { for c in [z + d / 2, z + d / 2 + 1] { set(b, (x - 1, h, c), if h % 5 == 3 { "mossy_cobblestone" } else { "cobblestone" }); } }
+        for h in 0..top + half + 2 { for c in [z + d / 2, z + d / 2 + 1] { set(b, (x - 1, h, c), if h % 5 == 3 { "andesite" } else { "cobblestone" }); } }
         for c in [z + d / 2, z + d / 2 + 1] { b.insert((x - 1, top + half + 2, c), slab("cobblestone_slab")); }
     }
 }
@@ -324,7 +326,7 @@ fn pen(t: &Taste, b: &mut Build) {
 /// 從門口往南的路，再分到田和動物那邊
 fn path(t: &Taste, b: &mut Build, porch: bool, field: bool, pen: bool) {
     let from = NORTH + t.deep + if porch { 3 } else { 0 };
-    let stone = |a: i32, c: i32| if (a * 7 + c * 5) % 4 == 0 { "mossy_cobblestone" } else { "cobblestone" };
+    let stone = |a: i32, c: i32| if (a * 7 + c * 5) % 4 == 0 { "andesite" } else { "cobblestone" };
     for c in from..SIZE - 1 { for a in t.mid() - 1..=t.mid() + 1 { set(b, (a, -1, c), stone(a, c)); } }
     for (there, far) in [(field, true), (pen, false)] {
         if !there { continue; }

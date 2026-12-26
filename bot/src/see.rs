@@ -100,7 +100,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
 
 /// 一看就是人蓋的方塊。工作台、熔爐和鵝卵石不算，bot 自己也會放。
 /// 只用原木和石頭蓋的房子認不出來
-fn made(s: BlockState) -> bool {
+pub fn made(s: BlockState) -> bool {
     static MADE: LazyLock<Vec<bool>> = LazyLock::new(|| (0..=BlockState::MAX_ID).map(|id| BlockState::try_from(id).is_ok_and(|s| {
         let k = BlockKind::from(s);
         let k = k.to_str().trim_start_matches("minecraft:");

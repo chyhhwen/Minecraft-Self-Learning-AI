@@ -481,7 +481,7 @@ fn closer(me: BlockPos, to: Vec3, way: impl Fn(BlockPos) -> Option<i32>) -> Bloc
 async fn dig(bot: &Client, fence: &Fence, column: BlockPos, kind: Block) -> Try {
     let at = find(bot, column, kind)?.ok_or("那裡沒有東西可以挖")?;
     let (had, before) = (see::bag(bot)?, block(bot, at)?);
-    break_block(bot, at).await?;
+    if kind == Block::Tree { crate::fell::whole(bot, fence, at).await?; } else { break_block(bot, at).await?; }
     let Some(item) = drops(kind).filter(|_| kind != Block::Stone || had[WOOD_PICK..=IRON_PICK] != [0; 3]) else { return Ok(()) }; // 用手挖石頭不會掉東西
     for t in 0..60 {
         if see::bag(bot)?[item] > had[item] { return Ok(()); }
@@ -1155,7 +1155,7 @@ fn find(bot: &Client, column: BlockPos, kind: Block) -> azalea::Result<Option<Bl
 }
 
 /// 打開箱子。伺服器剛好在更新背包的話，函式庫會誤以為沒打開，所以多試幾次
-pub async fn unbox(bot: &Client, at: BlockPos) -> Try<azalea::container::ContainerHandle> {
+pub async fn unbox(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::ContainerHandle> {
     face(bot, aim(bot, at, false)?.ok_or("看不到箱子")?).await?;
     let mut why = None;
     for _ in 0..4 {

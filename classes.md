@@ -38,7 +38,7 @@
 | /foila skillmode | 進入或離開技能模式，bot 用這個 |
 | /foila bind 1～8 技能 | 把技能放到技能列 |
 | /graves | 列出自己的墓碑，點一下可以免費傳送過去 |
-| /home | 回家 |
+| /home | 回家。舊家叫 `Home`，新家叫 `estate`，所以回新家是 `/home estate`。`/sethome` 不能蓋掉同名的 |
 | /menu | 首頁 |
 | /foila hub | 角色中心：屬性、職業、轉職、技能樹、重設職業、飾品 |
 | /foila class | 選職業 |

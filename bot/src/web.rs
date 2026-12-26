@@ -92,7 +92,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let rpg = crate::menu::RPG.lock().unwrap().clone();
     // 在技能模式裡伺服器才會寫法力
     let mana = crate::magic::mana(&crate::magic::BAR.lock().unwrap()).map(|m| [m.0, m.1]);
-    let home = crate::home::load().map(|h| [h.0.x, h.0.y, h.0.z]);
+    let home = crate::build::door().or(crate::home::load().map(|h| h.0)).map(|p| [p.x, p.y, p.z]);
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "most": *crate::MOST.lock().unwrap(), "mana": mana, "home": home, "food": bot.hunger()?.food, "skin": skin,

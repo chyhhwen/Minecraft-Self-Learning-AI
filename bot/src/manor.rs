@@ -1,0 +1,127 @@
+//! 搬到新家以後，回家要做的事：看房子有沒有壞、東西分類放好、照設計圖修好或加蓋、做裝備、休息，再出門。
+//! 完成過任務才會想下一樣要加什麼，而且上一樣蓋好了才想
+use crate::{act::{self, Try}, boxes, build, go, home, mood::{self, Mood}, see::{self, Fence}};
+use azalea::{WalkDirection, prelude::*};
+use azalea::registry::builtin::{BlockKind, ItemKind};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
+
+/// 上次加蓋以後完成了幾個任務
+pub static TASKS: AtomicU32 = AtomicU32::new(0);
+/// 一趟回家最多蓋幾秒：裝備齊了，和還沒齊
+const BUILD: (u64, u64) = (120, 60);
+/// 出門以後最多花幾秒砍蓋房子的木頭，和一次最多砍幾根。最少砍 8 根，免得一直跑
+const CHOP: (u64, i32) = (90, 16);
+
+/// 在新家裡把該做的做完。回傳還缺幾根原木
+pub async fn settle(bot: &Client) -> Try<i32> {
+    act::unbury(bot).await?;
+    build::inspect(bot).await?;
+    if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
+    let tasks = TASKS.load(Relaxed);
+    if tasks > 0 && let Some((what, why)) = build::plan_next(bot)? {
+        TASKS.store(0, Relaxed);
+        println!("        完成了 {tasks} 個任務，接下來加蓋：{what}。{why}");
+        mood::tell(bot, format!("接下來要蓋{what}，{why}"));
+    }
+    let logs = match prepare(bot).await { Ok(n) => n, Err(e) => { println!("        材料沒準備好：{e}"); 0 } };
+    if build::ready(bot)? {
+        let done = build::work(bot, if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
+        build::remember(bot)?;
+        if let Err(e) = done { println!("        蓋到一半：{e}"); }
+    }
+    if let Some(table) = build::table() {
+        go_to(bot, table).await?;
+        if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable && let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
+    }
+    act::mend(bot).await?;
+    Ok(logs)
+}
+/// 走到家具前面
+async fn go_to(bot: &Client, what: azalea::BlockPos) -> Try {
+    let front = what.south(1);
+    build::cross(bot, front).await?;
+    if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
+    Ok(())
+}
+
+/// 還缺幾個：柵欄、柵欄門、火把、半磚、木板、原木各要幾個，算出要先做幾片木板、幾根木棒、另外要幾根原木
+fn budget(need: impl Fn(&str) -> i32, planks: i32, sticks: i32) -> (i32, i32, i32) {
+    let crafts = (need("oak_fence") + 2) / 3;
+    let gates = need("oak_fence_gate");
+    let stick = crafts * 2 + gates * 4 + (need("torch") + 3) / 4;
+    let short = (stick - sticks).max(0);
+    let plank = crafts * 4 + gates * 2 + need("oak_planks") + (short + 3) / 4 * 2;
+    (plank, stick, need("oak_log") + ((plank - planks).max(0) + 3) / 4)
+}
+
+/// 從箱子拿材料，做得出來的先做好。回傳還缺幾根原木
+async fn prepare(bot: &Client) -> Try<i32> {
+    let need = build::lacking(bot)?;
+    if need.is_empty() { return Ok(0); }
+    println!("        還缺：{}", need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
+    let all = build::boxes(bot)?.unwrap_or_default();
+    let of = |k: ItemKind| act::count(bot, &vec![k].into());
+    let raw = ["oak_log", "oak_planks", "stick", "coal", "charcoal", "cobblestone"];
+    for k in need.keys().map(|k| k.as_str()).chain(raw.into_iter().filter(|k| !need.contains_key(*k))) {
+        if boxes::holds(k) > 0 && let Err(e) = boxes::take(bot, &all, k).await { println!("        拿不出 {k}：{e}"); }
+    }
+    let need = build::lacking(bot)?;
+    // 原木和木板要算總共要放幾個，不然會把留給柱子的原木也做成木板
+    let posts = build::needing(bot, "oak_log")?;
+    let boards = build::needing(bot, "oak_planks")?;
+    let n = |k: &str| match k { "oak_log" => posts, "oak_planks" => boards, _ => need.get(k).copied().unwrap_or(0) };
+    let (plank, stick, logs) = budget(n, of(ItemKind::OakPlanks)?, of(ItemKind::Stick)?);
+    let had = of(ItemKind::OakLog)?;
+    if let Some(table) = build::table() && plank + stick + n("cobblestone_slab") > 0 {
+        go_to(bot, table).await?;
+        // 要直接拿來蓋的原木留著，其他的才做成木板
+        let planks = plank.min(of(ItemKind::OakPlanks)? + (had - n("oak_log")).max(0) * 4);
+        for (k, want) in [("oak_planks", planks), ("stick", stick), ("oak_fence_gate", n("oak_fence_gate")), ("oak_fence", n("oak_fence")), ("torch", n("torch")), ("cobblestone_slab", n("cobblestone_slab"))] {
+            let Ok(kind) = k.parse::<ItemKind>() else { continue };
+            // lacking 是還缺的，加上已經有的才是要做到幾個
+            let goal = if ["oak_planks", "stick"].contains(&k) { want } else if want > 0 { of(kind)? + want } else { 0 };
+            if goal > of(kind)? && let Err(e) = build::make(bot, k, goal).await { println!("        {k} 沒做夠：{e}"); }
+        }
+    }
+    Ok((logs - had).max(0))
+}
+
+/// 出門以後順便砍蓋房子要的木頭。裝備齊了才砍
+pub async fn chop(bot: &Client, logs: i32) -> Try {
+    if logs <= 0 || !act::lacks(bot)?.is_empty() { return Ok(()); }
+    let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+    let want = act::count(bot, &vec![ItemKind::OakLog].into())? + logs.clamp(8, CHOP.1);
+    println!("        蓋房子還缺 {logs} 根原木，先砍到身上有 {want} 根");
+    mood::tell(bot, format!("還缺 {logs} 根木頭，去砍一點"));
+    match tokio::time::timeout(Duration::from_secs(CHOP.0), home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, want)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => println!("        沒砍夠：{e}"),
+        Err(_) => println!("        砍了 {} 秒，剩下的下次再砍", CHOP.0),
+    }
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    act::halt(bot, see::block_at(bot.position()?)).await.or(Ok(())) // 斜坡上停不穩沒關係
+}
+
+/// 房子的樣子跟上次離開時比：多壞了 n 塊、變高、被換掉
+pub fn react(bot: &Client, broken: usize, taller: i32, changed: usize) {
+    if broken >= 150 { println!("        家不見了，少了 {broken} 塊"); mood::say(bot, Mood::Gone); }
+    else if broken > 0 { println!("        家破了 {broken} 塊"); mood::say(bot, Mood::Broken); }
+    if taller > 0 { println!("        屋頂上面多了東西，高了 {taller} 格"); mood::say(bot, Mood::Taller); }
+    if changed > 0 { println!("        有 {changed} 塊被換成別的，或放了別人的箱子，不拆"); mood::say(bot, Mood::Changed); }
+    if broken == 0 && taller == 0 && changed == 0 { mood::say(bot, Mood::Home); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn counts_the_wood() {
+        // 養動物的柵欄：39 個柵欄、2 個門、6 根原木、6 支火把
+        let need = |k: &str| match k { "oak_fence" => 39, "oak_fence_gate" => 2, "oak_log" => 6, "torch" => 6, _ => 0 };
+        assert_eq!(budget(need, 0, 0), (74, 36, 25));
+        assert_eq!(budget(need, 200, 64).2, 6, "木板夠了，只要柱子用的原木");
+        assert_eq!(budget(|_| 0, 0, 0), (0, 0, 0));
+    }
+}

@@ -261,6 +261,15 @@ pub fn think(bot: &Client, doing: &str) {
     *said = Some((Instant::now(), line));
 }
 
+/// 直接講一句，例如接下來想蓋什麼
+pub fn tell(bot: &Client, line: String) {
+    let line = with_mood(line, feeling(bot));
+    println!("        說：{line}");
+    *MIND.lock().unwrap() = line.clone();
+    *SAID.lock().unwrap() = Some((Instant::now(), line.clone()));
+    bot.chat(format!("OS：{line}"));
+}
+
 pub fn say(bot: &Client, mood: Mood) {
     if !crate::playing() && !crate::menu::asked().is_some_and(|a| a.iter().any(|w| w == "visit")) { return; }
     let mut last = LAST.lock().unwrap();

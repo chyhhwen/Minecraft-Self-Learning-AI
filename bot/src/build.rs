@@ -98,16 +98,25 @@ fn inner(plan: &Plan, (x, y, z): (i32, i32, i32)) -> bool {
 }
 /// 還差哪些：要清掉的和要放的，照順序。先拆，再從下往上放；屋頂從西往東一排一排封，才有地方站；
 /// 門最後裝，不然自己進不去。只給同一個階段的，前面的沒做完不能先做後面的
+#[cfg(test)]
 fn todo(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Plan, from: BlockPos) -> Vec<(BlockPos, Need)> { stage(queue(at, plan, from)) }
 fn stage(all: Vec<(i32, BlockPos, Need)>) -> Vec<(BlockPos, Need)> {
     let Some(first) = all.first().map(|a| a.0) else { return vec![] };
     all.into_iter().take_while(|a| if first < -1 { a.0 < -1 } else if first == -1 { a.0 == -1 } else { a.0 <= first + 1 }).map(|a| (a.1, a.2)).collect()
 }
+/// 別人放的，不拆：裝東西的箱子、設計圖上沒有的材料、拆不掉的方塊。屋裡空的地方多出來的擋路，要清掉
+fn foreign(have: BlockState, want: &str, ours: &HashSet<&str>) -> bool {
+    let k = BlockKind::from(have).to_str().trim_start_matches("minecraft:");
+    if have.is_air() || k == kind(want) { return false; }
+    act::solid(have) || ["chest", "barrel", "shulker_box", "hopper"].iter().any(|w| k.ends_with(w)) || kind(want) != "air" && see::made(have) && !ours.contains(k)
+}
 fn queue(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Plan, from: BlockPos) -> Vec<(i32, BlockPos, Need)> {
+    let ours: HashSet<&str> = plan.values().map(|w| kind(w)).collect();
     let mut all: Vec<(i32, BlockPos, Need)> = plan.iter().filter(|(_, w)| !skip(w)).filter_map(|(&(x, y, z), want)| {
         let p = from + BlockPos::new(x, y, z);
         let have = at(p)?;
         if fits(have, want) || want == "air" && have.is_air() { return None; }
+        if foreign(have, want, &ours) { return None; }
         // 上面已經有牆壓著的地基，看不到也碰不到，原本的土留著就好
         if y == -1 && plan.contains_key(&(x, 0, z)) && at(p.up(1)).is_some_and(|s| s.is_collision_shape_full()) { return None; }
         let need = if have.is_air() { Need::Put } else { Need::Clear };
@@ -293,17 +302,104 @@ pub async fn leave(bot: &Client) -> Try<bool> {
     cross(bot, site.from).await
 }
 
+/// 主屋蓋好了的話，大門在哪裡
+pub fn door() -> Option<BlockPos> {
+    let site = Site::load().filter(|s| s.done.contains(&Part::House))?;
+    let (x, y, z) = estate::entry(&Taste::new(site.seed, site.east));
+    Some(site.from + BlockPos::new(x, y, z))
+}
+/// 新家的工作台，在分類箱西邊兩格
+pub fn table() -> Option<BlockPos> {
+    let site = Site::load().filter(|s| s.done.contains(&Part::House))?;
+    let (x, y, z) = estate::boxes(&Taste::new(site.seed, site.east))[0];
+    Some(site.from + BlockPos::new(x + estate::CORE.0 - 2, y, z + estate::CORE.1))
+}
+pub fn indoors(p: BlockPos) -> bool {
+    Site::load().filter(|s| s.done.contains(&Part::House)).is_some_and(|s| { let d = p - s.from; estate::indoors(&Taste::new(s.seed, s.east), (d.x, d.y, d.z)) })
+}
+
+/// 上次離開時還差幾件，用來看出房子有沒有被弄壞
+const LEFT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/left.txt");
+/// 畫好的領地：西北角底下和東南角上面的 x y z
+const CLAIM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/claim.txt");
+/// 自己會蓋的。大田還不會灌水翻土，外圍籬笆會把自己關住，附魔區要黑曜石，都還不行
+const AUTO: [Part; 5] = [Part::Path, Part::Pen, Part::Lamps, Part::Chimney, Part::Garden];
+/// 平常拿不到或還不會做的，缺了也算蓋好，有了再補
+fn rare(k: &str) -> bool { ["_leaves", "hay_block", "glass"].iter().any(|w| k.contains(w)) || ["poppy", "dandelion", "cornflower", "pink_tulip", "azure_bluet", "oxeye_daisy", "allium", "peony", "rose_bush", "lilac"].contains(&k) }
+/// 加上 p 以後會動到的方塊，全部都在領地裡嗎
+fn within(site: &Site, p: Part, claim: [i32; 6]) -> bool {
+    let (t, old) = (Taste::new(site.seed, site.east), site.plan());
+    let new = estate::design(&t, &site.done.iter().copied().chain([p]).collect::<Vec<_>>());
+    new.iter().filter(|(k, v)| old.get(k) != Some(v)).all(|(&(x, y, z), _)| { let q = site.from + BlockPos::new(x, y, z); (claim[0]..=claim[3]).contains(&q.x) && (claim[1]..=claim[4]).contains(&q.y) && (claim[2]..=claim[5]).contains(&q.z) })
+}
+fn gone(bot: &Client, site: &Site) -> azalea::Result<BTreeMap<String, i32>> {
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(short(|p| world.get_block_state(p), &site.plan(), site.from))
+}
+/// 上一樣蓋好了的話，挑下一樣記下來。回傳名字和為什麼
+pub fn plan_next(bot: &Client) -> Try<Option<(&'static str, &'static str)>> {
+    let Some(mut site) = Site::load() else { return Ok(None) };
+    if gone(bot, &site)?.keys().any(|k| !rare(k)) { return Ok(None); }
+    let n: Vec<i32> = std::fs::read_to_string(CLAIM).unwrap_or_default().split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    let Ok(claim) = <[i32; 6]>::try_from(n) else { return Err("不知道領地多大，不加蓋".into()) };
+    let life = Life { food: act::count(bot, &act::food())?, gems: have(bot, ItemKind::Diamond)?, died: false };
+    let Some((p, why)) = estate::wish_from(&Taste::new(site.seed, site.east), &site.done, life, |p| AUTO.contains(&p) && within(&site, p, claim)) else { return Ok(None) };
+    site.done.push(p);
+    site.save()?;
+    remember(bot)?;
+    Ok(Some((p.name(), why)))
+}
+/// 扣掉身上有的，還缺什麼材料。平常拿不到的不算
+pub fn lacking(bot: &Client) -> Try<BTreeMap<String, i32>> {
+    let Some(site) = Site::load() else { return Ok(BTreeMap::new()) };
+    let mut all = BTreeMap::new();
+    for (k, n) in gone(bot, &site)? {
+        let left = n - item(&k).map_or(Ok(0), |i| have(bot, i))?;
+        if left > 0 && (!rare(&k) || crate::boxes::holds(&k) > 0) { all.insert(k, left); }
+    }
+    Ok(all)
+}
+/// 這種材料總共還要放幾個，不管身上有沒有
+pub fn needing(bot: &Client, k: &str) -> Try<i32> { let Some(site) = Site::load() else { return Ok(0) }; Ok(gone(bot, &site)?.get(k).copied().unwrap_or(0)) }
+/// 有沒有現在就能蓋的
+pub fn ready(bot: &Client) -> Try<bool> {
+    let Some(site) = Site::load() else { return Ok(false) };
+    for k in gone(bot, &site)?.keys() { if let Some(i) = item(k) && have(bot, i)? > 0 { return Ok(true); } }
+    Ok(false)
+}
+/// 記下現在還差幾件，下次回家少得更多就是被弄壞了
+pub fn remember(bot: &Client) -> Try { let Some(site) = Site::load() else { return Ok(()) }; let n: i32 = gone(bot, &site)?.values().sum(); Ok(std::fs::write(LEFT, format!("{n}\n"))?) }
+/// 房子跟上次離開時一樣嗎，有變就講出來
+pub async fn inspect(bot: &Client) -> Try {
+    let Some(site) = Site::load() else { return Ok(()) };
+    let last = std::fs::read_to_string(LEFT).ok().and_then(|s| s.trim().parse::<i32>().ok());
+    let count = || Try::Ok(gone(bot, &site)?.values().sum::<i32>());
+    let mut now = count()?;
+    // 可能只是還沒收到，等 3 秒再看一次才算數
+    if last.is_some_and(|l| now > l) { bot.wait_ticks(60).await; now = count()?; }
+    let (taller, changed) = {
+        let (plan, world) = (site.plan(), bot.world()?);
+        let world = world.read();
+        looks(|p| world.get_block_state(p), &plan, &Taste::new(site.seed, site.east), site.from)
+    };
+    crate::manor::react(bot, last.map_or(0, |l| (now - l).max(0)) as usize, taller, changed);
+    remember(bot)
+}
+/// 主屋上面多蓋了幾格高，和有幾塊是別人放的。長出來的樹不算，煙囪在屋子外面也不算
+fn looks(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Plan, t: &Taste, from: BlockPos) -> (i32, usize) {
+    let mut roof: HashMap<(i32, i32), i32> = HashMap::new();
+    for (&(x, y, z), w) in plan { if w != "air" && estate::indoors(t, (x, 0, z)) { let top = roof.entry((x, z)).or_insert(y); *top = y.max(*top); } }
+    let there = |x: i32, y: i32, z: i32| at(from + BlockPos::new(x, y, z)).is_some_and(|s| !s.is_air() && !s.is_collision_shape_empty() && !BlockKind::from(s).to_str().ends_with("_log") && !BlockKind::from(s).to_str().ends_with("_leaves"));
+    let taller = roof.iter().map(|(&(x, z), &y)| (1..=40).take_while(|&n| there(x, y + n, z)).count()).max().unwrap_or(0) as i32;
+    let ours: HashSet<&str> = plan.values().map(|w| kind(w)).collect();
+    (taller, plan.iter().filter(|(_, w)| !skip(w)).filter(|(k, w)| at(from + BlockPos::new(k.0, k.1, k.2)).is_some_and(|s| foreign(s, w, &ours))).count())
+}
+
 /// 接下來想加什麼，記下來，印出還缺什麼材料
 pub fn choose(bot: &Client) -> Try {
-    let mut site = Site::load().ok_or("還沒選地")?;
-    let gone = short(|p| bot.world().ok()?.read().get_block_state(p), &site.plan(), site.from);
-    if gone.is_empty() || site.done.is_empty() {
-        let life = Life { food: act::count(bot, &act::food())?, gems: have(bot, ItemKind::Diamond)?, died: false };
-        let Some((p, why)) = estate::wish(&Taste::new(site.seed, site.east), &site.done, life) else { println!("  全部都蓋好了"); return Ok(()) };
-        println!("  想加：{}。{why}", p.name());
-        site.done.push(p);
-        site.save()?;
-    }
+    if let Some((what, why)) = plan_next(bot)? { println!("  想加：{what}。{why}"); }
+    let site = Site::load().ok_or("還沒選地")?;
     let need = short(|p| bot.world().ok()?.read().get_block_state(p), &site.plan(), site.from);
     for (k, n) in need { println!("  要 {k} {n} 個，身上有 {}", item(&k).map_or(Ok(0), |i| have(bot, i))?); }
     Ok(())
@@ -320,7 +416,7 @@ pub async fn make(bot: &Client, what: &str, want: i32) -> Try {
     // 2×2 做得出來的就用背包做，在工作台做這些會拿不到
     let table = if k == ItemKind::Stick || k == ItemKind::Torch || k == ItemKind::CraftingTable || what.ends_with("_planks") { None } else { table };
     let mut miss = 0; // 伺服器慢的時候會沒拿到，最多連續試 4 次
-    while have(bot, k)? < want { match act::craft(bot, k, table).await { Ok(()) => miss = 0, Err(e) if miss >= 3 => return Err(e), Err(_) => { miss += 1; bot.wait_ticks(20).await; } } }
+    while have(bot, k)? < want { match act::craft(bot, k, table).await { Ok(()) => miss = 0, Err(e) if miss >= 3 || e.to_string().contains("Missing ingredients") => return Err(e), Err(_) => { miss += 1; bot.wait_ticks(20).await; } } }
     println!("  {what} 有 {} 個", have(bot, k)?);
     Ok(())
 }
@@ -378,7 +474,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let begin = std::time::Instant::now();
     let want = |p: BlockPos| wanted(&plan, from, p).to_string();
     let (mut bad, mut fails): (HashSet<(Perch, BlockPos)>, HashMap<BlockPos, i32>) = Default::default();
-    let (mut did, mut open) = (0, false);
+    let (mut did, mut open, mut sides) = (0, false, 0);
     // 現在放不到、先跳過的。有進展以後再回頭試
     let (mut later, mut since): (HashSet<BlockPos>, i32) = (HashSet::new(), 0);
     loop {
@@ -410,9 +506,18 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
                 continue;
             }
             if !later.is_empty() && did > since { since = did; later.clear(); bad.clear(); continue; }
-            // 門擋住就先拆
+            // 剩的在門的另一邊，就走過去。兩邊都試過才算了
+            if !later.is_empty() && sides < 2 && let Some(door) = door() && BlockKind::from(act::block(bot, door)?) == BlockKind::OakDoor {
+                sides += 1;
+                cross(bot, if indoors(me) { door.south(2) } else { door.north(2) }).await?;
+                later.clear();
+                bad.clear();
+                continue;
+            }
+            // 大門還沒裝的時候，門擋住就先拆
             let shut = { let world = bot.world()?; let world = world.read(); doors(|p| world.get_block_state(p), &plan, from) };
-            if total > 0 && !open && !shut.is_empty() { open = true; later.clear(); for p in shut { if let Err(e) = act::break_block(bot, p).await { println!("        門拆不下來：{e}"); } } continue; }
+            let walk = match door() { Some(d) => BlockKind::from(act::block(bot, d)?) == BlockKind::OakDoor, None => false };
+            if !walk && !later.is_empty() && !open && !shut.is_empty() { open = true; later.clear(); for p in shut { if let Err(e) = act::break_block(bot, p).await { println!("        門拆不下來：{e}"); } } continue; }
             println!("        能做的都做了，做了 {did} 件，還剩 {total} 件");
             for (p, need) in queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from).into_iter().take(8).map(|a| (a.1, a.2)) { println!("          還沒做：{need:?} {} {} {} {}，試了 {} 次", p.x, p.y, p.z, want(p), fails.get(&p).unwrap_or(&0)); }
             return Ok(total);
@@ -499,6 +604,36 @@ mod tests {
         panic!("蓋不完");
     }
     /// 莊園的每一樣都照順序蓋上去，每一塊都放得到，方向也對
+    /// 真的那塊地：自己會加的五樣都在領地裡，二樓太高、大田以外的時代在外面
+    #[test]
+    fn stays_in_the_claim() {
+        let site = Site { from: BlockPos::new(-342, 64, -80), seed: 2, east: true, done: vec![Part::House, Part::Path, Part::Pen, Part::Chimney] };
+        let claim = [-314, 57, -55, -274, 75, -15];
+        assert!(AUTO.iter().all(|&p| within(&site, p, claim)));
+        assert!(!within(&site, Part::Upper, claim) && !within(&site, Part::Avenue, claim));
+    }
+    /// 別人放的箱子和換過的牆不拆，屋頂上多蓋的看得出來，多出來的石頭會清掉
+    #[test]
+    fn notices_changes() {
+        let (_near, chunks) = meadow();
+        let (t, from) = (Taste::new(2, true), BlockPos::new(5, 70, 5));
+        let plan = estate::design(&t, &[Part::House]);
+        for (&(x, y, z), w) in &plan { if let Some(s) = estate::state(w) { chunks.set_block_state(from + BlockPos::new(x, y, z), s); } }
+        let at = |p| chunks.get_block_state(p);
+        assert_eq!(looks(at, &plan, &t, from), (0, 0));
+        let left = todo(at, &plan, from).len();
+        let inside = |x: i32, y: i32| { let (a, _, c) = estate::entry(&t); from + BlockPos::new(a + x, y, c - 3) };
+        let put = |p, k: BlockKind| { chunks.set_block_state(p, k.into()); };
+        put(inside(0, 0), BlockKind::Chest);
+        let (x, y, z) = *plan.iter().find(|(_, w)| kind(w) == "oak_planks").unwrap().0;
+        put(from + BlockPos::new(x, y, z), BlockKind::RedWool);
+        assert_eq!((looks(at, &plan, &t, from), todo(at, &plan, from).len()), ((0, 2), left));
+        put(inside(1, 0), BlockKind::Stone);
+        assert!(todo(at, &plan, from).contains(&(inside(1, 0), Need::Clear)));
+        let top = (0..30).rev().find(|&y| !at(inside(0, y)).unwrap().is_air()).unwrap();
+        for n in 1..=3 { put(inside(0, top + n), BlockKind::Stone); }
+        assert_eq!(looks(at, &plan, &t, from).0, 3);
+    }
     /// 分類箱算出來的位置，在整張設計圖上真的是箱子
     #[test]
     fn finds_the_boxes() {
