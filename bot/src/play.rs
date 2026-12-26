@@ -3,7 +3,7 @@ use crate::{Log, State, TICKS, act, farm::{Farmer, Next}, online, see};
 use azalea::prelude::*;
 use azalea::registry::builtin::ItemKind;
 use mc_self_learn::{net::Net, ppo::sample, rng::Rng, task::{self, Near, TASK_NAMES}, world::*};
-use std::{collections::BTreeMap, sync::atomic::Ordering::Relaxed, time::{Duration, Instant, SystemTime}};
+use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::Ordering::Relaxed, time::{Duration, Instant, SystemTime}};
 
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 /// 試過不行的格子要避開幾步
@@ -51,6 +51,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut job = None; // 正在做的任務，和最多再做幾步
     let (mut prepare, mut farmer) = (PREPARE, Farmer::new());
     state.0.lock().unwrap().fence.farms = farmer.farms.clone();
+    let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
         // 肉和麵包，餓了就吃
@@ -93,7 +94,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         }
         // 可能是別人的東西：帶著會弄丟，成績也不準，所以不玩了
         let now = crate::bag(bot)?;
-        if let Some((what, n)) = gift(&all, &now) { return Err(format!("背包突然多了 {n} 個 {what}，不是自己拿到的，先離線").into()); }
+        if let Some((what, n)) = gift(&all, &now).filter(|g| !thrown.contains(g.0)) { return Err(format!("背包突然多了 {n} 個 {what}，不是自己拿到的，先離線").into()); }
         all = now;
         {
             let mut log = state.0.lock().unwrap();
@@ -106,6 +107,16 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 剛剛沒做成的先不要再試，換一個
         let can = w.legal() & !act::cannot(bot, &w)? & !no;
         // 鐵錠夠就先做鐵甲、鐵劍、盾牌和水桶，做好才照 AI 選的玩。有怪物就先不做
+        // 背包快滿就丟垃圾。丟了可能又撿回來，所以隔 20 步才再丟
+        if step >= tidied && w.foes.is_empty() && float.is_none() {
+            let junk = act::tidy(bot, &w, me).await?;
+            if !junk.is_empty() {
+                println!("        背包快滿了，丟掉 {}", junk.join("、"));
+                thrown.extend(junk);
+                tidied = step + 20;
+                continue;
+            }
+        }
         let (mut bench, mut why) = (None, "準備裝備");
         if prepare > 0 && w.foes.is_empty() && float.is_none() {
             match act::wear(bot, me).await {

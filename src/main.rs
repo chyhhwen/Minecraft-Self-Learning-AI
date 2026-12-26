@@ -11,7 +11,7 @@ fn main() -> std::io::Result<()> {
         Some("eval") => eval(num(2, 300)),
         Some("replay") => replay(num(2, 0)),
         _ => {
-            println!("train [百萬步=20] [種子=1]  從零開始練（會先備份舊模型）");
+            println!("train [百萬步=20] [種子=1]  從零開始練（會先備份舊模型），練完產生 runs/replay.html");
             println!("eval [場數=300]            跟亂按的比較");
             println!("replay [世界編號=0]        產生 runs/replay.html");
             Ok(())
@@ -39,7 +39,7 @@ fn train(millions: u64, seed: u64) -> std::io::Result<()> {
         n.save(MODEL).expect("模型存檔失敗");
         fs::write("runs/log.csv", &csv).expect("紀錄存檔失敗");
     });
-    Ok(())
+    replay(0)
 }
 
 fn eval(games: u64) -> std::io::Result<()> {

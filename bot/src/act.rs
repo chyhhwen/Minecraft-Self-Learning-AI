@@ -7,7 +7,7 @@ use azalea::core::direction::Direction;
 use azalea::ecs::query::With;
 use azalea::entity::{LookDirection, metadata::{Item, ItemItem}};
 use azalea::interact::pick::pick_block;
-use azalea::inventory::{Menu, Player};
+use azalea::inventory::{Menu, Player, operations::ThrowClick};
 use azalea::mining::StopMiningBlockEvent;
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
@@ -91,6 +91,39 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
         n += 1;
     }
     Ok(n)
+}
+
+/// 背包快滿的時候可以丟掉哪幾格：用不到的石頭和雜物，還有留夠了以後多的鵝卵石和土。不在名單上的都不丟
+fn rubbish(slots: &[(ItemKind, i32)]) -> Vec<usize> {
+    use ItemKind::*;
+    if slots.iter().filter(|s| s.1 == 0).count() >= ROOM { return vec![]; }
+    let (mut stone, mut soil) = (0, 0);
+    slots.iter().enumerate().filter(|&(_, &(k, n))| n > 0 && match see::item(k) {
+        Some(COBBLE) => { stone += n; stone - n >= 128 }
+        Some(DIRT) => { soil += n; soil - n >= 64 }
+        _ => matches!(k, Andesite | Diorite | Granite | Tuff | Calcite | Gravel | Flint | Sand | RedSand | ClayBall | LeafLitter | Feather | Egg | Leather
+            | OakSapling | BirchSapling | SpruceSapling | JungleSapling | AcaciaSapling | DarkOakSapling | CherrySapling | RottenFlesh | PoisonousPotato),
+    }).map(|(i, _)| i).collect()
+}
+/// 背包至少要空幾格，不然合成和撿東西都會失敗
+const ROOM: usize = 4;
+
+/// 背包快滿了就把垃圾往背後丟，回傳丟了哪幾種
+pub async fn tidy(bot: &Client, w: &World, me: BlockPos) -> Try<Vec<&'static str>> {
+    let menu = bot.menu()?;
+    let slots: Vec<usize> = menu.player_slots_range().collect();
+    let junk = rubbish(&slots.iter().map(|&i| menu.slot(i).map_or((ItemKind::Air, 0), |s| (s.kind(), s.count()))).collect::<Vec<_>>());
+    if junk.is_empty() { return Ok(vec![]); }
+    halt(bot, me).await?;
+    let now = bot.direction()?;
+    bot.set_direction(YAW[w.dir] + 180., -20.);
+    bot.wait_ticks(2).await;
+    let names = junk.iter().filter_map(|&n| menu.slot(slots[n])).map(|s| s.kind().to_str().trim_start_matches("minecraft:")).collect();
+    let bag = bot.open_inventory()?;
+    for n in junk { bag.click(ThrowClick::All { slot: slots[n] as u16 }); }
+    bot.wait_ticks(5).await;
+    bot.set_direction(now.y_rot(), now.x_rot());
+    Ok(names)
 }
 
 /// 做動作 a。w 是 AI 選的當下看到的樣子，me 是那時站的格子
@@ -739,6 +772,18 @@ pub mod tests {
         let mut at: Vec<_> = GEAR.iter().filter_map(|g| worn_at(g.0)).collect();
         at.sort();
         assert_eq!(at, Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).collect::<Vec<_>>());
+    }
+
+    /// 只丟垃圾，而且背包快滿才丟。鑽石、鐵錠、工具、種子、吃的都要留著
+    #[test]
+    fn throws_away_only_rubbish() {
+        use ItemKind::*;
+        // 真的發生過：36 格全滿，木板做不出來
+        let mut bag = vec![(Andesite, 64), (Andesite, 22), (Granite, 60), (Diamond, 64), (IronIngot, 64), (WheatSeeds, 6), (Beef, 2), (IronSword, 1), (Bucket, 1), (StonePickaxe, 1), (OakLog, 3), (GrayConcrete, 1), (Dirt, 5)];
+        bag.extend([(Cobblestone, 64); 4]);
+        assert_eq!(rubbish(&bag), [0, 1, 2, 15, 16]);
+        bag.extend([(Air, 0); ROOM]);
+        assert!(rubbish(&bag).is_empty(), "還有空位");
     }
 
     /// AI 只數原木、木板、石頭的總數，所以算進去的每一種，配方都要真的收
