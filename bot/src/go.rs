@@ -163,15 +163,22 @@ fn leg(me: BlockPos, to: BlockPos, turn: f64, far: f64) -> BlockPos {
     me + BlockPos::new((a.cos() * far).round() as i32, 0, (a.sin() * far).round() as i32)
 }
 
+/// 柵欄有一格半高，跳不上去，當成仙人掌繞開；打開的柵欄門走得過去，當成空的。真的發生過：一直在自己的柵欄門口跳
+fn railing(s: BlockState) -> BlockState {
+    let k = BlockKind::from(s).to_str();
+    if k.ends_with("_fence_gate") && s.is_collision_shape_empty() { BlockState::AIR } else if k.ends_with("_fence") || k.ends_with("_fence_gate") || k.ends_with("_wall") { BlockKind::Cactus.into() } else { s }
+}
 /// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
-pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try {
+pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try { hop_by(bot, fence, to, most, 0).await }
+/// 同上，走到離 to 這麼多格以內就好
+pub async fn hop_by(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> act::Try {
     let me = see::block_at(bot.position()?);
     let path = {
         let world = bot.world()?;
         let world = world.read();
-        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
+        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p).map(railing) };
         // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
-        plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| p == to).ok_or("找不到路")?
+        plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by).ok_or("找不到路")?
     };
     let did = follow(bot, &path[..most.min(path.len())], false).await;
     bot.walk(WalkDirection::None);

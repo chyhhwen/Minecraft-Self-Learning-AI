@@ -312,6 +312,7 @@ fn field(b: &mut Build, x: i32, z: i32, post: &str) {
     } }
 }
 /// 養動物的地方：一圈籬笆，中間隔開，牛和羊分兩邊，都有門
+/// 柱子要兩格高。真的發生過：只有一格，雞從轉角的柱子上面翻出去
 fn pen(t: &Taste, b: &mut Build) {
     let (w, d) = (13, 9);
     let (x, z) = (t.side(false, w), 26);
@@ -320,8 +321,9 @@ fn pen(t: &Taste, b: &mut Build) {
     for (a, c) in gates { b.insert((a, 0, c), "oak_fence_gate facing=north,in_wall=false,open=false,powered=false".into()); }
     let cells = rim(x, z, w, d).chain((z + 1..z + d - 1).map(|c| (mid, c))).filter(|c| !gates.contains(c)).map(|(a, c)| (a, 0, c)).collect();
     connect(b, cells, "oak_fence", false);
-    for a in [x, mid, x + w - 1] { for c in [z, z + d - 1] { b.insert((a, 0, c), log(t.post, 'y')); b.insert((a, 1, c), "torch ".into()); } }
-    for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d - 2), "hay_block axis=y".into()); }
+    for a in [x, mid, x + w - 1] { for c in [z, z + d - 1] { for h in 0..2 { b.insert((a, h, c), log(t.post, 'y')); } b.insert((a, 2, c), "torch ".into()); } }
+    // 乾草放在柵欄外面，放裡面動物會踩著跳出去
+    for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d), "hay_block axis=y".into()); }
 }
 /// 從門口往南的路，再分到田和動物那邊
 fn path(t: &Taste, b: &mut Build, porch: bool, field: bool, pen: bool) {

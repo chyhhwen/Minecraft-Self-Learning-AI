@@ -2,12 +2,13 @@
 //! 只在裝備齊、沒有怪物的時候做。別人家旁邊的動物不碰
 use crate::{act::{self, Try}, build, go, home, see::{self, Fence}};
 use azalea::entity::EntityKindComponent;
+use azalea::physics::collision::BlockWithShape;
 use azalea::{BlockPos, EntityRef, prelude::*};
 use azalea::registry::builtin::{EntityKind, ItemKind};
 use std::time::Duration;
 
 /// 離柵欄多遠以內的動物才去引
-const REACH: i32 = 40;
+const REACH: i32 = 100;
 /// 一格柵欄最多養幾隻大的
 const FULL: usize = 6;
 /// 養到幾隻大的，缺吃的時候才拿一隻
@@ -25,13 +26,18 @@ fn feed(k: EntityKind) -> Option<ItemKind> {
     }
 }
 
-/// 柵欄的一格，從門那格算：門在北邊正中間，裡面 5 格寬 7 格深
-#[derive(Clone, Copy)]
-struct Pen(BlockPos);
+/// 柵欄的一格，從門那格算：門在北邊正中間，裡面 5 格寬 7 格深。後面的數字是門外的地比門高幾格
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pen(BlockPos, i32);
 impl Pen {
+    /// 看四周的地形決定能不能用。蓋在斜坡上的話，門外的地可能高一格；裡面的地比門高，柵欄就關不住動物，不用
+    fn new(gate: BlockPos, clear: impl Fn(BlockPos) -> bool) -> Option<Pen> {
+        if !(1..=6).all(|z| clear(gate.south(z)) && clear(gate.south(z).up(1))) { return None; }
+        (0..=1).find(|&y| (0..2).all(|h| clear(gate.north(1).up(y + h)))).map(|y| Pen(gate, y))
+    }
     fn holds(&self, p: BlockPos) -> bool { let d = p - self.0; d.x.abs() <= 2 && (1..=7).contains(&d.z) && (-1..=2).contains(&d.y) }
     /// 門外、門內、最裡面
-    fn out(&self) -> BlockPos { self.0.north(1) }
+    fn out(&self) -> BlockPos { self.0.north(1).up(self.1) }
     fn step(&self) -> BlockPos { self.0.south(1) }
     fn deep(&self) -> BlockPos { self.0.south(6) }
 }
@@ -65,7 +71,12 @@ impl Rancher {
     pub async fn step(&mut self, bot: &Client, fence: &Fence, now: u32) -> Try<bool> {
         if now < self.next { return Ok(false); }
         self.next = now + 1200;
-        let pens: Vec<Pen> = build::gates(bot)?.into_iter().take(2).map(Pen).collect();
+        let pens: Vec<Pen> = {
+            let gates = build::gates(bot)?;
+            let world = bot.world()?;
+            let world = world.read();
+            gates.into_iter().filter_map(|g| Pen::new(g, |p| world.get_block_state(p).is_some_and(|s| see::solid(s).is_none()))).take(2).collect()
+        };
         let me = see::block_at(bot.position()?);
         if pens.is_empty() || far(me, pens[0].0) > REACH { return Ok(false); }
         let all: Vec<(EntityRef, EntityKind, BlockPos)> = see::animals(bot)?.into_iter().filter_map(|e| { let k = **e.get_component::<EntityKindComponent>()?; let p = see::block_at(e.position().ok()?); Some((e, k, p)) }).collect();
@@ -75,7 +86,7 @@ impl Rancher {
             for a in all.iter().filter(|a| far(a.2, pens[0].0) <= REACH) { b.extend(see::theirs(see::buildings(|p| world.get_block_state(p), a.2, 0, &fence.farms), fence)); }
             b.retain(|p| !land.as_ref().is_some_and(|l| l.holds(*p)));
             b };
-        let wild: Vec<&(EntityRef, EntityKind, BlockPos)> = all.iter().filter(|a| !pens.iter().any(|p| p.holds(a.2)) && far(a.2, pens[0].0) <= REACH && (a.2.y - pens[0].0.y).abs() <= 6 && !see::close(a.2, &built)).collect();
+        let wild: Vec<&(EntityRef, EntityKind, BlockPos)> = all.iter().filter(|a| !pens.iter().any(|p| p.holds(a.2)) && far(a.2, pens[0].0) <= REACH && (a.2.y - pens[0].0.y).abs() <= 12 && !see::close(a.2, &built)).collect();
         let ready: Vec<bool> = (0..pens.len()).map(|i| now >= self.fed[i]).collect();
         let feeds = |k| feed(k).and_then(|f| act::count(bot, &f.into()).ok()).unwrap_or(0);
         let Some(job) = decide(&inside, &ready, &wild.iter().map(|a| a.1).collect::<Vec<_>>(), feeds, !act::has_food(bot)) else { return Ok(false) };
@@ -95,9 +106,16 @@ impl Rancher {
                 Job::Cull(_) => { enter(bot, fence, pen).await?; let a = all.iter().find(|a| pen.holds(a.2)).ok_or("動物走了")?; act::hunt(bot, fence, see::block_at(a.0.position()?)).await }
             }
         };
-        let did = tokio::time::timeout(Duration::from_secs(90), work).await.unwrap_or_else(|_| Err("90 秒內沒做完".into()));
+        let mut did = tokio::time::timeout(Duration::from_secs(if matches!(job, Job::Lead(..)) { 240 } else { 90 }), work).await.unwrap_or_else(|_| Err("時間到了還沒做完".into()));
         // 不管成不成，人要出來，門要關好
         let shut = leave(bot, fence, pen).await;
+        // 門關好了再看一次，牠還在裡面才算
+        if let (Job::Lead(_, k), true) = (&job, did.is_ok()) {
+            bot.wait_ticks(20).await;
+            let n = see::animals(bot)?.into_iter().filter(|e| e.get_component::<EntityKindComponent>().is_some_and(|c| **c == *k) && e.position().is_ok_and(|p| pen.holds(see::block_at(p)))).count();
+            println!("        柵欄裡現在有 {n} 隻");
+            if n <= inside[i].len() { did = Err("牠又跑出來了".into()); }
+        }
         if did.is_ok() { self.next = now + 200; if matches!(job, Job::Breed(_)) { self.fed[i] = now + REST; } } else { self.next = now + 2400; }
         println!("        養動物：{}", match (&did, &shut) { (Err(e), _) => format!("沒做成，{e}"), (_, Err(e)) => format!("門沒關好，{e}"), _ => "做好了".into() });
         Ok(true)
@@ -106,12 +124,31 @@ impl Rancher {
 fn far(a: BlockPos, b: BlockPos) -> i32 { (a.x - b.x).abs().max((a.z - b.z).abs()) }
 fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err("有怪物，先不管動物".into()) } }
 
+/// 往 to 走幾步。太遠的話一次找不到路，先往那邊的半路走，正前方不通就偏一點
+async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
+    let me = see::block_at(bot.position()?);
+    if far(me, to) <= 20 && go::hop_by(bot, fence, to, most, by).await.is_ok() { return Ok(()); }
+    let long = if far(me, to) <= 20 { 7. } else { 14. };
+    let turn = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64);
+    for off in [0., 30., -30., 60., -60., 90., -90.] {
+        let (a, b) = ((turn + f64::to_radians(off)).cos() * long, (turn + f64::to_radians(off)).sin() * long);
+        let mid = {
+            let world = bot.world()?;
+            let world = world.read();
+            let clear = |p: BlockPos| world.get_block_state(p).is_some_and(|s| see::solid(s).is_none());
+            let firm = |p: BlockPos| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_full());
+            (0..=8).flat_map(|n| [n, -n]).map(|y| me + BlockPos::new(a.round() as i32, y, b.round() as i32)).find(|&p| clear(p) && clear(p.up(1)) && firm(p.down(1)))
+        };
+        if let Some(mid) = mid && go::hop_by(bot, fence, mid, most, 1).await.is_ok() { return Ok(()); }
+    }
+    Err(format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z).into())
+}
 /// 走到 to，一次幾步。each 每段做完都檢查一次
 async fn walk(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     for _ in 0..40 {
         if see::block_at(bot.position()?) == to { return Ok(()); }
         calm(bot)?;
-        go::hop(bot, fence, to, 4).await?;
+        toward(bot, fence, to, 4, 0).await?;
     }
     Err("走不到".into())
 }
@@ -139,11 +176,12 @@ async fn leave(bot: &Client, fence: &Fence, pen: Pen) -> Try {
 }
 /// 走到動物旁邊
 async fn near(bot: &Client, fence: &Fence, a: &EntityRef) -> Try {
-    for _ in 0..40 {
+    for _ in 0..80 {
         let at = a.position().map_err(|_| "動物不見了")?;
         if at.distance_to(bot.position()?) < 2.6 { return Ok(()); }
         calm(bot)?;
-        go::hop(bot, fence, see::block_at(at), 2).await?;
+        let gap = far(see::block_at(at), see::block_at(bot.position()?));
+        toward(bot, fence, see::block_at(at), if gap > 8 { 6 } else { 2 }, 1).await?;
     }
     Err("追不上動物".into())
 }
@@ -170,12 +208,13 @@ async fn lead(bot: &Client, fence: &Fence, pen: Pen, a: &EntityRef, food: ItemKi
             let gap = || -> Try<f64> { Ok(a.position().map_err(|_| "動物不見了")?.distance_to(bot.position()?)) };
             for _ in 0..80 { if gap()? < 4. { break; } bot.wait_ticks(1).await; }
             if gap()? > 7. { near(bot, fence, a).await?; bot.hold(food)?; continue; }
-            go::hop(bot, fence, to, 2).await?;
+            toward(bot, fence, to, 2, 0).await?;
         }
         if open { home::swing(bot, pen.0, true).await?; }
     }
     for _ in 0..200 {
-        if a.position().is_ok_and(|p| pen.holds(see::block_at(p))) { return Ok(()); }
+        // 要離門夠遠，不然開門出去的時候牠會跟著跑掉，真的發生過
+        if a.position().is_ok_and(|p| { let p = see::block_at(p); pen.holds(p) && p.z - pen.0.z >= 4 }) { return Ok(()); }
         bot.wait_ticks(1).await;
     }
     Err("牠沒跟進來".into())
@@ -202,8 +241,18 @@ mod tests {
     }
     #[test]
     fn knows_the_inside() {
-        let pen = Pen(BlockPos::new(-308, 64, -28));
+        let pen = Pen(BlockPos::new(-308, 64, -28), 0);
         assert!(pen.holds(pen.step()) && pen.holds(pen.deep()) && pen.holds(BlockPos::new(-310, 64, -21)));
         assert!(!pen.holds(pen.0) && !pen.holds(pen.out()) && !pen.holds(BlockPos::new(-305, 64, -25)) && !pen.holds(BlockPos::new(-308, 64, -20)));
+    }
+    /// 真的發生過：門外的土比門高一格，牠以為門口在土裡，一直在門口跳
+    #[test]
+    fn stands_on_the_slope() {
+        let gate = BlockPos::new(-308, 64, -28);
+        let slope = |p: BlockPos| p.y >= if p.z < gate.z { 65 } else { 64 };
+        assert_eq!(Pen::new(gate, slope).unwrap().out(), BlockPos::new(-308, 65, -29));
+        assert_eq!(Pen::new(gate, |p: BlockPos| p.y >= 64).unwrap().out(), BlockPos::new(-308, 64, -29));
+        assert!(Pen::new(gate, |p: BlockPos| p.y >= 65).is_none(), "裡面的地比門高，關不住");
+        assert!(Pen::new(gate, |p: BlockPos| p.y >= if p.z < gate.z { 66 } else { 64 }).is_none(), "門外太高");
     }
 }

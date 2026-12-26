@@ -79,6 +79,19 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         }
         // 有屬性點和技能點就自己點，會真的花掉
         if what == "points" { read(bot).await?; println!("  點了 {:?}", crate::points::spend(bot).await?); continue; }
+        // 柵欄門四周現在是什麼方塊，只看不動
+        if what == "gates" {
+            for g in crate::build::gates(bot)? {
+                println!("  門 {} {} {}", g.x, g.y, g.z);
+                for y in 0..3 { for z in -2..10 {
+                    let row: Vec<String> = (-3..4).map(|x| crate::act::block(bot, g + azalea::BlockPos::new(x, y, z)).map_or("?".into(), |s| BlockKind::from(s).to_str().trim_start_matches("minecraft:").to_string())).collect();
+                    println!("  y{} z{} {}", g.y + y, g.z + z, row.join(" "));
+                } }
+            }
+            continue;
+        }
+        // 附近有哪些動物，在哪裡
+        if what == "animals" { for e in crate::see::animals(bot)? { let p = e.position()?; println!("  {} 編號 {:?} 在 {:.1} {:.1} {:.1}", e.kind()?.to_str(), e.minecraft_id(), p.x, p.y, p.z); } continue; }
         if what == "till" { till(bot).await?; continue; }
         if what == "land" { println!("  量了 {} 格", crate::build::survey(bot)?); continue; }
         if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
@@ -342,12 +355,26 @@ async fn till(bot: &Client) -> crate::act::Try {
 /// 只養動物，最多幾秒：試引動物進柵欄用的
 async fn ranch(bot: &Client, secs: u32) -> crate::act::Try {
     let (mut r, begin) = (crate::ranch::Rancher::default(), std::time::Instant::now());
+    // 另外記下柵欄附近的動物每一刻在哪裡，看牠從哪裡跑出去
+    let (eye, gates) = (bot.clone(), crate::build::gates(bot)?);
+    let watch = tokio::spawn(async move {
+        let Some(g) = gates.first().copied() else { return };
+        for _ in 0..secs * 10 {
+            eye.wait_ticks(2).await;
+            for e in crate::see::animals(&eye).unwrap_or_default() {
+                let (Ok(p), Ok(id), Ok(me)) = (e.position(), e.minecraft_id(), eye.position()) else { continue };
+                if (p.x - g.x as f64).abs() < 7. && (-3. ..13.).contains(&(p.z - g.z as f64)) { println!("  動物 {} 在 {:.2} {:.2} {:.2}，人在 {:.1} {:.1}", id.0, p.x, p.y, p.z, me.x, me.z); }
+            }
+        }
+    });
     let fence = crate::see::Fence { farms: crate::farm::load(), lit: crate::light::load(), ..Default::default() };
     let mut now = 0;
     while begin.elapsed().as_secs() < secs as u64 {
         if !r.step(bot, &fence, now).await? { println!("  沒有可以做的"); break; }
         now += 2400;
     }
+    bot.wait_ticks(300).await; // 做完再看 15 秒，牠還在不在
+    watch.abort();
     Ok(())
 }
 /// 只種田，最多幾秒：試開田和用水桶用的
