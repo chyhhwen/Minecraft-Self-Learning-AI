@@ -133,6 +133,8 @@ struct Cell {
     lid: bool,
     /// 到第幾步以前都不要去探索這裡
     skip: u32,
+    /// 可以游泳的水面，浮著的時候腳在哪個高度。只有真遊戲會填
+    swim: Option<i32>,
 }
 /// 牆頂和崖底，上下幾格以內看得到
 const SCAN: i32 = 5;
@@ -156,7 +158,7 @@ impl World {
             size,
             x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
             floor: None, roof: None, cover: false, sealable: false, mouth: None, mine: vec![], trail: vec![],
-            cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0 }; size * size],
+            cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0, swim: None }; size * size],
         }
     }
     /// 每一格排成一列，(x, y) 是第幾個。範圍外就沒有
@@ -200,6 +202,17 @@ impl World {
             None => None,
         }
     }
+    /// 從高度 z 下水或在水面往這一格游，浮著的時候腳會在哪個高度。不能游就沒有
+    pub fn swims(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        self.cell(x, y).filter(|c| c.block == Block::Water)?.swim.filter(|s| (s - z).abs() <= 1)
+    }
+    /// 記下視野裡可以游泳的水面。at 是（東, 南）那根柱子的水面比腳高多少。看完四周再呼叫
+    pub fn see_water(&mut self, at: impl Fn(i32, i32) -> Option<i32>) {
+        for y in -RADIUS..=RADIUS { for x in -RADIUS..=RADIUS {
+            let Some(i) = self.index(self.x + x, self.y + y) else { continue };
+            self.cells[i].swim = at(x, y).map(|n| self.z + n);
+        } }
+    }
     /// 走得進去，也放得下東西
     pub fn free(&self, x: i32, y: i32) -> bool {
         matches!(self.at(x, y), Block::Grass | Block::Path) && !self.cows.contains(&(x, y)) && !self.foe_at(x, y)
@@ -208,7 +221,8 @@ impl World {
     pub fn foe_at(&self, x: i32, y: i32) -> bool { self.foes.iter().any(|f| (f.x, f.y) == (x, y) && (f.z - self.z).abs() <= 1) }
     /// 晚上，怪物會在地面上出現
     pub fn night(&self) -> bool { (13188..22812).contains(&self.clock) }
-    pub fn front(&self) -> (i32, i32) { (self.x + DIRS[self.dir].0, self.y + DIRS[self.dir].1) }
+    pub fn front(&self) -> (i32, i32) { self.front_of(self.dir) }
+    pub fn front_of(&self, d: usize) -> (i32, i32) { (self.x + DIRS[d].0, self.y + DIRS[d].1) }
     pub fn near(&self, b: Block) -> bool {
         (-RADIUS..=RADIUS).any(|dy| (-RADIUS..=RADIUS).any(|dx| self.at(self.x + dx, self.y + dy) == b))
     }
@@ -292,7 +306,7 @@ impl World {
             };
             // 太遠看不到的，之前記的還算數
             let old = cell.stand.filter(|s| (s - self.z).abs() > SCAN);
-            *cell = Cell { block, z: self.z, stand: stand.map(|n| self.z + n).or(old), seen: self.steps + 1, lid: cell.lid, skip: cell.skip };
+            *cell = Cell { block, z: self.z, stand: stand.map(|n| self.z + n).or(old), seen: self.steps + 1, lid: cell.lid, skip: cell.skip, swim: None };
         } }
         // 自己和旁邊走得過去的地方，上面都沒有東西，也是回到地面了。山坡上不一定要墊到原來那麼高
         let sky = |x: i32, y: i32| (1..=SCAN).all(|z| far(x, y, z).is_none());

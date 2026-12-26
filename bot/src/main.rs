@@ -2,6 +2,7 @@
 //! 加上 go 和座標就走過去，被埋住會自己挖出來；換成 way 就只印路線。
 //! 斷線就結束，不自動重連。
 mod act;
+mod farm;
 mod go;
 mod play;
 #[cfg(test)]

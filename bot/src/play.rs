@@ -1,6 +1,7 @@
 //! 讓 AI 玩一場：看四周、選任務、把任務拆成動作去做，直到死掉或玩滿 3 個遊戲日。
-use crate::{Log, State, TICKS, act, online, see};
+use crate::{Log, State, TICKS, act, farm::{Farmer, Next}, online, see};
 use azalea::prelude::*;
+use azalea::registry::builtin::ItemKind;
 use mc_self_learn::{net::Net, ppo::sample, rng::Rng, task::{self, Near, TASK_NAMES}, world::*};
 use std::{collections::BTreeMap, sync::atomic::Ordering::Relaxed, time::{Duration, Instant, SystemTime}};
 
@@ -9,6 +10,8 @@ const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 const SHUT: u32 = 30;
 /// 一步裡同一種東西多出超過這麼多，就不是自己挖或做的。自己一次最多做 4 個，順路多撿幾個也不會到
 const GIFT: i32 = 16;
+/// 一場最多花幾步去準備裝備，找不到樹就算了
+const PREPARE: u32 = 200;
 
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
@@ -46,11 +49,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut w = World::sized(see::AREA); // 這場看過的地方都記在這裡
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
+    let (mut prepare, mut farmer) = (PREPARE, Farmer::new());
+    state.0.lock().unwrap().fence.farms = farmer.farms.clone();
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
-        // 打牛留下的肉，餓了就吃
-        if hungry && (w.foes.is_empty() || w.sealed()) {
-            if act::has_meat(bot) { let _ = act::halt(bot, see::block_at(bot.position()?)).await; }
+        // 肉和麵包，餓了就吃
+        if hungry && !bot.physics()?.is_in_water() && (w.foes.is_empty() || w.sealed()) {
+            if act::has_food(bot) { let _ = act::halt(bot, see::block_at(bot.position()?)).await; }
             match act::eat(bot).await {
                 Ok(ate) => state.0.lock().unwrap().goals[13] |= ate,
                 Err(e) => { println!("        {e}，這場不再試"); hungry = false; }
@@ -61,11 +66,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             log.fence.shut.retain(|_, left| { *left -= 1; *left > 0 });
             log.fence.clone()
         };
-        if let Err(e) = crate::go::ashore(bot, &fence).await {
-            println!("        {e}");
-            if bot.health()? <= 4. { return Err("快淹死了，先離線".into()); }
-        }
-        let me = see::block_at(bot.position()?);
+        // 浮在水面上可以接著游，沉下去或被水沖走才先上岸
+        if crate::go::afloat(bot)?.is_none() { shore(bot, &fence).await?; }
+        let float = crate::go::afloat(bot)?;
+        let me = float.unwrap_or(see::block_at(bot.position()?));
         (w.x, w.y, w.z) = (me.x - home.x + c, me.z - home.z + c, me.y);
         (w.steps, w.ticks) = (step, TICKS.load(Relaxed) - begin);
         if w.index(w.x, w.y).is_none() { return Err("一下子跑到很遠的地方，可能是被傳送了".into()); }
@@ -90,28 +94,80 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             if w.ticks >= MAX_TICKS { break; }
             (w.goals, log.steps) = (log.goals, step + 1);
         }
-        // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有肉就先當作吃過，不然會一直殺牛
-        w.goals[13] |= act::has_meat(bot);
+        // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有食物就先當作吃過，不然會一直殺牛
+        w.goals[13] |= act::has_food(bot);
         // 剛剛沒做成的先不要再試，換一個
         let can = w.legal() & !act::cannot(bot, &w)? & !no;
+        // 鐵錠夠就先做鐵甲、鐵劍、盾牌和水桶，做好才照 AI 選的玩。有怪物就先不做
+        let (mut bench, mut why) = (None, "準備裝備");
+        if prepare > 0 && w.foes.is_empty() && float.is_none() {
+            match act::wear(bot, me).await {
+                Ok(0) => {}
+                Ok(n) => { println!("        穿上 {n} 件裝備"); continue; }
+                Err(e) => { println!("        {e}，這場不再試"); prepare = 0; continue; }
+            }
+            if let Some(what) = act::lacks(bot, &w)? {
+                let stick = what == ItemKind::IronSword && w.inv[STICK] == 0;
+                let wood = act::planks_for(what);
+                if !stick && w.inv[PLANK] >= wood && w.near(Block::Table) && !act::cannot(bot, &w)? >> 8 & 1 == 1 {
+                    match act::forge(bot, &w, me, what).await {
+                        Ok(()) => { println!("        做好 {}", what.to_str()); prepare -= 1; }
+                        Err(e) => { println!("        {} 沒做成：{e}", what.to_str()); prepare = prepare.saturating_sub(20); }
+                    }
+                    continue;
+                }
+                bench = task::bench(&w, &Near::new(&w), can, stick, wood);
+                prepare -= bench.is_some() as u32; // 躲怪物的時候不算
+            }
+        }
+        // 身上沒什麼吃的就種小麥
+        if bench.is_none() && w.foes.is_empty() && float.is_none() {
+            let did = farmer.next(bot, &fence, &w, me, can).await;
+            {
+                let mut log = state.0.lock().unwrap();
+                log.fence.farms = farmer.farms.clone();
+                if let Ok(Next::Did(what)) = did {
+                    let doing = format!("種田：{what}");
+                    if log.doing != doing { println!("[{}] 第 {} 步  {doing}", online(&log), step + 1); }
+                    log.doing = doing;
+                }
+            }
+            match did {
+                Ok(Next::Rest) => {}
+                Ok(Next::Act(a)) => (bench, why) = (Some(a), "種田"),
+                Ok(Next::Did(_)) => { (job, no) = (None, 0); continue; }
+                Err(e) => { println!("        {e}"); (job, no) = (None, 0); continue; }
+            }
+        }
+        if bench.is_some() { job = None; }
         let more = job.filter(|j: &(usize, u32)| j.1 > 0).and_then(|(t, left)| Some((t, left, task::next(&w, &Near::of(&w, t), can, t)?)));
         // 做完了或做不下去，就讓 AI 選下一個任務
-        let (t, left, (a, last)) = match more {
-            Some(m) => m,
-            None => {
+        let (t, left, (a, last)) = match (bench, more) {
+            (Some(a), _) => (0, 0, (a, true)),
+            (_, Some(m)) => m,
+            _ => {
                 let near = Near::new(&w);
-                let legal = task::legal(&w, &near, can);
+                let mut legal = task::legal(&w, &near, can);
+                // 田在長的時候不用去找動物，看得到的才打
+                let rest = legal & !(1 << task::COW);
+                if w.cows.is_empty() && rest != 0 && farmer.growing(bot, me)? { legal = rest; }
                 task::observe(&w, &near, &mut o);
                 let t = sample(&net.forward(&o, legal).p, legal, &mut rng);
                 // 只有剛失敗的那一步會一個都不能選，先隨便轉個方向
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
+        // 在水裡只能游，要做別的就先上岸再想
+        if float.is_some() && (a > 3 || w.swims(w.front_of(a).0, w.front_of(a).1, w.z).is_none() && !w.free(w.front_of(a).0, w.front_of(a).1)) {
+            shore(bot, &fence).await?;
+            if crate::go::afloat(bot)?.is_none() { job = None; continue; }
+        }
         if a == DOWN { w.mouth.get_or_insert(w.z); }
         job = (!last).then_some((t, left - 1));
         {
             let mut log = state.0.lock().unwrap();
-            log.doing = format!("{}：{}", TASK_NAMES[t], ACTION_NAMES[a]);
+            let swim = a < 4 && w.swims(w.front_of(a).0, w.front_of(a).1, w.z).is_some();
+            log.doing = format!("{}：{}", if bench.is_some() { why } else { TASK_NAMES[t] }, if swim { ["往上游", "往下游", "往左游", "往右游"][a] } else { ACTION_NAMES[a] });
             println!("[{}] 第 {} 步  {}  血 {:.1} 飽食 {} 座標 {} {} {} 時間 {}{}", online(&log), step + 1, log.doing, bot.health()?, bot.hunger()?.food, me.x, me.y, me.z, w.clock, if w.foes.is_empty() { String::new() } else { format!(" 怪物 {} 隻", w.foes.len()) });
         }
         let (start, t0) = (Instant::now(), TICKS.load(Relaxed));
@@ -134,6 +190,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 if let Some(p) = f.shut { log.fence.shut.insert((p.x, p.z), SHUT); }
             }
         }
+    }
+    Ok(())
+}
+
+/// 泡在水裡就先上岸，快淹死就不玩了
+async fn shore(bot: &Client, fence: &see::Fence) -> act::Try {
+    if let Err(e) = crate::go::ashore(bot, fence).await {
+        println!("        {e}");
+        if bot.health()? <= 4. { return Err("快淹死了，先離線".into()); }
     }
     Ok(())
 }

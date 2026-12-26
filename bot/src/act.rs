@@ -7,10 +7,11 @@ use azalea::core::direction::Direction;
 use azalea::ecs::query::With;
 use azalea::entity::{LookDirection, metadata::{Item, ItemItem}};
 use azalea::interact::pick::pick_block;
-use azalea::inventory::Menu;
+use azalea::inventory::{Menu, Player};
 use azalea::mining::StopMiningBlockEvent;
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
+use azalea::protocol::packets::game::{ServerboundPlayerAction, ServerboundUseItem, s_interact::InteractionHand, s_player_action};
 use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, Vec3, WalkDirection};
@@ -27,9 +28,83 @@ pub struct Fail { pub why: String, pub shut: Option<BlockPos> }
 const YAW: [f32; 4] = [180., 0., 90., -90.];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 
+const SWORDS: [ItemKind; 2] = [ItemKind::DiamondSword, ItemKind::IronSword];
+/// 要做的裝備和各要幾個鐵錠，先做最擋傷害的。鑽石的只穿撿回來的，不會自己拿鑽石去做
+const GEAR: [(ItemKind, ItemKind, u32); 7] = [
+    (ItemKind::IronChestplate, ItemKind::DiamondChestplate, 8),
+    (ItemKind::IronLeggings, ItemKind::DiamondLeggings, 7),
+    (ItemKind::IronSword, ItemKind::DiamondSword, 2),
+    (ItemKind::IronHelmet, ItemKind::DiamondHelmet, 5),
+    (ItemKind::IronBoots, ItemKind::DiamondBoots, 4),
+    (ItemKind::Shield, ItemKind::Shield, 1),
+    (ItemKind::Bucket, ItemKind::WaterBucket, 3),
+];
+/// 做這件裝備還要幾片木板
+pub fn planks_for(what: ItemKind) -> u32 { if what == ItemKind::Shield { 6 } else { 0 } }
+/// 穿在背包畫面的哪一格，盾牌拿在左手，劍和水桶不用穿
+fn worn_at(what: ItemKind) -> Option<usize> {
+    let head = *Player::ARMOR_SLOTS.start();
+    Some(head + match what {
+        ItemKind::IronHelmet => 0,
+        ItemKind::IronChestplate => 1,
+        ItemKind::IronLeggings => 2,
+        ItemKind::IronBoots => 3,
+        ItemKind::Shield => return Some(Player::OFFHAND_SLOT),
+        _ => return None,
+    })
+}
+
+/// 下一件該做的裝備。沒有鐵鎬的話，留 3 個鐵錠給它
+pub fn lacks(bot: &Client, w: &World) -> azalea::Result<Option<ItemKind>> {
+    let spare = w.inv[INGOT].saturating_sub(if w.left[2] == 0 { 3 } else { 0 });
+    let menu = bot.menu()?;
+    let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
+        menu.slots()[menu.player_slots_range()].iter().any(|i| i.kind() == iron || i.kind() == gem)
+            || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(|i| i.is_present()))
+    };
+    Ok(GEAR.iter().find(|g| g.2 <= spare && !has(g)).map(|g| g.0))
+}
+
+/// 用身邊的工作台做一件裝備
+pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try {
+    halt(bot, me).await?;
+    let table = station(bot, w, Block::Table)?.ok_or("點不到工作台")?;
+    let did = tokio::time::timeout(Duration::from_secs(8), craft(bot, what, Some(table))).await;
+    if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); }
+    did.unwrap_or_else(|_| Err("8 秒內沒做完".into()))
+}
+
+/// 背包裡有護甲、那個位置又空著，就穿上。回傳穿了幾件
+pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
+    let mut n = 0;
+    for (iron, gem, _) in GEAR {
+        let Some(to) = worn_at(iron) else { continue };
+        let menu = bot.menu()?;
+        if menu.slot(to).is_none_or(|i| i.is_present()) { continue; }
+        let Some(from) = [gem, iron].into_iter().find_map(|k| menu.player_slots_range().find(|&i| menu.slot(i).is_some_and(|s| s.kind() == k))) else { continue };
+        halt(bot, me).await?;
+        let bag = bot.open_inventory()?;
+        bag.left_click(from);
+        bag.left_click(to);
+        bot.wait_ticks(10).await; // 伺服器不同意的話，這時會改回去
+        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty()) { return Err("護甲穿不上去".into()); }
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// 做動作 a。w 是 AI 選的當下看到的樣子，me 是那時站的格子
 pub async fn act(bot: &Client, w: &World, fence: &Fence, me: BlockPos, a: usize) -> Result<(), Fail> {
     let fail = |e: Box<dyn std::error::Error + Send + Sync>| Fail { why: e.to_string(), shut: None };
+    // 下水、游泳、上岸。到了也先不放開，下一步接著游才不會停在水裡往下沉
+    if a < 4 && (w.swims(w.front_of(a).0, w.front_of(a).1, w.z).is_some() || crate::go::afloat(bot).map_err(|e| fail(e.into()))?.is_some()) {
+        let ((x, y), spot) = (w.front_of(a), me + BlockPos::new(DIRS[a].0, 0, DIRS[a].1));
+        let level = w.swims(x, y, w.z).or_else(|| w.free(x, y).then(|| w.from(x, y, w.z)).flatten().map(|f| f.1));
+        let Some(level) = level else { bot.set_direction(YAW[a], 0.); return Err(Fail { why: "游不過去".into(), shut: Some(spot) }) };
+        let did = tokio::time::timeout(Duration::from_secs(5), crate::go::swim(bot, spot.up(level - w.z))).await.unwrap_or_else(|_| Err("5 秒內沒游到".into()));
+        if did.is_err() || w.swims(x, y, w.z).is_none() { bot.walk(WalkDirection::None); bot.set_jumping(false); }
+        return did.map_err(|e| Fail { why: e.to_string(), shut: Some(spot) });
+    }
     // 上一步可能還在往前走。同一個方向就接著走，不然先回到那一格停好
     if !going(bot, a).map_err(|e| fail(e.into()))? { halt(bot, me).await.map_err(fail)?; }
     if a < 4 && smooth(w, a) {
@@ -174,7 +249,7 @@ fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, b
 }
 
 /// 照 steer 說的按
-fn press(bot: &Client, (yaw, jump): (Option<f32>, bool)) {
+pub fn press(bot: &Client, (yaw, jump): (Option<f32>, bool)) {
     if let Some(yaw) = yaw { bot.set_direction(yaw, 0.); }
     bot.walk(if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None });
     bot.set_jumping(jump);
@@ -311,8 +386,22 @@ fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }
 async fn fight(bot: &Client, at: BlockPos) -> Try {
     let here = |p: Vec3| { let d = see::block_at(p) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 };
     let Some((foe, _)) = see::foes(bot)?.into_iter().find(|(e, _)| e.position().is_ok_and(here)) else { return Err("怪物走開了".into()) };
-    PICKS.iter().any(|&p| bot.hold(p).is_ok());
-    while bot.has_attack_cooldown() { bot.wait_ticks(1).await; }
+    SWORDS.iter().chain(&PICKS).any(|&p| bot.hold(p).is_ok());
+    // 等武器冷卻的時候舉盾牌，面向牠才擋得到
+    let shield = bot.menu()?.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield) && bot.has_attack_cooldown();
+    if shield {
+        let d = direction_looking_at(bot.eye_position()?, foe.position()?.up(1.));
+        bot.set_direction(d.y_rot(), d.x_rot());
+        bot.write_packet(ServerboundUseItem { hand: InteractionHand::OffHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
+    }
+    while bot.has_attack_cooldown() {
+        if shield && let Ok(at) = foe.position() { let d = direction_looking_at(bot.eye_position()?, at.up(1.)); bot.set_direction(d.y_rot(), d.x_rot()); }
+        bot.wait_ticks(1).await;
+    }
+    if shield { // 舉著盾牌不能打
+        bot.write_packet(ServerboundPlayerAction { action: s_player_action::Action::ReleaseUseItem, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
+        bot.wait_ticks(1).await;
+    }
     let (eye, body) = (bot.eye_position()?, foe.position()?.up(foe.dimensions()?.height as f64 / 2.));
     let (d, far) = (direction_looking_at(eye, body), eye.distance_to(body));
     if far >= 3. || !reaches(bot, d, far)? { return Err("打不到怪物".into()); }
@@ -352,17 +441,22 @@ fn meat() -> Kinds {
     use ItemKind::*;
     vec![Beef, CookedBeef, Porkchop, CookedPorkchop, Mutton, CookedMutton, Chicken, CookedChicken].into()
 }
-pub fn has_meat(bot: &Client) -> bool { count(bot, &meat()).is_ok_and(|n| n > 0) }
+/// 吃得飽的東西：肉和麵包
+pub fn food() -> Kinds {
+    use ItemKind::*;
+    vec![Bread, Beef, CookedBeef, Porkchop, CookedPorkchop, Mutton, CookedMutton, Chicken, CookedChicken].into()
+}
+pub fn has_food(bot: &Client) -> bool { count(bot, &food()).is_ok_and(|n| n > 0) }
 
-/// 有肉又吃得下就吃一塊，回傳有沒有吃到
+/// 有食物又吃得下就吃一個，回傳有沒有吃到
 pub async fn eat(bot: &Client) -> Try<bool> {
     let (food, now) = (bot.hunger()?.food, bot.direction()?);
-    if food > 17 || !has_meat(bot) { return Ok(false); }
+    if food > 17 || !has_food(bot) { return Ok(false); }
     // 點到方塊的話，遊戲會當成要用那個方塊，不會吃。找一個伸手碰不到東西的方向，樹下就不能往上看
     let mut look = [-90., -45., 0.].into_iter().flat_map(|x| YAW.map(|y| LookDirection::new(y, x)));
     let reach = bot.attributes()?.block_interaction_range.calculate();
     let Some(d) = look.find(|&d| reaches(bot, d, reach).unwrap_or(false)) else { return Ok(false) }; // 走幾步再試
-    bot.hold(meat())?;
+    bot.hold(food())?;
     bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await;
     bot.start_use_item();
@@ -375,11 +469,11 @@ async fn swallowed(bot: &Client, food: u32) -> Try<bool> {
         if bot.hunger()?.food > food { return Ok(true); }
         bot.wait_ticks(1).await;
     }
-    Err("肉吃不下去".into())
+    Err("東西吃不下去".into())
 }
 
 /// 往掉在附近的東西走一 tick。沒看到就站在原地，不然會照上一次按的一直往前走
-fn fetch(bot: &Client, fence: &Fence, want: impl Fn(ItemKind) -> bool) -> azalea::Result<()> {
+pub fn fetch(bot: &Client, fence: &Fence, want: impl Fn(ItemKind) -> bool) -> azalea::Result<()> {
     let me = bot.position()?;
     let drop = see::near::<With<Item>>(bot)?.into_iter().find(|e| e.get_component::<ItemItem>().is_some_and(|i| want(i.0.kind())));
     let to = drop.and_then(|e| e.position().ok()).filter(|p| p.distance_to(me) < 6.);
@@ -481,7 +575,7 @@ fn put(into: &ContainerHandle, what: impl Into<Kinds>, to: usize) -> Try {
 
 // ---------- 看和數
 
-fn block(bot: &Client, at: BlockPos) -> azalea::Result<BlockState> {
+pub fn block(bot: &Client, at: BlockPos) -> azalea::Result<BlockState> {
     Ok(bot.world()?.read().get_block_state(at).unwrap_or_default())
 }
 
@@ -489,7 +583,7 @@ fn block(bot: &Client, at: BlockPos) -> azalea::Result<BlockState> {
 fn stony(s: BlockState) -> bool { VANILLA_TAGS[tag::MINEABLE_PICKAXE].contains(&s.into()) }
 
 /// 空氣、雜草這些，放東西會直接取代掉
-fn replaceable(s: BlockState) -> bool { VANILLA_TAGS[tag::REPLACEABLE].contains(&s.into()) }
+pub fn replaceable(s: BlockState) -> bool { VANILLA_TAGS[tag::REPLACEABLE].contains(&s.into()) }
 
 /// 面向 dir 的時候前面那根柱子，高度是腳那格
 fn front(bot: &Client, dir: usize) -> azalea::Result<BlockPos> {
@@ -522,13 +616,13 @@ fn station(bot: &Client, w: &World, kind: Block) -> azalea::Result<Option<BlockP
 }
 
 /// 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面
-fn aim(bot: &Client, at: BlockPos, top: bool) -> azalea::Result<Option<Vec3>> {
+pub fn aim(bot: &Client, at: BlockPos, top: bool) -> azalea::Result<Option<Vec3>> {
     let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
     Ok(sight(&bot.world()?.read().chunks, eye, reach, at, top))
 }
 
 /// 從 eye 看 at 的正中央和六個面，哪一點沒被擋住
-fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bool) -> Option<Vec3> {
+pub fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bool) -> Option<Vec3> {
     let (c, h) = (at.center(), 0.49);
     [c, c.up(h), c.north(h), c.south(h), c.east(h), c.west(h), c.down(h)].into_iter().find(|&p| {
         let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
@@ -548,7 +642,7 @@ fn reaches(bot: &Client, d: LookDirection, far: f64) -> azalea::Result<bool> {
     Ok(pick_block(d, bot.eye_position()?, &bot.world()?.read().chunks, far).miss)
 }
 
-async fn face(bot: &Client, p: Vec3) -> azalea::Result<()> {
+pub async fn face(bot: &Client, p: Vec3) -> azalea::Result<()> {
     let d = direction_looking_at(bot.eye_position()?, p);
     bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await; // 等伺服器收到新的面向和手上的東西
@@ -556,7 +650,7 @@ async fn face(bot: &Client, p: Vec3) -> azalea::Result<()> {
 }
 
 /// 背包裡有幾個
-fn count(bot: &Client, what: &Kinds) -> azalea::Result<i32> {
+pub fn count(bot: &Client, what: &Kinds) -> azalea::Result<i32> {
     let menu = bot.menu()?;
     Ok(menu.slots()[menu.player_slots_range()].iter().filter(|i| what.contains(i.kind(), &VANILLA_TAGS)).map(|i| i.count()).sum())
 }
@@ -630,6 +724,21 @@ mod tests {
         use BlockKind::*;
         for k in [Air, ShortGrass, TallGrass, Fern, DeadBush, LeafLitter] { assert!(replaceable(k.into()), "{k:?}"); }
         for k in [Torch, WallTorch, OakSign, Rail, RedstoneWire, Wheat, Lever, OakSapling, Poppy, WhiteCarpet, StonePressurePlate] { assert!(!replaceable(k.into()), "{k:?}"); }
+    }
+
+    /// 裝備的鐵錠數要跟遊戲的配方一樣，護甲的四格也要對
+    #[test]
+    fn gear_costs_match_the_game() {
+        for (iron, _, cost) in GEAR {
+            let Some(RecipeData::CraftingShaped { pattern, .. }) = VANILLA_REGISTRY_CONTENTS.recipe.get(iron.into()) else { panic!("{iron:?}") };
+            let n = pattern.pattern.iter().flat_map(|r| r.chars()).filter(|c| pattern.key.iter().any(|(k, i)| k.to_string() == c.to_string() && i.allowed.contains(ItemKind::IronIngot, &VANILLA_TAGS))).count();
+            assert_eq!(n as u32, cost, "{iron:?}");
+            let wood = pattern.pattern.iter().flat_map(|r| r.chars()).filter(|c| pattern.key.iter().any(|(k, i)| k.to_string() == c.to_string() && i.allowed.contains(ItemKind::OakPlanks, &VANILLA_TAGS))).count();
+            assert_eq!(wood as u32, planks_for(iron), "{iron:?} 的木板");
+        }
+        let mut at: Vec<_> = GEAR.iter().filter_map(|g| worn_at(g.0)).collect();
+        at.sort();
+        assert_eq!(at, Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).collect::<Vec<_>>());
     }
 
     /// AI 只數原木、木板、石頭的總數，所以算進去的每一種，配方都要真的收
@@ -784,6 +893,38 @@ mod tests {
                 assert!(far(&sim).abs() < 0.15);
             }
         }
+    }
+
+    /// 用 Azalea 的物理引擎下水、游 4 格、爬上岸：頭不會泡進水裡，深水淺水都可以
+    #[test]
+    fn swims_across() {
+        for (dx, dz) in DIRS { for deep in 1..=4 {
+            let mut put = vec![];
+            for n in -1..=2 { for side in -2..=2 { for y in -deep..0 {
+                put.push((dx * n + dz * side, y, dz * n + dx * side, BlockKind::Water));
+            } } }
+            for n in -1..=2 { for side in -2..=2 { put.push((dx * n + dz * side, -deep - 1, dz * n + dx * side, BlockKind::Stone)); } }
+            for n in [-4, -3, -2, 3, 4] { for side in -2..=2 { for y in -deep..0 { put.push((dx * n + dz * side, y, dz * n + dx * side, BlockKind::Stone)); } } }
+            let world = flat(&put);
+            let cell = |n: i32, y: i32| BlockPos::new(8 + dx * n, 70 + y, 8 + dz * n);
+            let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(cell(-2, 0).center_bottom()));
+            for _ in 0..5 { sim.tick(); }
+            let mut all = 0;
+            for n in -1..=3 {
+                let to = if n == 3 { cell(3, 0) } else { crate::go::surface(|p| world.1.get_block_state(p), cell(n, 0)).expect("可以游") };
+                let mut t = 0;
+                loop {
+                    let (at, body) = (sim.position(), sim.component::<Physics>());
+                    let Some(keys) = crate::go::stroke(at, body.is_in_water(), body.on_ground(), to, n == 3) else { break };
+                    tick(&mut sim, keys);
+                    t += 1;
+                    assert!(t < 80, "{deep} 格深，第 {n} 格停在 {:?}", sim.position());
+                    assert!(sim.position().y + 1.62 > 70., "{deep} 格深，頭泡進水裡");
+                }
+                all += t;
+            }
+            assert!(all < 160, "游過去花了 {all} tick");
+        } }
     }
 
     /// 用 Azalea 的物理引擎墊高和往下挖：跳起來放一塊，要剛好站在上面；挖掉腳下，要剛好低一格

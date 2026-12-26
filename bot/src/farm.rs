@@ -1,0 +1,288 @@
+//! 種小麥：採種子、做鋤頭、在水邊開一小塊田，熟了回來收，做成麵包。
+//! 這是 bot 自己的規則，模型不知道。離別人蓋的東西 5 格內不碰。
+use crate::{act::{self, Try}, go, see::{self, Fence}};
+use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
+use azalea::prelude::*;
+use azalea::registry::{HolderSet, builtin::ItemKind};
+use azalea::{BlockPos, ecs::query::With, entity::metadata::{Item, ItemItem}};
+use mc_self_learn::{task::{self, Near}, world::*};
+
+/// 種過的田記在這裡，下一場還找得到
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/farms.txt");
+/// 一場最多花幾步去準備種田，找不到草或水就算了
+const STEPS: u32 = 400;
+/// 有幾顆種子才開始開田，一塊田剛好種 6 株
+const SEEDS: i32 = 6;
+/// 身上有幾份食物就夠了
+const ENOUGH: i32 = 6;
+/// 幾格以內的田才回去收，再遠找路太慢
+const FAR: i32 = 48;
+/// 做一個麵包要幾個小麥
+const BREAD: i32 = 3;
+const HOES: [ItemKind; 4] = [ItemKind::WoodenHoe, ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
+
+/// 一塊 3×3 的田：中間一排是走道，兩邊各種 3 株。站在正中間，6 株都點得到，掉的東西也撿得到。
+/// 走道也翻土但不種：兩排小麥隔開、旁邊有濕的農地，長得比較快
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Farm {
+    /// 站的地方，腳那格
+    pub spot: BlockPos,
+    /// 走道是東西向
+    pub east: bool,
+}
+impl Farm {
+    /// 沿著走道 a 格、往旁邊 b 格
+    fn at(&self, a: i32, b: i32) -> BlockPos { self.spot + if self.east { BlockPos::new(a, 0, b) } else { BlockPos::new(b, 0, a) } }
+    /// 種小麥的 6 格
+    pub fn plots(&self) -> [BlockPos; 6] { [(-1, -1), (1, -1), (-1, 1), (1, 1), (0, -1), (0, 1)].map(|(a, b)| self.at(a, b)) }
+    fn lane(&self) -> [BlockPos; 3] { [-1, 0, 1].map(|a| self.at(a, 0)) }
+    /// 在這塊田上，或是田的泥土
+    pub fn has(&self, p: BlockPos) -> bool {
+        let d = p - self.spot;
+        d.x.abs() <= 1 && d.z.abs() <= 1 && (-1..=0).contains(&d.y)
+    }
+    fn far(&self, p: BlockPos) -> i32 { (self.spot.x - p.x).abs().max((self.spot.z - p.z).abs()) }
+}
+
+pub fn load() -> Vec<Farm> { std::fs::read_to_string(FILE).unwrap_or_default().lines().filter_map(parse).collect() }
+fn parse(line: &str) -> Option<Farm> {
+    let n: Vec<i32> = line.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let [x, y, z, east] = n[..] else { return None };
+    Some(Farm { spot: BlockPos::new(x, y, z), east: east == 1 })
+}
+fn save(farms: &[Farm]) {
+    let text: String = farms.iter().map(|f| format!("{} {} {} {}\n", f.spot.x, f.spot.y, f.spot.z, f.east as i32)).collect();
+    if let Err(e) = std::fs::write(FILE, text) { println!("        田的位置存不起來：{e}"); }
+}
+
+/// 種田的下一步
+pub enum Next {
+    /// 沒有要做的，照 AI 選的玩
+    Rest,
+    /// 做完一小步了，重新看四周
+    Did(&'static str),
+    /// 做這個動作
+    Act(usize),
+}
+
+/// 這一場種田的進度
+pub struct Farmer {
+    pub farms: Vec<Farm>,
+    /// 還可以花幾步
+    left: u32,
+    /// 試過不行的地方
+    bad: Vec<BlockPos>,
+}
+impl Farmer {
+    pub fn new() -> Self { Farmer { farms: load(), left: STEPS, bad: vec![] } }
+
+    fn near(&self, me: BlockPos) -> impl Iterator<Item = Farm> { self.farms.iter().copied().filter(move |f| f.far(me) <= FAR && !self.bad.contains(&f.spot)) }
+
+    /// 附近有種好的田，正在長。這時不用跑去找動物，走太遠小麥就不長了
+    pub fn growing(&self, bot: &Client, me: BlockPos) -> azalea::Result<bool> {
+        for f in self.near(me) { if ages(bot, f)?.len() >= BREAD as usize { return Ok(true); } }
+        Ok(false)
+    }
+
+    /// 沒有怪物、不在水裡的時候才呼叫
+    pub async fn next(&mut self, bot: &Client, fence: &Fence, w: &World, me: BlockPos, can: u32) -> Try<Next> {
+        let (food, seeds) = (act::count(bot, &act::food())?, act::count(bot, &ItemKind::WheatSeeds.into())?);
+        let roam = || task::next(w, &Near::of(w, task::COW), can, task::COW).map_or(Next::Rest, |n| Next::Act(n.0));
+        // 有小麥就做麵包
+        if self.left > 0 && act::count(bot, &ItemKind::Wheat.into())? >= BREAD { return self.make(bot, w, me, can, ItemKind::Bread, false, 0).await; }
+        if food >= ENOUGH { return Ok(Next::Rest); }
+        // 熟的夠做麵包就回去收；還有空位又有種子就補種
+        let mut grows = false;
+        for f in self.near(me).collect::<Vec<_>>() {
+            let ages = ages(bot, f)?;
+            let ripe = ages.iter().filter(|&&a| a == 7).count() as i32;
+            let gaps = f.far(me) <= 16 && self.left > 0 && seeds > 0 && self.hoe(bot) && empty(bot, f)? > 0;
+            if ripe >= BREAD || gaps {
+                if w.mouth.is_some() { return Ok(roam()); } // 先回到地面
+                return self.visit(bot, fence, me, f).await;
+            }
+            grows |= ages.len() >= BREAD as usize;
+        }
+        if grows || self.left == 0 { return Ok(Next::Rest); }
+        self.left -= 1;
+        if w.mouth.is_some() { return Ok(roam()); }
+        if seeds < SEEDS {
+            let Some(grass) = grass(bot, fence, me)? else { return Ok(roam()) };
+            pick(bot, fence, grass).await?;
+            return Ok(Next::Did("採種子"));
+        }
+        if !self.hoe(bot) { return self.make(bot, w, me, can, ItemKind::WoodenHoe, w.inv[STICK] < 2, 2).await; }
+        let found = {
+            let world = bot.world()?;
+            let world = world.read();
+            site(|p| world.get_block_state(p), fence, me, &self.bad)
+        };
+        match found { Some(f) => self.visit(bot, fence, me, f).await, None => Ok(roam()) }
+    }
+
+    fn hoe(&self, bot: &Client) -> bool { act::count(bot, &HOES.to_vec().into()).is_ok_and(|n| n > 0) }
+
+    /// 做麵包或鋤頭，要先有工作台
+    async fn make(&mut self, bot: &Client, w: &World, me: BlockPos, can: u32, what: ItemKind, stick: bool, wood: u32) -> Try<Next> {
+        self.left = self.left.saturating_sub(1);
+        if !stick && w.inv[PLANK] >= wood && w.near(Block::Table) && act::cannot(bot, w)? >> 8 & 1 == 0 {
+            if let Err(e) = act::forge(bot, w, me, what).await { self.left = self.left.saturating_sub(20); return Err(e); }
+            println!("        做好 {}", what.to_str());
+            return Ok(Next::Did(if what == ItemKind::Bread { "做麵包" } else { "做鋤頭" }));
+        }
+        Ok(task::bench(w, &Near::new(w), can, stick, wood).map_or(Next::Rest, Next::Act))
+    }
+
+    /// 走去那塊田，一次走幾格，路上還能看怪物。到了就整理一遍
+    async fn visit(&mut self, bot: &Client, fence: &Fence, me: BlockPos, f: Farm) -> Try<Next> {
+        act::halt(bot, me).await?;
+        if me != f.spot {
+            if let Err(e) = go::hop(bot, fence, f.spot, 3).await { self.bad.push(f.spot); return Err(format!("走不到田：{e}").into()); }
+            return Ok(Next::Did("走去田裡"));
+        }
+        let did = tokio::time::timeout(std::time::Duration::from_secs(60), tend(bot, f)).await.unwrap_or_else(|_| Err("60 秒內沒做完".into()));
+        if bot.is_mining() { bot.ecs.write().write_message(azalea::mining::StopMiningBlockEvent { entity: bot.entity }); }
+        let grown = ages(bot, f)?.len();
+        println!("        田在 {} {} {}，現在有 {grown} 株小麥", f.spot.x, f.spot.y, f.spot.z);
+        // 就算沒種成也記住翻過的土是自己的，才不會當成別人家
+        if !self.farms.contains(&f) { self.farms.push(f); save(&self.farms); }
+        // 走出去，才不會把工作台放在田裡。兩頭都走不出去也沒關係，走道本來就走得過去
+        for (a, y) in [(2, 0), (-2, 0), (2, 1), (-2, 1), (2, -1), (-2, -1)] {
+            if go::hop(bot, fence, f.at(a, 0).up(y), 3).await.is_ok() { break; }
+        }
+        match did {
+            Ok(got) => { if got > 0 { self.left = self.left.max(60); } } // 留步數做麵包
+            Err(e) => { self.bad.push(f.spot); self.left = self.left.saturating_sub(50); return Err(e); }
+        }
+        if grown < BREAD as usize { self.bad.push(f.spot); }
+        Ok(Next::Did("整理田"))
+    }
+}
+
+/// 田裡每一株小麥長到幾了，0 到 7。還沒載入的不算
+fn ages(bot: &Client, f: Farm) -> azalea::Result<Vec<u8>> {
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(f.plots().into_iter().filter_map(|p| world.get_block_state(p).and_then(age)).collect())
+}
+fn age(s: BlockState) -> Option<u8> {
+    if BlockKind::from(s) != BlockKind::Wheat { return None; }
+    s.to_trait().property_map().get("age")?.parse().ok()
+}
+/// 翻好了但沒種東西的有幾格
+fn empty(bot: &Client, f: Farm) -> azalea::Result<usize> {
+    let mut n = 0;
+    for p in f.plots() { n += (is(bot, p.down(1), BlockKind::Farmland)? && act::block(bot, p)?.is_air()) as usize; }
+    Ok(n)
+}
+fn is(bot: &Client, p: BlockPos, k: BlockKind) -> azalea::Result<bool> { Ok(BlockKind::from(act::block(bot, p)?) == k) }
+
+/// 怪物靠近就先停手
+fn safe(bot: &Client) -> Try {
+    let me = bot.position()?;
+    let close = see::foes(bot)?.into_iter().any(|(e, _)| e.position().is_ok_and(|p| p.distance_to(me) < SIGHT as f64 && (p.y - me.y).abs() < 6.));
+    if close { Err("有怪物，先不種田".into()) } else { Ok(()) }
+}
+
+/// 站在田中間：收成熟的、翻土、種下去。回傳收了幾株
+async fn tend(bot: &Client, f: Farm) -> Try<u32> {
+    let mut got = 0;
+    for p in f.plots() {
+        if age(act::block(bot, p)?) != Some(7) || act::aim(bot, p, false)?.is_none() { continue; }
+        safe(bot)?;
+        let had = act::count(bot, &ItemKind::Wheat.into())?;
+        act::break_block(bot, p).await?;
+        for _ in 0..30 {
+            if act::count(bot, &ItemKind::Wheat.into())? > had { break; }
+            bot.wait_ticks(1).await;
+        }
+        got += 1;
+    }
+    for p in f.plots().into_iter().chain(f.lane()) {
+        let (soil, here) = (act::block(bot, p.down(1))?, act::block(bot, p)?);
+        if !tillable(soil) || !bare(here) { continue; }
+        safe(bot)?;
+        if !here.is_air() { act::break_block(bot, p).await?; }
+        bot.hold(HolderSet::from(HOES.to_vec()))?;
+        press(bot, p.down(1), p.down(1), BlockKind::Farmland).await?;
+    }
+    for p in f.plots() {
+        if !is(bot, p.down(1), BlockKind::Farmland)? || !act::block(bot, p)?.is_air() { continue; }
+        if act::count(bot, &ItemKind::WheatSeeds.into())? == 0 { break; }
+        safe(bot)?;
+        bot.hold(ItemKind::WheatSeeds)?;
+        press(bot, p.down(1), p, BlockKind::Wheat).await?;
+    }
+    Ok(got)
+}
+/// 對著 on 的頂面按右鍵，等 at 變成 want
+async fn press(bot: &Client, on: BlockPos, at: BlockPos, want: BlockKind) -> Try {
+    act::face(bot, act::aim(bot, on, true)?.ok_or("看不到那塊地")?).await?;
+    bot.block_interact(on);
+    for _ in 0..30 {
+        bot.wait_ticks(1).await;
+        if is(bot, at, want)? { return Ok(()); }
+    }
+    Err(format!("伺服器沒讓它變成 {want:?}").into())
+}
+
+/// 鋤頭翻得動的土
+fn tillable(s: BlockState) -> bool { matches!(s.into(), BlockKind::GrassBlock | BlockKind::Dirt) }
+/// 空的，或只有雜草
+fn bare(s: BlockState) -> bool { s.is_air() || act::replaceable(s) && see::solid(s).is_none() && FluidState::from(s).kind == FluidKind::Empty }
+fn wet(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Water }
+
+/// 附近最適合開田的地方：露天的草地或泥土，4 格內有水，離別人蓋的東西夠遠
+fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos, bad: &[BlockPos]) -> Option<Farm> {
+    let built = see::buildings(&at, me, &fence.farms);
+    let good = |p: BlockPos| at(p.down(1)).is_some_and(tillable) && at(p).is_some_and(bare) && at(p.up(1)).is_some_and(bare);
+    // 水要跟泥土一樣高，或高一格
+    let damp = |p: BlockPos| (-4..=4).any(|x| (-4..=4).any(|z| [-1, 0].iter().any(|&y| at(p + BlockPos::new(x, y, z)).is_some_and(wet))));
+    let mut best = None;
+    for x in -RADIUS..=RADIUS { for z in -RADIUS..=RADIUS { for y in -1..=1 { for east in [true, false] {
+        let f = Farm { spot: me + BlockPos::new(x, y, z), east };
+        let sky = (2..=12).all(|n| at(f.spot.up(n)).is_some_and(|s| see::solid(s).is_none()));
+        if !sky || bad.contains(&f.spot) || !f.lane().into_iter().all(good) { continue; }
+        let cells = f.plots();
+        if cells.iter().chain(&f.lane()).any(|&p| fence.out(p) || see::close(p, &built) || fence.farms.iter().any(|o| o.has(p))) { continue; }
+        let n = cells.iter().filter(|&&p| good(p) && damp(p)).count() as i32;
+        // 每一株都要有水，不然翻好的土會變回去
+        if n < 4 || cells.iter().any(|&p| good(p) && !damp(p)) { continue; }
+        let score = (n, -(x.abs() + z.abs()));
+        if best.is_none_or(|(s, _)| score > s) { best = Some((score, f)); }
+    } } } }
+    best.map(|b| b.1)
+}
+
+/// 點得到的雜草，近的先
+fn grass(bot: &Client, fence: &Fence, me: BlockPos) -> azalea::Result<Option<BlockPos>> {
+    use BlockKind::*;
+    let mut all: Vec<BlockPos> = {
+        let world = bot.world()?;
+        let world = world.read();
+        let at = |p| world.get_block_state(p);
+        let built = see::buildings(at, me, &fence.farms);
+        (-RADIUS..=RADIUS).flat_map(|x| (-2..=2).flat_map(move |y| (-RADIUS..=RADIUS).map(move |z| me + BlockPos::new(x, y, z))))
+            .filter(|&p| at(p).is_some_and(|s| matches!(s.into(), ShortGrass | TallGrass | Fern | LargeFern)) && !fence.out(p) && !see::close(p, &built)).collect()
+    };
+    all.sort_by_key(|&p| { let d = p - me; d.x * d.x + d.y * d.y + d.z * d.z });
+    for p in all { if act::aim(bot, p, false)?.is_some() { return Ok(Some(p)); } }
+    Ok(None)
+}
+/// 打掉一株草，有掉種子就撿起來
+async fn pick(bot: &Client, fence: &Fence, grass: BlockPos) -> Try {
+    let seeds = ItemKind::WheatSeeds;
+    act::halt(bot, see::block_at(bot.position()?)).await?;
+    let had = act::count(bot, &seeds.into())?;
+    act::break_block(bot, grass).await?;
+    for _ in 0..60 {
+        let me = bot.position()?;
+        let dropped = see::near::<With<Item>>(bot)?.into_iter().any(|e| e.get_component::<ItemItem>().is_some_and(|i| i.0.kind() == seeds) && e.position().is_ok_and(|p| p.distance_to(me) < 6.));
+        if !dropped || act::count(bot, &seeds.into())? > had { break; }
+        act::fetch(bot, fence, |k| k == seeds)?;
+        bot.wait_ticks(1).await;
+    }
+    bot.walk(azalea::WalkDirection::None);
+    bot.set_jumping(false);
+    act::halt(bot, see::block_at(bot.position()?)).await
+}

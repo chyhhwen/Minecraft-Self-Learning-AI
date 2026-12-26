@@ -1,5 +1,6 @@
 //! 把真遊戲裡看到的東西填進迷你世界的 `World`。
 //! 哪些動作能做、任務怎麼拆，都直接用訓練時的 `legal` 和 `task`，不抄第二份。
+use crate::farm::Farm;
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::{entity::Entity, query::{Or, QueryFilter, With}};
 use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Chicken, Cow, CustomName, Pig, Sheep}};
@@ -20,6 +21,8 @@ const HOME: i32 = 5;
 pub struct Fence {
     /// 剛剛試過不行的格子，還要避開幾步
     pub shut: HashMap<(i32, i32), u32>,
+    /// 自己種的田：不算別人蓋的，但也不要踩進去或挖掉
+    pub farms: Vec<Farm>,
 }
 impl Fence {
     pub fn out(&self, p: BlockPos) -> bool {
@@ -36,19 +39,25 @@ pub fn look(bot: &Client, fence: &Fence) -> azalea::Result<World> {
 
 /// 把現在看到的填進 w，以前看過的地方留著。w.x、w.y、w.z、w.steps 要先設好
 pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> {
-    let me = block_at(bot.position()?);
+    let me = crate::go::afloat(bot)?.unwrap_or(block_at(bot.position()?));
     let cows = animals(bot)?;
     let built;
     {
         let world = bot.world()?;
         let world = world.read();
-        built = buildings(|p| world.get_block_state(p), me);
+        built = buildings(|p| world.get_block_state(p), me, &fence.farms);
         // 還沒載入的、不能去的地方、別人家旁邊的都當成牆：不要挖
         w.look(|x, y, z| {
             let p = me + BlockPos::new(x, z, y);
             if fence.out(p) { return Some(Block::Wall); }
+            if crop(p, me, &fence.farms) { return Some(Block::Water); }
             guarded(cell_at(|p| world.get_block_state(p), p), p, &built)
         });
+    }
+    {
+        let world = bot.world()?;
+        let world = world.read();
+        w.see_water(|x, z| crate::go::surface(|p| world.get_block_state(p), me + BlockPos::new(x, 0, z)).filter(|p| !fence.out(*p)).map(|p| p.y - me.y));
     }
     let mut seen = vec![];
     for cow in cows {
@@ -66,7 +75,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
         let d = at - me;
         if d.x.abs() > SIGHT || d.z.abs() > SIGHT || d.y.abs() > SIGHT / 2 { continue; }
         // 蜘蛛白天不會主動打人，沉屍白天只打水裡的人
-        if !night && matches!(foe.kind()?, EntityKind::Spider | EntityKind::CaveSpider | EntityKind::Drowned) { continue; }
+        if !night && match foe.kind()? { EntityKind::Spider | EntityKind::CaveSpider => true, EntityKind::Drowned => !bot.physics()?.is_in_water(), _ => false } { continue; }
         let world = bot.world()?;
         let world = world.read();
         if threat(|p| world.get_block_state(p), me, at) { seen.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
@@ -93,11 +102,15 @@ fn made(s: BlockState) -> bool {
     MADE[s.id() as usize]
 }
 /// 四周有哪些人蓋的方塊
-fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos) -> Vec<BlockPos> {
+pub fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, farms: &[Farm]) -> Vec<BlockPos> {
     let r = RADIUS + 1 + HOME;
-    (-r..=r).flat_map(|x| (-3 - HOME..=6 + HOME).flat_map(move |y| (-r..=r).map(move |z| me + BlockPos::new(x, y, z)))).filter(|&p| at(p).is_some_and(made)).collect()
+    (-r..=r).flat_map(|x| (-3 - HOME..=6 + HOME).flat_map(move |y| (-r..=r).map(move |z| me + BlockPos::new(x, y, z)))).filter(|&p| at(p).is_some_and(made) && !farms.iter().any(|f| f.has(p))).collect()
 }
-fn close(p: BlockPos, built: &[BlockPos]) -> bool { built.iter().any(|b| (b.x - p.x).abs().max((b.y - p.y).abs()).max((b.z - p.z).abs()) <= HOME) }
+/// 自己田裡腳的高度那層，AI 會看成過不去。人已經在田裡的話，走道要留給它走出來
+fn crop(p: BlockPos, me: BlockPos, farms: &[Farm]) -> bool {
+    farms.iter().any(|f| p.y == f.spot.y && f.has(p) && (!f.has(me) || f.plots().contains(&p)))
+}
+pub fn close(p: BlockPos, built: &[BlockPos]) -> bool { built.iter().any(|b| (b.x - p.x).abs().max((b.y - p.y).abs()).max((b.z - p.z).abs()) <= HOME) }
 /// 別人家旁邊的方塊當成牆：站得上去，但不要挖
 fn guarded(b: Option<Block>, p: BlockPos, built: &[BlockPos]) -> Option<Block> {
     b.map(|b| if b != Block::Water && close(p, built) { Block::Wall } else { b })
@@ -348,7 +361,7 @@ mod tests {
         // 東邊是原木牆，再過去幾格有一扇門
         for (door, want) in [(6, Block::Water), (7, Block::Tree)] {
             let at = world(vec![(1, 0, 0, OakLog), (1, 1, 0, OakLog), (door, 0, 0, OakDoor)]);
-            let built = buildings(|p| Some(at(p)), BlockPos::new(0, 0, 0));
+            let built = buildings(|p| Some(at(p)), BlockPos::new(0, 0, 0), &[]);
             let mut w = World::blank();
             w.look(|x, y, z| { let p = BlockPos::new(x, z, y); guarded(cell_at(|p| Some(at(p)), p), p, &built) });
             assert_eq!((w.at(w.x + 1, w.y), w.at(w.x, w.y + 1)), (want, Block::Grass), "門在 {door} 格外");

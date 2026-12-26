@@ -5,7 +5,7 @@ use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::bot::direction_looking_at;
-use azalea::{BlockPos, WalkDirection};
+use azalea::{BlockPos, Vec3, WalkDirection};
 use mc_self_learn::world::Block;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -61,6 +61,22 @@ async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn 
     Err("重找 10 次路還是走不到".into())
 }
 
+/// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
+pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try {
+    let me = see::block_at(bot.position()?);
+    let path = {
+        let world = bot.world()?;
+        let world = world.read();
+        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
+        // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
+        plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| p == to).ok_or("找不到路")?
+    };
+    let did = follow(bot, &path[..most.min(path.len())]).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    did
+}
+
 /// 頭在水裡就先游到水面。上不去就馬上放棄，離線才不會繼續扣血
 async fn rise(bot: &Client) -> act::Try {
     let look = |p| -> azalea::Result<Option<BlockState>> { Ok(bot.world()?.read().get_block_state(p)) };
@@ -102,17 +118,36 @@ pub async fn ashore(bot: &Client, fence: &Fence) -> act::Try {
 /// 可以游過去的水
 fn wet(s: BlockState) -> bool { s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Water }
 
+/// 這根柱子可以游泳的水面：不流動的水，上面兩格空著。從腳上面一格往下找四格
+pub fn surface(at: impl Fn(BlockPos) -> Option<BlockState>, foot: BlockPos) -> Option<BlockPos> {
+    let still = |s: BlockState| wet(s) && FluidState::from(s).amount >= 8 && !matches!(BlockKind::from(s), BlockKind::BubbleColumn);
+    let clear = |p| at(p).is_some_and(|s| s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty && see::solid(s).is_none());
+    [1, 0, -1, -2].map(|y| foot.up(y)).into_iter().find(|&p| at(p).is_some_and(still) && clear(p.up(1)) && clear(p.up(2)))
+}
+/// 正浮在水面上的話，是哪一格水面
+pub fn afloat(bot: &Client) -> azalea::Result<Option<BlockPos>> {
+    if !bot.physics()?.is_in_water() { return Ok(None); }
+    let (world, me) = (bot.world()?, see::block_at(bot.position()?));
+    let world = world.read();
+    Ok(surface(|p| world.get_block_state(p), me).filter(|p| (p.y - me.y).abs() <= 1))
+}
+/// 游到或下水到 to，這一刻要往幾度按前進、要不要跳。到了就是 None
+pub fn stroke(at: Vec3, in_water: bool, on_ground: bool, to: BlockPos, shore: bool) -> Option<(Option<f32>, bool)> {
+    let c = to.center_bottom();
+    let far = (c - at).horizontal_distance();
+    let there = see::block_at(at) == to;
+    if there && if shore { on_ground } else { in_water && far < 0.35 } { return None; }
+    Some(((far > 0.1).then(|| direction_looking_at(at, c).y_rot()), in_water || to.y > see::block_at(at).y))
+}
+
 /// 浮在水面往隔壁那格游，或爬上岸
-async fn swim(bot: &Client, to: BlockPos) -> act::Try {
+pub async fn swim(bot: &Client, to: BlockPos) -> act::Try {
     let shore = !bot.world()?.read().get_block_state(to).is_some_and(wet);
     loop {
-        let (at, c) = (bot.position()?, to.center_bottom());
-        let far = (c - at).horizontal_distance();
-        if far > 2.5 { return Err("被沖走了".into()); }
-        if if shore { bot.physics()?.on_ground() && see::block_at(at) == to } else { far < 0.35 } { return Ok(()); }
-        bot.set_direction(direction_looking_at(at, c).y_rot(), 0.);
-        bot.walk(if far > 0.1 { WalkDirection::Forward } else { WalkDirection::None });
-        bot.set_jumping(true);
+        let (at, body) = (bot.position()?, bot.physics()?);
+        if (to.center_bottom() - at).horizontal_distance() > 2.5 { return Err("被沖走了".into()); }
+        let Some(keys) = stroke(at, body.is_in_water(), body.on_ground(), to, shore) else { return Ok(()) };
+        act::press(bot, keys);
         bot.wait_ticks(1).await;
     }
 }

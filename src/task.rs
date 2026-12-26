@@ -25,7 +25,7 @@ pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 13;
 pub type Obs = Vec<(u16, f32)>;
 
 /// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
-/// 只用看過的地方算；擋路的可以挖過去，算三步，用手挖石頭算十五步。不知道長怎樣的格子也算一種東西：探索就是往那裡走
+/// 只用看過的地方算；游泳一格算四步，所以有路就先走路；擋路的可以挖過去，算三步，用手挖石頭算十五步。不知道長怎樣的格子也算一種東西：探索就是往那裡走
 /// 後面那個是最近的各在哪一格
 pub struct Near([Option<(u32, usize)>; NEAR], [(i32, i32); NEAR]);
 
@@ -44,7 +44,10 @@ impl Near {
             for (x, y, from, first) in std::mem::take(&mut rows[cost as usize % 16]) {
                 if w.index(x, y).is_none_or(|i| std::mem::replace(&mut been[i], true)) { continue; }
                 let mut z = from;
-                if cost > 0 {
+                if let Some(s) = w.swims(x, y, from).filter(|_| cost > 0) {
+                    if w.cows.contains(&(x, y)) || w.foe_at(x, y) { continue; }
+                    z = s;
+                } else if cost > 0 {
                     let Some((b, to)) = w.from(x, y, from) else {
                         // 從沒看過，或是從差很多的高度看過，不知道從這裡看是什麼
                         let k = if w.age(x, y).is_none() { UNSEEN } else { ODD };
@@ -70,7 +73,7 @@ impl Near {
                 for (d, (dx, dy)) in DIRS.into_iter().enumerate() {
                     let (x, y) = (x + dx, y + dy);
                     if w.index(x, y).is_none_or(|i| been[i]) { continue; }
-                    let more = match w.from(x, y, z) { Some((b, _)) if w.can_mine(b) => 3, Some((b, _)) if w.can_dig(b) => 15, _ => 1 };
+                    let more = if w.swims(x, y, z).is_some() { 4 } else { match w.from(x, y, z) { Some((b, _)) if w.can_mine(b) => 3, Some((b, _)) if w.can_dig(b) => 15, _ => 1 } };
                     rows[(cost + more) as usize % 16].push((x, y, z, if cost == 0 { d } else { first }));
                 }
             }
@@ -82,7 +85,8 @@ impl Near {
     /// 往那種東西走的下一個動作：前面是空的就走過去，擋著就先面向它再挖
     fn go(&self, w: &World, what: usize) -> Option<usize> {
         let (_, d) = self.0[what]?;
-        Some(if w.dir == d && !w.free(w.x + DIRS[d].0, w.y + DIRS[d].1) { 4 } else { d })
+        let (x, y) = (w.x + DIRS[d].0, w.y + DIRS[d].1);
+        Some(if w.dir == d && !w.free(x, y) && w.swims(x, y, w.z).is_none() { 4 } else { d })
     }
     /// 在洞裡往最近的不知道的地方挖。在地面上先去沒看過的，不然會在高低差旁邊來回走
     fn explore(&self, w: &World) -> Option<usize> { self.go(w, self.unknown(w)?) }
@@ -183,6 +187,17 @@ fn bring(w: &World, near: &Near, can: u32, what: Block) -> Option<usize> {
     (0..4).find(open).or((can >> 4 & 1 == 1).then_some(4)).or_else(|| near.explore(w))
 }
 
+/// 真遊戲裡做裝備用的：讓身邊有工作台，身上還要有 wood 片木板，不夠就先去砍樹。stick 是還缺木棒。有怪物時一樣先躲
+pub fn bench(w: &World, near: &Near, can: u32, stick: bool, wood: u32) -> Option<usize> {
+    if let Some(a) = guard(w, can) { return Some(a); }
+    let (i, table) = (&w.inv, w.near(Block::Table));
+    let a = if stick { planks(i, 2).or(Some(6)) }
+        else if wood > 0 && i[PLANK] + i[LOG] * 4 < wood + if table { 0 } else { 4 } { None }
+        else if table && i[PLANK] < wood { Some(5) }
+        else { bring(w, near, can, Block::Table) };
+    a.filter(|&a| can >> a & 1 == 1).or_else(|| next(w, near, can, TREE).map(|n| n.0))
+}
+
 /// 現在可以選的任務。附近找不到牛就先不找食物，除非沒有別的可以做
 pub fn legal(w: &World, near: &Near, can: u32) -> u16 {
     let all = (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t);
@@ -229,6 +244,51 @@ pub fn observe(w: &World, near: &Near, o: &mut Obs) {
 mod tests {
     use super::*;
     use crate::{ppo, rng::Rng};
+
+    /// 被水圍住就游過去，旁邊有路就走路；不能游的水還是過不去
+    #[test]
+    fn swims_only_when_it_has_to() {
+        // 東邊隔著兩格水，其他三面是人蓋的牆，牆上開不開門
+        let near = |swim: bool, door: bool| {
+            let mut w = World::blank();
+            w.look(|x, y, z| match (x, z) {
+                _ if door && y < 0 && x == 0 => (z < 0).then_some(Block::Dirt),
+                _ if x < 0 || x < 2 && y != 0 => (z < 6).then_some(Block::Wall),
+                (1 | 2, -1) => Some(Block::Water),
+                _ => (z < 0).then_some(Block::Dirt),
+            });
+            if swim { w.see_water(|x, _| (1..=2).contains(&x).then_some(-1)); }
+            Near::new(&w).explore(&w)
+        };
+        assert_eq!(near(true, false), Some(3), "往東游");
+        assert_eq!(near(false, false), None, "不能游就沒有路");
+        assert_eq!(near(true, true), Some(0), "北邊有路就走路");
+    }
+
+    /// 只有鐵錠、沒有木頭，也走得到「身邊有工作台」
+    #[test]
+    fn gets_a_bench_from_nothing() {
+        // 盾牌要多砍一棵樹。有幾個世界走得到的樹不夠，給 1,200 步也一樣，真遊戲會放棄
+        for (wood, most) in [(0, 45), (6, 40)] {
+        let mut won = 0;
+        for seed in 0..50 {
+            let mut s = Sim::new(seed);
+            s.w.inv[INGOT] = 26;
+            (s.elites, s.w.clock) = (false, 0); // 只看湊不湊得到材料，躲怪物另外測
+            let ready = |w: &World| w.near(Block::Table) && w.inv[PLANK] >= wood;
+            while !s.done && s.w.steps < 200 && !ready(&s.w) {
+                let near = Near::new(&s.w);
+                // 沒有動作的時候，跟真遊戲一樣交給別的任務
+                let can = s.w.legal();
+                let other = || (0..TASKS).find_map(|t| next(&s.w, &near, can, t)).map_or(WAIT, |n| n.0);
+                let a = bench(&s.w, &near, can, false, wood).unwrap_or_else(other);
+                s.step(a);
+            }
+            won += ready(&s.w) as u32;
+        }
+        assert!(won >= most, "要 {wood} 片木板：50 個世界只有 {won} 個準備好");
+        }
+    }
 
     /// 沒有牛的時候一直找食物：要到處看，不能在兩格之間來回走
     #[test]
