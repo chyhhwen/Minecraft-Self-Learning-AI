@@ -50,6 +50,30 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         }
         // 蓋家、把東西放進箱子、出門
         if what == "build" { crate::home::build(bot).await?; continue; }
+        // 把已經載入的地方地面多高、是什麼，記進 runs/ground.txt，找蓋東西的平地用
+        // 蓋莊園：estate 是選下一樣並列出缺什麼，raise:秒數 是照圖蓋，make:東西=幾個 是合成，
+        // log:幾個、sand:幾個 是去砍樹、挖沙，stone:幾個 是挖直井，up:幾格 是墊高，down:幾格 是往下挖
+        if what == "estate" { crate::build::choose(bot)?; continue; }
+        if let Some((cmd, arg)) = what.split_once(':') {
+            use azalea::registry::builtin::{BlockKind, ItemKind};
+            let fence = crate::see::Fence { farms: crate::farm::load(), lit: crate::light::load(), ..Default::default() };
+            let n = arg.parse::<i32>().unwrap_or(0);
+            let did = match cmd {
+                "raise" => crate::build::work(bot, n as u64).await.map(|_| ()),
+                "make" => match arg.split_once('=') { Some((k, n)) => crate::build::make(bot, k, n.parse()?).await, None => Err("要寫 make:東西=幾個".into()) },
+                "log" => crate::home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, n).await,
+                "sand" => crate::home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, n).await,
+                "stone" => crate::build::quarry(bot, n).await,
+                "up" => { for _ in 0..n { crate::act::up(bot).await?; } Ok(()) }
+                "down" => { for _ in 0..n { crate::act::down(bot).await?; } Ok(()) }
+                _ => Err("沒有這個指令".into()),
+            };
+            if ["raise", "make", "log", "sand", "stone", "up", "down"].contains(&cmd) {
+                match did { Ok(()) => println!("  做好了 {what}，血 {:.1}", bot.health()?), Err(e) => return Err(format!("{what} 沒做成：{e}").into()) }
+                continue;
+            }
+        }
+        if what == "land" { println!("  量了 {} 格", crate::build::survey(bot)?); continue; }
         if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
         // 穿上最好的護甲，跟玩的時候一樣
         if what == "wear" { println!("  穿上 {} 件", crate::act::wear(bot, crate::see::block_at(bot.position()?)).await?); continue; }

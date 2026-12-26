@@ -29,6 +29,7 @@ pub const PARTS: [Part; 32] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chi
 /// 四個時代。一個時代的東西都有了，才進到下一個
 pub const ERAS: [&str; 4] = ["莊園", "城鎮", "城堡", "帝國"];
 impl Part {
+    pub fn named(name: &str) -> Option<Part> { PARTS.into_iter().find(|p| p.name() == name) }
     pub fn name(self) -> &'static str {
         match self {
             House => "房子", Field => "大田", Path => "石頭路", Pen => "養動物的柵欄", Lamps => "路燈", Porch => "門廊", Upper => "二樓",
@@ -40,8 +41,8 @@ impl Part {
     }
     pub fn era(self) -> usize { match self as usize { 0..=11 => 0, 12..=18 => 1, 19..=25 => 2, _ => 3 } }
     /// 要先有哪個
-    fn needs(self) -> Option<Part> {
-        match self { House => None, Lamps => Some(Path), Enchant => Some(Pen), Field2 => Some(Field), Spires => Some(Palace), Statue => Some(Plaza), Flags => Some(Palace), _ => Some(House) }
+    fn needs(self) -> &'static [Part] {
+        match self { House => &[], Lamps => &[Path], Enchant => &[Pen, Chimney], Field2 => &[Field], Porch => &[Upper], Spires | Flags => &[Palace], Statue => &[Plaza], _ => &[House] }
     }
 }
 
@@ -132,7 +133,7 @@ pub fn wish(t: &Taste, done: &[Part], life: Life) -> Option<(Part, &'static str)
         (more + t.fond[p as usize] as i32, why)
     };
     let era = PARTS.iter().filter(|p| !done.contains(p)).map(|p| p.era()).min()?;
-    PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().is_none_or(|n| done.contains(&n))).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
+    PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().iter().all(|n| done.contains(n))).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
 }
 
 /// 有這些東西的時候，整塊地該長什麼樣子。改造就是跟現在的樣子比，差哪裡就補哪裡
@@ -233,7 +234,8 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
         walls(t, b, (x, TALL + 1, z), w, d, false);
         for h in 0..=TALL { b.insert((hole.0, h, hole.1), "ladder facing=south,waterlogged=false".into()); }
         top = TALL * 2 + 1;
-        for a in [x + 2, x + w - 4] { b.insert((a, TALL + 1, z + d - 2), "torch ".into()); }
+        // 放在梯子口旁邊，站在梯子上就插得到
+        b.insert((x + w - 4, TALL + 1, z + 1), "torch ".into());
     }
     // 斜屋頂，前後各多出一格，兩邊的三角形用木板補滿
     let half = d / 2 + 1;
@@ -250,7 +252,7 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     } }
     if d >= 9 { for a in [x, x + w - 1] { b.insert((a, top + 2, z + d / 2), "glass ".into()); } }
     // 家具靠北邊的牆
-    for (n, what) in ["crafting_table ", "furnace facing=south,lit=false", "chest facing=south,type=single,waterlogged=false", "bookshelf "].into_iter().enumerate() { set(b, (x + 1 + n as i32, 0, z + 1), what); }
+    for (n, what) in ["crafting_table ", "furnace facing=south,lit=false", "chest facing=south,type=single,waterlogged=false", "barrel facing=south,open=false"].into_iter().enumerate() { set(b, (x + 1 + n as i32, 0, z + 1), what); }
     for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d - 2), "torch ".into()); }
     if chimney {
         // 在西邊的外牆，比屋脊高兩格
@@ -293,7 +295,7 @@ fn library(t: &Taste, b: &mut Build) {
 fn field(b: &mut Build, x: i32, z: i32, post: &str) {
     for (a, c) in rim(x, z, 11, 11) { b.insert((a, -1, c), log(post, if c == z || c == z + 10 { 'x' } else { 'z' })); }
     for a in x + 1..x + 10 { for c in z + 1..z + 10 {
-        if (a, c) == (x + 5, z + 5) { b.insert((a, -1, c), "water level=0".into()); b.insert((a, 0, c), slab("oak_slab").replace("bottom", "top")); continue; }
+        if (a, c) == (x + 5, z + 5) { b.insert((a, -1, c), "water level=0".into()); continue; }
         b.insert((a, -1, c), "farmland moisture=7".into());
         b.insert((a, 0, c), "wheat age=7".into());
     } }

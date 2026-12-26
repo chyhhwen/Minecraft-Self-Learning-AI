@@ -79,7 +79,7 @@ fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos
 }
 
 /// 身邊有怪物就先打，最多打 5 回合
-async fn guard(bot: &Client) -> Try {
+pub async fn guard(bot: &Client) -> Try {
     for _ in 0..5 {
         let Some(at) = act::close(bot)? else { break };
         if let Err(e) = act::fight(bot, at).await { println!("        {e}"); }
@@ -88,7 +88,7 @@ async fn guard(bot: &Client) -> Try {
     Ok(())
 }
 /// 站回 to。被打退或還沒走到都會重試
-async fn stand(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
+pub async fn stand(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     for _ in 0..4 {
         if see::block_at(bot.position()?) == to { return act::walk(bot, to).await; }
         if let Err(e) = crate::go::hop(bot, fence, to, 200).await { println!("        走不回去：{e}"); }
@@ -124,10 +124,13 @@ fn reachable(bot: &Client, at: BlockPos) -> azalea::Result<bool> {
 fn is(k: BlockKind) -> impl Fn(BlockState) -> bool { move |s| BlockKind::from(s) == k }
 
 /// 蓋房子要的木頭不夠就去砍，只砍沒靠近別人家的橡木
-async fn wood(bot: &Client, fence: &Fence, want: i32) -> Try {
-    let logs = || act::count(bot, &vec![ItemKind::OakLog].into());
+async fn wood(bot: &Client, fence: &Fence, want: i32) -> Try { gather(bot, fence, BlockKind::OakLog, ItemKind::OakLog, want).await }
+/// 去附近挖 block，直到身上有 want 個 item。附近沒有了就換個地方找。沙子只挖旁邊沒有水的
+pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKind, want: i32) -> Try {
+    let logs = || act::count(bot, &vec![item].into());
     let mut bad: Vec<BlockPos> = vec![];
-    for _ in 0..40 {
+    let mut moved = 0;
+    for _ in 0..want * 2 + 40 {
         if logs()? >= want { return Ok(()); }
         guard(bot).await?;
         let me = see::block_at(bot.position()?);
@@ -137,25 +140,32 @@ async fn wood(bot: &Client, fence: &Fence, want: i32) -> Try {
             let at = |p| world.get_block_state(p);
             let built = see::theirs(see::buildings(at, me, LOOK + 3, &fence.farms), fence);
             let mut all: Vec<BlockPos> = (-LOOK..=LOOK).flat_map(|x| (-5..=6).flat_map(move |y| (-LOOK..=LOOK).map(move |z| me + BlockPos::new(x, y, z))))
-                .filter(|&p| at(p).is_some_and(is(BlockKind::OakLog)) && !bad.contains(&p) && !see::close(p, &built)).collect();
+                .filter(|&p| at(p).is_some_and(is(block)) && !bad.contains(&p) && !see::close(p, &built))
+                .filter(|&p| block == BlockKind::OakLog || at(p.up(1)).is_some_and(|s| s.is_air()) && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&(x, z)| at(p + BlockPos::new(x, 0, z)).is_some_and(|s| FluidState::from(s).kind == FluidKind::Empty))).collect();
             all.sort_by_key(|p| { let d = *p - me; d.x * d.x + d.z * d.z + 3 * d.y * d.y });
             // 站在旁邊、地面上，原木在腳到頭上兩格之間
-            all.into_iter().take(40).find_map(|p| mc_self_learn::world::DIRS.iter().flat_map(|&(x, z)| (-3..=0).map(move |y| p + BlockPos::new(x, y, z)))
+            all.into_iter().take(40).find_map(|p| mc_self_learn::world::DIRS.iter().flat_map(|&(x, z)| (-3..=1).map(move |y| p + BlockPos::new(x, y, z)))
                 .find(|&s| at(s.down(1)).is_some_and(hard) && [0, 1].iter().all(|&n| at(s.up(n)).is_some_and(|s| s.is_collision_shape_empty()))).map(|s| (p, s)))
         };
-        let Some((log, by)) = next else { return Err("附近沒有可以砍的橡樹".into()) };
+        let Some((log, by)) = next else {
+            moved += 1;
+            if moved > 8 { return Err(format!("附近找不到 {}", block.to_str()).into()); }
+            println!("        這附近沒有 {}，換個地方找", block.to_str());
+            if let Err(e) = crate::go::detour(bot, fence, 0.7 * moved as f64, 28.).await { println!("        {e}"); }
+            continue;
+        };
         let had = logs()?;
         let did = async { if me != by { crate::go::hop(bot, fence, by, 200).await?; } act::break_block(bot, log).await }.await;
         if let Err(e) = did { println!("        砍不到 {} {} {}：{e}", log.x, log.y, log.z); bad.push(log); continue; }
         for _ in 0..12 {
             if logs()? > had { break; }
-            act::fetch(bot, fence, |k| k == ItemKind::OakLog)?;
+            act::fetch(bot, fence, |k| k == item)?;
             bot.wait_ticks(5).await;
         }
         act::halt(bot, see::block_at(bot.position()?)).await?;
-        println!("        砍到橡木，現在 {} 根", logs()?);
+        println!("        {} 現在 {} 個", item.to_str(), logs()?);
     }
-    Err("砍了 40 次還不夠".into())
+    Err("試了很多次還不夠".into())
 }
 
 /// 找地方蓋家，蓋好把用不到的東西放進箱子
