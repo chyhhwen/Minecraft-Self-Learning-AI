@@ -2,6 +2,8 @@
 //! 加上 go 和座標就走過去，被埋住會自己挖出來；換成 way 就只印路線。
 //! 斷線就結束，不自動重連。
 mod act;
+#[allow(dead_code)] // 還沒接上：先看過設計再動工
+mod estate;
 mod farm;
 mod go;
 mod home;
@@ -154,6 +156,7 @@ async fn handle(bot: Client, event: Event, state: State) {
         }
         // 看選單的時候，外掛的回答常常寫在聊天裡
         Event::Chat(c) if menu::asked().is_some() => println!("  聊天：{}", c.message()),
+        Event::Chat(c) => if let (Some(who), text) = c.split_sender_and_content() { mood::hear(&bot, &who, &text, &log.doing) },
         Event::Death(why) => {
             // 同一次死亡會來兩個事件，只有一個可能帶著伺服器寫的死因，所以兩個都印
             let why = why.map_or("沒有附死因".into(), |p| p.message.to_string());

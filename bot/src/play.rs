@@ -84,6 +84,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
     let mut thirsty = true; // 補血藥水還能不能用
     let mut special = vec![]; // 商店買的或撿到的特別東西
+    let (mut prowl, mut chase) = (0, 0); // 第幾 tick 之後才再去找怪物練等級，和這次追了幾段
     let mut resting = false; // 正在休息回血
     let mut gemmed = 0; // 第幾 tick 之後才能再為了做鑽石裝回家
     let mut back = VISIT; // 玩到第幾 tick 要回家一趟
@@ -227,6 +228,23 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 prepare -= bench.is_some() as u32; // 躲怪物的時候不算
             }
         }
+        // 裝備齊、血夠、不餓，就去找普通怪物練等級。走到看得見，下面的魔法就會開打
+        let healthy = bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && w.food >= 12;
+        if !weak && healthy && lacks.is_empty() && w.ticks >= prowl && w.foes.is_empty() && float.is_none() && crate::magic::learned() && act::elites(bot, 24.)?.is_empty() {
+            if let Some(&foe) = act::prey(bot)?.first() {
+                act::halt(bot, me).await?;
+                let went = crate::go::hop(bot, &fence, foe, 4).await;
+                chase += 1;
+                if went.is_ok() {
+                    if chase == 1 { println!("[{}] 第 {} 步  練等級：去找 {} {} {} 的怪物", online(&state.0.lock().unwrap()), step + 1, foe.x, foe.y, foe.z); }
+                    state.0.lock().unwrap().doing = "練等級".into();
+                    mood::think(bot, "練等級");
+                }
+                // 走不到，或追了 15 段還沒打到，就一分鐘後再說
+                if went.is_err() || chase >= 15 { (prowl, chase) = (w.ticks + 1200, 0); }
+                if see::block_at(bot.position()?) != me { (job, no) = (None, 0); continue; }
+            }
+        }
         // 鎬快用完了就先補一把，不然會困在地底用手挖
         if !weak && w.foes.is_empty() && float.is_none() {
             match task::spare(&w, &Near::new(&w), can, patching) {
@@ -361,6 +379,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             println!("        放了 {shot} 次，血 {:.1}", bot.health()?);
             if shot > 0 && crate::magic::seen(bot)?.is_empty() { mood::say(bot, Mood::Won); }
             magic = step + if shot == 0 { 10 } else { 2 };
+            (prowl, chase) = (TICKS.load(Relaxed) - begin + 600, 0); // 等法力回來再找下一隻
             all = crate::bag(bot)?;
             (roamed, job, no) = (true, None, 0);
             continue;

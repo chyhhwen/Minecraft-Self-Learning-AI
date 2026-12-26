@@ -671,7 +671,7 @@ function way_home({ home, at }) {
 async function show() {
   const { at, look, view, bag, worn, held } = now, way = Math.round(look[0] / 90) & 3;
   put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}${now.steps ? `　第 ${now.steps} 步` : ''}</p>${way_home(now)}${now.goals.length ? `<p id="goals" title="做到了：${now.goals.join('、')}">里程碑 ${now.goals.length}/14${now.todo?.length ? `，還差：${now.todo.join('、')}` : ''}</p>` : ''}`);
-  const [, words, mood] = now.mind.match(/^([^]*?)(?:（心情：(.*)）)?$/);
+  const [, words, mood] = now.mind.match(/^([^]*?)(?:（([^（）]*)）)?$/);
   $('mind').className = words.startsWith('【大喊】') ? 'loud' : '';
   put('mind', words ? `${plain(words.replace('【大喊】', ''))}${mood ? `<small>${plain(mood)}</small>` : ''}` : '');
   const away = m => Math.hypot(...m.at.map((v, i) => v - at[i])) | 0;

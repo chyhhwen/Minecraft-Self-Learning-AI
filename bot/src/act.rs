@@ -742,6 +742,12 @@ pub fn elites(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
     Ok(see::foes(bot)?.iter().filter(|(e, _)| named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < far).map(see::block_at).collect())
 }
 
+/// 可以拿來練等級的怪物站在哪裡，近的排前面。有名字的精英怪不算，苦力怕也不找
+pub fn prey(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
+    let me = bot.position()?;
+    let named = |e: &EntityRef| e.get_component::<azalea::entity::metadata::CustomName>().is_some_and(|n| n.0.is_some());
+    Ok(see::foes(bot)?.iter().filter(|(e, k)| *k != Kind::Creeper && !named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < 32. && (p.y - me.y).abs() < 10.).map(see::block_at).collect())
+}
 /// 血少於這麼多就別再硬打
 const FLEE: f32 = 10.;
 /// 基岩、屏障這種生存模式拆不掉的。真的發生過：一直挖基岩，卡了兩分半
