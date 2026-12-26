@@ -65,6 +65,8 @@ cargo run --release -- go 10 64 -20
 - `bot/src/swim.rs`：趴平快泳
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](classes.md)
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
+- `bot/src/magic.rs`：用技能模式放魔法打怪物
+- `bot/src/mood.rs`：把想法和心情寫進聊天室
 - `bot/src/light.rs`：地底太黑就插火把
 - `bot/src/go.rs`：走到指定的座標、游泳、掉進水裡游上岸
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景

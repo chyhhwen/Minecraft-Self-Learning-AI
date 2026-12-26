@@ -351,10 +351,16 @@ fn holds(s: BlockState) -> bool { let k = BlockKind::from(s).to_str(); ["chest",
 /// 清掉別人放在屋裡的東西，才不會卡住
 async fn sweep(bot: &Client, h: Home) -> Try {
     let all = { let world = bot.world()?; let world = world.read(); strangers(|p| world.get_block_state(p), h) };
+    let mut stuck = false; // 拆不掉的只講一次
     for p in all {
         let s = act::block(bot, p)?;
         let what = BlockKind::from(s).to_str().trim_start_matches("minecraft:");
         if holds(s) { println!("        屋裡多了別人的 {what}（{} {} {}），不拆", p.x, p.y, p.z); continue; }
+        if act::solid(s) {
+            if !stuck { println!("        屋裡有拆不掉的 {what}（{} {} {}）", p.x, p.y, p.z); mood::say(bot, Mood::Solid); }
+            stuck = true;
+            continue;
+        }
         println!("        屋裡多了 {what}（{} {} {}），清掉", p.x, p.y, p.z);
         if let Err(e) = act::break_block(bot, p).await { println!("        清不掉：{e}"); }
     }
@@ -450,6 +456,21 @@ pub async fn leave(bot: &Client) -> Try {
     if d.x.abs().max(d.z.abs()) > 1 || !(0..=1).contains(&d.y) { return Ok(()); }
     println!("出門");
     act::walk(bot, h.0).await?;
+    let way = { let world = bot.world()?; let world = world.read(); exit(|p| world.get_block_state(p), h) };
+    match way {
+        Some((0, 1)) => {}
+        Some((x, z)) => {
+            // 門走不了，就從旁邊的牆挖出去，下次回家再補
+            println!("        門口被拆不掉的東西堵住，從旁邊出去");
+            for n in 1..=4 {
+                let p = h.at(x * n, 0, z * n);
+                for p in [p.up(1), p] { if !act::block(bot, p)?.is_collision_shape_empty() { act::break_block(bot, p).await?; } }
+                act::walk(bot, p).await?;
+            }
+            return Ok(());
+        }
+        None => { mood::say(bot, Mood::Trapped); return Err("四面都被拆不掉的東西堵住，出不去".into()); }
+    }
     act::walk(bot, h.at(0, 0, 1)).await?;
     swing(bot, h, true).await?;
     for z in 2..=4 {
@@ -463,6 +484,10 @@ pub async fn leave(bot: &Client) -> Try {
     swing(bot, h, false).await?;
     println!("        門關好了");
     Ok(())
+}
+/// 從哪一邊出得去：門優先，不行就東西兩邊。北邊有家具，不走
+fn exit(at: impl Fn(BlockPos) -> Option<BlockState>, h: Home) -> Option<(i32, i32)> {
+    [(0, 1), (1, 0), (-1, 0)].into_iter().find(|&(x, z)| (1..=4).all(|n| [0, 1].iter().all(|&y| at(h.at(x * n, y, z * n)).is_none_or(|s| !act::solid(s) && !holds(s)))))
 }
 /// 開門或關門
 async fn swing(bot: &Client, h: Home, open: bool) -> Try {
@@ -577,6 +602,18 @@ mod tests {
         assert_eq!(looks(|p| Some(if p.x == 1 && p.z == 0 && (roof + 1..=roof + 9).contains(&p.y) { BlockKind::Cobblestone } else { world(p) }.into()), h), (9, 0));
         assert_eq!(looks(|p| Some(if p.y == roof + 1 { BlockKind::OakLeaves } else if p.y == roof + 5 { BlockKind::Stone } else { world(p) }.into()), h), (0, 0));
         assert_eq!(looks(|p| Some(if p == h.at(2, 1, 0) { BlockKind::GoldBlock } else { world(p) }.into()), h), (0, 1));
+    }
+
+    /// 門口被基岩堵住就換邊走，全堵住才出不去
+    #[test]
+    fn finds_another_way_out() {
+        let h = Home(BlockPos::new(0, 64, 0));
+        let with = |bad: &[BlockPos]| exit(|p| Some(if bad.contains(&p) { BlockKind::Bedrock } else { BlockKind::Cobblestone }.into()), h);
+        assert_eq!(with(&[h.at(0, 2, 2)]), Some((0, 1)), "頭上的不擋路");
+        assert_eq!(with(&[h.at(0, 1, 3)]), Some((1, 0)));
+        assert_eq!(with(&[h.at(0, 0, 1), h.at(1, 0, 0)]), Some((-1, 0)));
+        assert_eq!(with(&[h.at(0, 0, 1), h.at(1, 0, 0), h.at(-2, 1, 0)]), None);
+        assert!(act::solid(BlockKind::Bedrock.into()) && !act::solid(BlockKind::Obsidian.into()) && !act::solid(BlockKind::Air.into()));
     }
 
     /// 認得出屋裡多出來的東西，擋路的先清；自己的家具不算

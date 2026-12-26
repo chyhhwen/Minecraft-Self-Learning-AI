@@ -341,9 +341,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
         };
         if bot.health()? <= act::HURT { mood::say(bot, Mood::Hurt); }
-        // 在地面上，怪物還有一段距離就用魔法打。太近的話來不及進技能模式，照原本的打
-        if step >= magic && w.mouth.is_none() && float.is_none() && bot.health()? > act::HURT && crate::magic::learned()
-            && let Some(foe) = crate::magic::seen(bot)?.first().filter(|f| f.0 >= 5.) {
+        // 怪物還有一段距離就用魔法打。太近的話來不及進技能模式，照原本的打。
+        // 地底也用：真伺服器的時間停在中午，怪物幾乎都在洞裡
+        if step >= magic && float.is_none() && bot.health()? > act::HURT && crate::magic::learned()
+            && { let bad = act::elites(bot, 24.)?; bad.is_empty() || crate::go::escape(bot, &fence, &bad, 12.)?.is_some() } // 真的發生過：在直井裡對精英怪用魔法，退不開，4 秒就死了
+            && let Some(foe) = crate::magic::seen(bot)?.first().filter(|f| f.0 >= if w.mouth.is_some() { 6. } else { 5. }) {
             println!("[{}] 第 {} 步  用魔法打 {:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, foe.0, bot.health()?);
             state.0.lock().unwrap().doing = "用魔法打怪物".into();
             mood::say(bot, Mood::Magic);

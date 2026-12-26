@@ -471,6 +471,7 @@ fn drops(kind: Block) -> Option<usize> {
 
 /// 挖掉一個方塊
 pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
+    if solid(block(bot, at)?) { return Err("這種方塊拆不掉".into()); }
     // 落葉和草擋住準心的話，先清掉。最多擋兩層
     for _ in 0..2 {
         if aim(bot, at, false)?.is_some() { break; }
@@ -713,6 +714,8 @@ pub fn elites(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
 
 /// 血少於這麼多就別再硬打
 const FLEE: f32 = 10.;
+/// 基岩、屏障這種生存模式拆不掉的。真的發生過：一直挖基岩，卡了兩分半
+pub fn solid(s: BlockState) -> bool { s.to_trait().behavior().destroy_time < 0. }
 /// 換成不會放出去的東西，沒有就算了
 pub fn empty(bot: &Client) { let _ = PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
 /// 有劍，血也夠，可以站著打

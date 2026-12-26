@@ -17,10 +17,10 @@ const DIG: i32 = 12;
 const ROOM: i32 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way { Walk, Down, Up, Swim }
+pub enum Way { Walk, Down, Up, Swim }
 /// 走一步：先挖掉 dig（照順序），再到 to
 #[derive(Clone, Debug)]
-struct Move { way: Way, dig: Vec<BlockPos>, to: BlockPos }
+pub struct Move { way: Way, dig: Vec<BlockPos>, to: BlockPos }
 
 /// 指令是 go 就走過去，是 way 就只印出打算怎麼走。做完就離線
 pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
@@ -87,8 +87,16 @@ fn away(me: BlockPos, foe: BlockPos) -> f64 { ((me.z - foe.z) as f64).atan2((me.
 
 /// 在地面上往怪物的反方向衝刺 far 格左右，正後方不通就偏一點。不挖東西
 pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos], far: f64) -> act::Try {
+    let path = escape(bot, fence, foes, far)?.ok_or("沒有路可以逃")?;
+    let did = follow(bot, &path, true).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    did
+}
+/// 逃得掉的路，沒有就是 None
+pub fn escape(bot: &Client, fence: &Fence, foes: &[BlockPos], far: f64) -> azalea::Result<Option<Vec<Move>>> {
     let me = see::block_at(bot.position()?);
-    let foe = *foes.first().ok_or("沒有怪物")?;
+    let Some(&foe) = foes.first() else { return Ok(None) };
     let path = {
         let world = bot.world()?;
         let world = world.read();
@@ -98,12 +106,9 @@ pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos], far: f64) -> a
         [0., 40., -40., 80., -80.].iter().find_map(|turn| {
             let mid = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe) + turn, far);
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 4)
-        }).ok_or("沒有路可以逃")?
+        })
     };
-    let did = follow(bot, &path, true).await;
-    bot.walk(WalkDirection::None);
-    bot.set_jumping(false);
-    did
+    Ok(path)
 }
 
 /// 在地底往精英怪的反方向挖 10 格。別人蓋的東西旁邊不挖
