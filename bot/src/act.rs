@@ -631,6 +631,13 @@ pub fn has_fuel(w: &World, n: i32) -> bool { fuel(&w.inv, n.min(BATCH)).is_some(
 /// 點得到的熔爐
 pub fn furnace(bot: &Client, w: &World) -> azalea::Result<Option<BlockPos>> { station(bot, w, Block::Furnace) }
 
+/// 一塊煤或炭加一根木棒，做 4 支火把。不用工作台
+pub async fn torches(bot: &Client, me: BlockPos) -> Try {
+    halt(bot, me).await?;
+    let did = tokio::time::timeout(Duration::from_secs(8), craft(bot, ItemKind::Torch, None)).await;
+    did.unwrap_or_else(|_| Err("8 秒內沒做完".into()))
+}
+
 /// 沒有煤也沒有炭的時候，一次把幾根原木燒成炭。一塊炭可以煮 8 塊肉，燒鐵錠也能用
 const CHAR: i32 = 2;
 /// 木頭夠燒炭：要燒的，加上當燃料的

@@ -4,6 +4,7 @@
 mod act;
 mod farm;
 mod go;
+mod light;
 mod play;
 #[cfg(test)]
 mod scenes;

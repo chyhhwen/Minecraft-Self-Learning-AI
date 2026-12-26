@@ -25,6 +25,8 @@ pub struct Fence {
     pub shut: HashMap<(i32, i32), u32>,
     /// 自己種的田：不算別人蓋的，但也不要踩進去或挖掉
     pub farms: Vec<Farm>,
+    /// 自己插的火把，也不算別人蓋的
+    pub lit: std::collections::HashSet<BlockPos>,
 }
 impl Fence {
     pub fn out(&self, p: BlockPos) -> bool {
@@ -47,7 +49,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     {
         let world = bot.world()?;
         let world = world.read();
-        built = buildings(|p| world.get_block_state(p), me, w.eyes, &fence.farms);
+        built = theirs(buildings(|p| world.get_block_state(p), me, w.eyes, &fence.farms), fence);
         // 還沒載入的、不能去的地方、別人家旁邊的都當成牆：不要挖
         w.look(|x, y, z| {
             let p = me + BlockPos::new(x, z, y);
@@ -115,6 +117,11 @@ fn exposed(b: Option<Block>, p: BlockPos, at: impl Fn(BlockPos) -> Option<BlockS
     if ore && !open() { Some(Block::Stone) } else { b }
 }
 /// 前後左右 eyes 格內的東西，5 格內有哪些人蓋的方塊
+/// 扣掉自己插的火把
+pub fn theirs(mut built: Vec<BlockPos>, fence: &Fence) -> Vec<BlockPos> {
+    built.retain(|p| !fence.lit.contains(p));
+    built
+}
 pub fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, eyes: i32, farms: &[Farm]) -> Vec<BlockPos> {
     let r = eyes + 1 + HOME;
     (-r..=r).flat_map(|x| (-3 - HOME..=6 + HOME).flat_map(move |y| (-r..=r).map(move |z| me + BlockPos::new(x, y, z)))).filter(|&p| at(p).is_some_and(made) && !farms.iter().any(|f| f.has(p))).collect()

@@ -62,7 +62,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());
     let (mut spare, mut patching, mut stuck) = (SPARE, false, task::Stuck::default());
     let (mut walked, mut turns) = (vec![], 0); // 連續走路經過的格子，和繞路過幾次
-    state.0.lock().unwrap().fence.farms = farmer.farms.clone();
+    {
+        let mut log = state.0.lock().unwrap();
+        (log.fence.farms, log.fence.lit) = (farmer.farms.clone(), crate::light::load());
+    }
+    let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
@@ -173,6 +177,40 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Some(_) => {}
                 None => (spare, patching) = (SPARE, false),
             }
+        }
+        // 地底太黑就插火把。煤留 2 塊燒東西
+        if !weak && bench.is_none() && step >= torch && w.foes.is_empty() && float.is_none() && { let world = bot.world()?; let world = world.read(); crate::light::dark(|p| world.get_block_state(p), me) } {
+            if act::count(bot, &ItemKind::Torch.into())? > 0 {
+                match crate::light::place(bot, me, w.dir).await {
+                    Ok(at) => {
+                        println!("        插火把在 {} {} {}", at.x, at.y, at.z);
+                        let mut log = state.0.lock().unwrap();
+                        log.doing = "插火把".into();
+                        log.fence.lit.insert(at);
+                        crate::light::save(&log.fence.lit);
+                    }
+                    Err(e) => { println!("        {e}"); torch = step + 15; }
+                }
+                (job, no) = (None, 0);
+                continue;
+            }
+            if w.inv[COAL] >= 3 {
+                if w.inv[STICK] > 0 {
+                    match act::torches(bot, me).await {
+                        Ok(()) => println!("        做好 4 支火把"),
+                        Err(e) => { println!("        沒做成火把：{e}"); torch = step + 50; }
+                    }
+                    (job, no) = (None, 0);
+                    continue;
+                }
+                let a = if w.inv[PLANK] >= 2 { 6 } else { 5 };
+                if w.inv[PLANK] + w.inv[LOG] * 4 >= 10 && can >> a & 1 == 1 { (bench, why) = (Some(a), "做火把"); }
+            }
+        }
+        // 有鐵礦要燒卻沒有煤，木頭又夠：放個熔爐，等一下就能燒炭
+        if !weak && bench.is_none() && cook > 0 && w.foes.is_empty() && float.is_none() && w.inv[ORE] >= 4 && act::can_char(&w) && act::furnace(bot, &w)?.is_none() {
+            cook -= 1;
+            (bench, why) = (task::stove(&w, &Near::new(&w), can, true), "準備燒炭");
         }
         // 沒有煤也沒有炭，身邊又剛好有熔爐：把原木燒成炭
         if bench.is_none() && cook > 0 && w.foes.is_empty() && float.is_none() && act::can_char(&w) {

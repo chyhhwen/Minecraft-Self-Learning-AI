@@ -266,7 +266,7 @@ fn wet(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Water }
 
 /// 附近最適合開田的地方：露天的草地或泥土，4 格內有水，離別人蓋的東西夠遠
 fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos, bad: &[BlockPos], closed: &[BlockPos]) -> Option<Farm> {
-    let built = see::buildings(&at, me, LOOK + 1, &fence.farms);
+    let built = see::theirs(see::buildings(&at, me, LOOK + 1, &fence.farms), fence);
     let good = |p: BlockPos| at(p.down(1)).is_some_and(tillable) && at(p).is_some_and(bare) && at(p.up(1)).is_some_and(bare);
     // 水要跟泥土一樣高，或高一格
     let mut damp = HashSet::new();
@@ -304,7 +304,7 @@ fn grass(bot: &Client, fence: &Fence, me: BlockPos, bad: &[BlockPos], closed: &[
         let world = bot.world()?;
         let world = world.read();
         let at = |p| world.get_block_state(p);
-        let built = see::buildings(at, me, RADIUS, &fence.farms);
+        let built = see::theirs(see::buildings(at, me, RADIUS, &fence.farms), fence);
         (-RADIUS..=RADIUS).flat_map(|x| (-2..=2).flat_map(move |y| (-RADIUS..=RADIUS).map(move |z| me + BlockPos::new(x, y, z))))
             .filter(|&p| at(p).is_some_and(|s| matches!(s.into(), ShortGrass | TallGrass | Fern | LargeFern)) && !bad.contains(&p) && !shut(p, closed) && !fence.out(p) && !see::close(p, &built)).collect()
     };
