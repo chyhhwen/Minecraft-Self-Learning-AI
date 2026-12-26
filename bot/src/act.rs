@@ -780,13 +780,46 @@ pub async fn fight(bot: &Client, at: BlockPos) -> Try {
 fn lower(bot: &Client) {
     bot.write_packet(ServerboundPlayerAction { action: s_player_action::Action::ReleaseUseItem, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
 }
-/// 站著一直打，最多 6 秒，回傳打了幾下。武器冷卻的時候舉盾牌，面向怪物才擋得到
+/// 這一刻該做什麼
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Beat { Wait, Jump, Hit }
+/// 起跳到開始往下掉要這麼多 tick，所以武器快好的時候就先跳
+const RISE: usize = 6;
+/// 跳砍的節奏：往下掉的時候打中是暴擊，1.5 倍傷害。left 是武器還要幾 tick 才好，fall 是正在往下掉，
+/// leap 是這一下可以用跳的。跳起來卻沒打到，落地就直接打，不會一直跳
+fn beat(left: usize, ground: bool, fall: bool, leap: bool) -> Beat {
+    match (ground, leap) {
+        (false, _) if left == 0 && fall => Beat::Hit,
+        (false, _) => Beat::Wait,
+        (true, true) if left <= RISE => Beat::Jump,
+        (true, false) if left == 0 => Beat::Hit,
+        _ => Beat::Wait,
+    }
+}
+/// 頭上有兩格空的、腳下不是水，才跳得起來
+fn headroom(bot: &Client) -> azalea::Result<bool> {
+    let me = see::block_at(bot.position()?);
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(!bot.physics()?.is_in_water() && [2, 3].iter().all(|&n| world.get_block_state(me.up(n)).is_some_and(|s| s.is_collision_shape_empty())))
+}
+/// 拿劍被三隻以上圍住時站著打，橫掃打得到全部；跳砍只打得到一隻
+fn sweeps(bot: &Client) -> azalea::Result<bool> {
+    if !bot.get_held_item()?.kind().to_str().ends_with("_sword") { return Ok(false); }
+    let me = bot.position()?;
+    Ok(see::foes(bot)?.iter().filter(|(e, _)| e.position().is_ok_and(|p| p.distance_to(me) < 3.)).count() >= 3)
+}
+/// 一直打，最多 6 秒，回傳打了幾下。能跳就跳砍；武器冷卻的時候舉盾牌，面向怪物才擋得到
 async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
     let ready = wield(bot)?;
     let wait = if ready { 0 } else { 13 }; // 剛換成劍，伺服器會重新算冷卻，太早打沒力
     let shield = bot.menu()?.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield);
     let (mut hits, mut calm) = (0, 0);
+    let mut leapt = false; // 這一下已經跳過了
+    let mut last: Option<(EntityRef, f32, bool)> = None; // 剛打的那隻、打之前的血、是不是跳砍
+    let mut hurt: [Vec<String>; 2] = Default::default(); // 站著打和跳砍各掉多少血，用來比哪個痛
     for t in 0..120 {
+        if let Some((foe, was, crit)) = &last && let Ok(now) = foe.health() && now < *was { hurt[*crit as usize].push(format!("{:.1}", was - now)); last = None; }
         if hits > 0 && (bot.health()? <= FLEE || creeper(bot)?) { break; }
         let Some((foe, kind, p)) = target(bot, Some(at))? else {
             calm += 1;
@@ -797,22 +830,35 @@ async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
         calm = 0;
         let d = direction_looking_at(bot.eye_position()?, p);
         bot.set_direction(d.y_rot(), d.x_rot());
-        if t >= wait && !bot.has_attack_cooldown() {
+        let (body, left) = (bot.physics()?, bot.attack_cooldown_remaining_ticks().max(wait.max(t) - t));
+        let (ground, fall) = (body.on_ground(), body.velocity.y < 0. && body.fall_distance > 0.);
+        let next = beat(left, ground, fall, !leapt && kind != Kind::Creeper && headroom(bot)? && !sweeps(bot)?);
+        if next != Beat::Wait {
             if *up { // 舉著盾牌不能打
                 lower(bot);
                 *up = false;
                 bot.wait_ticks(1).await;
             }
+            if next == Beat::Jump {
+                leapt = true;
+                bot.set_jumping(true);
+                bot.wait_ticks(1).await;
+                bot.set_jumping(false);
+                continue;
+            }
+            last = foe.health().ok().map(|h| (foe.clone(), h, !ground));
             foe.attack();
-            hits += 1;
+            (hits, leapt) = (hits + 1, false);
             bot.wait_ticks(1).await;
             if kind == Kind::Creeper { break; }
-        } else if shield && !*up {
+        } else if shield && !*up && ground && left > RISE {
             bot.write_packet(ServerboundUseItem { hand: InteractionHand::OffHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
             *up = true;
         }
         bot.wait_ticks(1).await;
     }
+    for _ in 0..20 { if bot.physics()?.on_ground() { break; } bot.wait_ticks(1).await; } // 落地了才做別的事
+    if hurt.iter().any(|h| !h.is_empty()) { println!("        傷害：站著打 [{}]，跳砍 [{}]", hurt[0].join(" "), hurt[1].join(" ")); }
     Ok(hits)
 }
 
@@ -1514,6 +1560,30 @@ pub mod tests {
         }
         println!("一格一停 {slow} tick，連著走 {fast} tick，衝刺 {dash} tick");
         assert!(fast * 10 < slow * 7 && dash < fast, "{slow} {fast} {dash}");
+    }
+
+    /// 用 Azalea 的物理引擎跳砍：每一下都要在往下掉的時候打，而且不能比站著打慢太多
+    #[test]
+    fn jumps_to_crit() {
+        // 劍、斧、重錘的冷卻
+        for cool in [11, 13, 20, 25, 34] { for low in [false, true] {
+            let world = flat(&if low { vec![(0, 2, 0, BlockKind::Stone)] } else { vec![] });
+            let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(BlockPos::new(8, 70, 8).center_bottom()));
+            for _ in 0..5 { sim.tick(); }
+            let (mut left, mut leapt, mut hits, mut crits) = (0, false, 0, 0);
+            for _ in 0..600 {
+                let body = sim.component::<Physics>();
+                let (ground, fall) = (body.on_ground(), body.velocity.y < 0. && body.fall_distance > 0.);
+                let next = beat(left, ground, fall, !leapt && !low);
+                if next == Beat::Hit { hits += 1; crits += !ground as i32; (left, leapt) = (cool, false); }
+                if next == Beat::Jump { leapt = true; }
+                tick(&mut sim, (None, next == Beat::Jump));
+                left = left.saturating_sub(1);
+            }
+            println!("冷卻 {cool}，頭頂{}：600 tick 打 {hits} 下，跳砍 {crits} 下", if low { "有擋" } else { "沒擋" });
+            if low { assert_eq!(crits, 0); assert!(hits >= 600 / (cool as i32 + 1)); }
+            else { assert_eq!(crits, hits, "每一下都該是跳砍"); assert!(hits as f32 * 1.5 > 600. / cool as f32 * 1.2, "跳砍反而比較虧"); }
+        } }
     }
 
     #[test]
