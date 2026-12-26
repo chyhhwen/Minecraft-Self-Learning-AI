@@ -90,6 +90,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             *CLOCK.lock().unwrap() = ((c.total_ticks % DAY as u64) as u32, TICKS.load(Relaxed), c.rate);
         }
     }
+    if let Event::Packet(p) = &event && menu::asked().is_some() { menu::heard(p); }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {
@@ -99,7 +100,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
-                else if let Some((how, clicks)) = menu::asked() { tokio::spawn(menu::show(bot.clone(), how, clicks)); }
+                else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }
                 else if let Some((to, really)) = going() { tokio::spawn(go::go(bot, state.clone(), to, really)); }
             }
             println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，擋是過不去的地方（水、懸崖、牆）", online(&log));

@@ -12,7 +12,9 @@ use azalea::mining::StopMiningBlockEvent;
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::protocol::packets::game::{ServerboundPlayerAction, ServerboundUseItem, s_interact::InteractionHand, s_player_action};
-use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS, tags::blocks as tag};
+use azalea::core::attribute_modifier_operation::AttributeModifierOperation;
+use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{AttributeModifiers, EquipmentSlotGroup, PotionContents}};
+use azalea::registry::{HolderSet, builtin::{Attribute, MenuKind, MobEffect, Potion}, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, EntityRef, SprintDirection, Vec3, WalkDirection};
 use mc_self_learn::world::*;
@@ -28,7 +30,91 @@ pub struct Fail { pub why: String, pub shut: Option<BlockPos> }
 const YAW: [f32; 4] = [180., 0., 90., -90.];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 
-const SWORDS: [ItemKind; 2] = [ItemKind::DiamondSword, ItemKind::IronSword];
+/// 拿著這個一秒能打多少傷害。看的是伺服器寫在東西上的數字，因為商店賣的木劍可能比鐵劍還強。空手是 2，鐵劍是 9.6
+fn power(i: &impl ItemComponentsExt) -> f64 {
+    // 怪物被打後半秒內不會再受傷，所以一秒最多算兩下
+    sum(i, Attribute::AttackDamage, 1., true) * sum(i, Attribute::AttackSpeed, 4., true).min(2.)
+}
+/// 本來是 base，拿在手上（hand）或穿上以後變成多少
+fn sum(i: &impl ItemComponentsExt, what: Attribute, base: f64, hand: bool) -> f64 {
+    let (mut add, mut more, mut times) = (base, 0., 1.);
+    for m in i.get_component::<AttributeModifiers>().iter().flat_map(|a| &a.modifiers) {
+        let on = match m.slot {
+            EquipmentSlotGroup::Any => true,
+            EquipmentSlotGroup::Mainhand | EquipmentSlotGroup::Hand => hand,
+            EquipmentSlotGroup::Offhand => false,
+            _ => !hand,
+        };
+        if m.kind != what || !on { continue; }
+        match m.modifier.operation {
+            AttributeModifierOperation::AddValue => add += m.modifier.amount,
+            AttributeModifierOperation::AddMultipliedBase => more += m.modifier.amount,
+            AttributeModifierOperation::AddMultipliedTotal => times *= 1. + m.modifier.amount,
+        }
+    }
+    add * (1. + more) * times
+}
+/// 這件護甲多能保命。韌性和加的血量算一半。附魔沒算
+fn tough(i: &impl ItemComponentsExt) -> f64 {
+    sum(i, Attribute::Armor, 0., false) + (sum(i, Attribute::ArmorToughness, 0., false) + sum(i, Attribute::MaxHealth, 0., false)) / 2.
+}
+/// k 跟這件鐵甲是不是穿同一個地方
+fn same_place(k: ItemKind, iron: ItemKind) -> bool {
+    let end = |k: ItemKind| k.to_str().rsplit('_').next().unwrap_or("").to_string();
+    k == iron || iron != ItemKind::Shield && worn_at(iron).is_some() && end(k) == end(iron)
+}
+/// 至少要這麼強才敢正面打，鐵劍剛好可以
+const GOOD: f64 = 9.;
+/// 背包裡最強的武器在哪一格、多強。比空手好才算
+fn weapon(bot: &Client) -> azalea::Result<Option<(usize, f64)>> {
+    let menu = bot.menu()?;
+    Ok(menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| i.is_present()).map(|i| (n, power(i)))).filter(|w| w.1 > 2.1).max_by(|a, b| a.1.total_cmp(&b.1)))
+}
+/// 拿起最強的武器，回傳是不是本來就拿著
+fn wield(bot: &Client) -> Try<bool> {
+    let Some((slot, best)) = weapon(bot)? else { return Ok(true) };
+    if power(&bot.get_held_item()?) >= best { return Ok(true); }
+    let hotbar = *bot.menu()?.hotbar_slots_range().start();
+    grab(bot, slot, hotbar)?;
+    Ok(false)
+}
+/// 把背包第 slot 格拿到手上
+fn grab(bot: &Client, slot: usize, hotbar: usize) -> Try {
+    if slot >= hotbar { bot.set_selected_hotbar_slot((slot - hotbar) as u8); }
+    else { bot.open_inventory()?.hotbar_swap(slot, bot.selected_hotbar_slot()?); }
+    Ok(())
+}
+/// 是不是補血藥水：喝的或丟的都算。商店的藥水把效果寫在 custom_effects
+fn cure(i: &ItemStack) -> bool {
+    matches!(i.kind(), ItemKind::Potion | ItemKind::SplashPotion) && i.get_component::<PotionContents>().is_some_and(|p| {
+        matches!(p.potion, Some(Potion::Healing | Potion::StrongHealing)) || p.custom_effects.iter().any(|e| e.id == MobEffect::InstantHealth)
+    })
+}
+/// 血剩一半以下、又有補血藥水就用一瓶。回傳有沒有用
+pub async fn drink(bot: &Client) -> Try<bool> {
+    if bot.health()? > HURT { return Ok(false); }
+    let menu = bot.menu()?;
+    let Some(slot) = menu.player_slots_range().find(|&n| menu.slot(n).is_some_and(cure)) else { return Ok(false) };
+    let splash = menu.slot(slot).is_some_and(|i| i.kind() == ItemKind::SplashPotion);
+    let left = || bot.menu().map(|m| m.slots()[m.player_slots_range()].iter().filter(|i| cure(i)).map(|i| i.count()).sum::<i32>());
+    let (before, now) = (left()?, bot.direction()?);
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    grab(bot, slot, *menu.hotbar_slots_range().start())?;
+    // 丟的要丟在自己腳下
+    bot.set_direction(now.y_rot(), if splash { 90. } else { now.x_rot() });
+    bot.wait_ticks(2).await;
+    let d = bot.direction()?;
+    bot.write_packet(ServerboundUseItem { hand: InteractionHand::MainHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
+    let mut used = false;
+    for _ in 0..50 {
+        bot.wait_ticks(1).await;
+        used = left()? < before;
+        if used { break; }
+    }
+    bot.set_direction(now.y_rot(), now.x_rot());
+    if used { Ok(true) } else { Err("補血藥水用不了".into()) }
+}
 /// 要做的裝備和各要幾個鐵錠。劍和盾牌便宜又最能保命，先做；再來是最擋傷害的。都齊了才用鑽石做更好的，見 gems
 const GEAR: [(ItemKind, ItemKind, u32); 7] = [
     (ItemKind::IronSword, ItemKind::DiamondSword, 2),
@@ -58,8 +144,9 @@ fn worn_at(what: ItemKind) -> Option<usize> {
 pub fn lacks(bot: &Client) -> azalea::Result<Vec<(ItemKind, u32)>> {
     let menu = bot.menu()?;
     let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
-        menu.slots()[menu.player_slots_range()].iter().any(|i| i.kind() == iron || i.kind() == gem)
-            || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(|i| i.is_present()))
+        // 商店買的或撿到的，不比鐵的差就不用再做
+        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || same_place(i.kind(), iron) && tough(i) >= tough(&iron));
+        menu.slots()[menu.player_slots_range()].iter().any(good) || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(good))
     };
     Ok(GEAR.iter().filter(|g| !has(g)).map(|g| (g.0, g.2)).collect())
 }
@@ -81,23 +168,24 @@ pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try
     did.unwrap_or_else(|_| Err("8 秒內沒做完".into()))
 }
 
-/// 背包裡有護甲、那個位置又空著，就穿上。有鑽石的就換掉鐵的。回傳穿了幾件
+/// 背包裡有護甲、那個位置又空著，就穿上。有更好的就換掉身上的。回傳穿了幾件
 pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
     let mut n = 0;
-    for (iron, gem, _) in GEAR {
+    for (iron, ..) in GEAR {
         let Some(to) = worn_at(iron) else { continue };
         let menu = bot.menu()?;
-        let Some(now) = menu.slot(to).map(|i| i.kind()) else { continue };
-        let swap = now == iron && gem != iron;
-        if now != ItemKind::Air && !swap { continue; }
-        let Some(from) = [gem, iron].into_iter().filter(|&k| !swap || k == gem).find_map(|k| menu.player_slots_range().find(|&i| menu.slot(i).is_some_and(|s| s.kind() == k))) else { continue };
+        let Some(now) = menu.slot(to) else { continue };
+        let swap = now.is_present();
+        if swap && worn_at(iron) == Some(Player::OFFHAND_SLOT) { continue; } // 左手已經拿著東西就不換
+        let best = menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| i.is_present() && same_place(i.kind(), iron)).map(|i| (n, tough(i)))).max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((from, _)) = best.filter(|b| !swap || b.1 > tough(now)) else { continue };
         halt(bot, me).await?;
         let bag = bot.open_inventory()?;
         bag.left_click(from);
         bag.left_click(to);
         if swap { bag.left_click(from); } // 換下來的放回背包
         bot.wait_ticks(10).await; // 伺服器不同意的話，這時會改回去
-        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i.kind() == iron) { return Err("護甲穿不上去".into()); }
+        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i == now) { return Err("護甲穿不上去".into()); }
         n += 1;
     }
     Ok(n)
@@ -604,6 +692,7 @@ pub async fn mend(bot: &Client) -> Try {
         let now = bot.health()?;
         if struck(hp, now) { return Err("圍起來了還是被打".into()); }
         hp = now;
+        if drink(bot).await? { continue; }
         // 沒東西吃又餓就回不了血，等毒退了就走
         if t >= 200 && (hp >= 19. || t >= 600 && bot.hunger()?.food < 18 && !has_food(bot)) { break; }
         if bot.hunger()?.food < 18 && has_food(bot) { eat(bot).await?; }
@@ -626,7 +715,7 @@ pub fn elites(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
 const FLEE: f32 = 10.;
 /// 有劍，血也夠，可以站著打
 pub fn strong(bot: &Client) -> azalea::Result<bool> {
-    Ok(bot.health()? > FLEE && count(bot, &HolderSet::from(SWORDS.to_vec()))? > 0)
+    Ok(bot.health()? > FLEE && weapon(bot)?.is_some_and(|w| w.1 >= GOOD))
 }
 /// 怪物已經打得到了，原本要做動作 a，要不要改成打。above 是牠在頭頂上面，再往下挖就躲得掉
 pub fn stand(a: usize, strong: bool, creeper: bool, above: bool) -> bool {
@@ -652,8 +741,7 @@ fn lower(bot: &Client) {
 }
 /// 站著一直打，最多 6 秒，回傳打了幾下。武器冷卻的時候舉盾牌，面向怪物才擋得到
 async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
-    let ready = SWORDS.contains(&bot.get_held_item()?.kind());
-    SWORDS.iter().chain(&PICKS).any(|&p| bot.hold(p).is_ok());
+    let ready = wield(bot)?;
     let wait = if ready { 0 } else { 13 }; // 剛換成劍，伺服器會重新算冷卻，太早打沒力
     let shield = bot.menu()?.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield);
     let (mut hits, mut calm) = (0, 0);
@@ -1101,6 +1189,18 @@ pub mod tests {
     }
 
     /// 裝備的鐵錠數要跟遊戲的配方一樣，護甲的四格也要對
+    #[test]
+    fn picks_the_strongest_weapon() {
+        use ItemKind::*;
+        let p = |k: ItemKind| power(&k);
+        assert!((p(IronSword) - 9.6).abs() < 0.01 && p(DiamondSword) > p(IronSword), "{} {}", p(IronSword), p(DiamondSword));
+        assert!(p(IronSword) >= GOOD && p(StoneSword) < GOOD && p(StoneSword) > p(StonePickaxe));
+        // 護甲照實際的數字比，商店的皮帽不會換掉鐵帽
+        assert!(tough(&DiamondChestplate) > tough(&IronChestplate) && tough(&IronHelmet) > tough(&LeatherHelmet) && tough(&IronHelmet) > 0.);
+        assert!(same_place(LeatherHelmet, IronHelmet) && !same_place(LeatherBoots, IronHelmet) && !same_place(DiamondSword, IronSword) && !same_place(Bucket, Shield));
+        // 沒有武器時拿鎬，不會拿會畫領地的木鋤頭，也不會拿土
+        assert!(p(WoodenPickaxe) > 2.1 && p(WoodenHoe) <= 2.1 && p(Dirt) <= 2.1);
+    }
     #[test]
     fn gear_costs_match_the_game() {
         for (iron, _, cost) in GEAR {

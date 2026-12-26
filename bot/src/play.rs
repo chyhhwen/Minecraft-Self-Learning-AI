@@ -71,6 +71,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     }
     let mut roamed = false; // 上一步是自己走了一段遠路，不是被傳送
     let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
+    let mut thirsty = true; // 補血藥水還能不能用
+    let mut special = vec![]; // 商店買的或撿到的特別東西
     let (mut runs, mut ran) = (0, 0); // 連續逃了幾次，和到第幾步以前先不要再逃
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
@@ -85,6 +87,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             match act::eat(bot).await {
                 Ok(ate) => state.0.lock().unwrap().goals[13] |= ate,
                 Err(e) => { println!("        {e}，這場不再試"); hungry = false; }
+            }
+        }
+        if thirsty && !bot.physics()?.is_in_water() {
+            match act::drink(bot).await {
+                Ok(true) => println!("        用了補血藥水，血 {:.1}", bot.health()?),
+                Ok(false) => {}
+                Err(e) => { println!("        {e}，這場不再試"); thirsty = false; }
             }
         }
         let fence = {
@@ -127,6 +136,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 _ => format!("{}×{}", ITEM_NAMES[i], had[i]),
             }).collect();
             println!("        背包：{}", if bag.is_empty() { "空的".into() } else { bag.join(" ") });
+        }
+        let named: Vec<String> = bot.menu()?.slots().iter().filter_map(crate::menu::title).collect();
+        if named != special {
+            special = named;
+            println!("        特別的東西：{}", if special.is_empty() { "沒有了".into() } else { special.join("、") });
         }
         // 可能是別人的東西：帶著會弄丟，成績也不準，所以不玩了
         let now = crate::bag(bot)?;
