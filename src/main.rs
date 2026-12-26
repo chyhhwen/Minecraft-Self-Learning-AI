@@ -1,3 +1,5 @@
+mod video;
+
 use mc_self_learn::{net::{self, Net}, ppo, rng, task::TASK_NAMES, world::*};
 use std::{env, fs, time::Instant};
 
@@ -11,9 +13,9 @@ fn main() -> std::io::Result<()> {
         Some("eval") => eval(num(2, 300)),
         Some("replay") => replay(num(2, 0)),
         _ => {
-            println!("train [百萬步=20] [種子=1]  從零開始練（會先備份舊模型），練完產生 runs/replay.html");
+            println!("train [百萬步=20] [種子=1]  從零開始練（會先備份舊模型），練完產生 runs/replay.html 和 replay.mp4");
             println!("eval [場數=300]            跟亂按的比較");
-            println!("replay [世界編號=0]        產生 runs/replay.html");
+            println!("replay [世界編號=0]        產生 runs/replay.html 和 replay.mp4");
             Ok(())
         }
     }
@@ -84,5 +86,12 @@ fn replay(seed: u64) -> std::io::Result<()> {
         frames.join(","));
     fs::write("runs/replay.html", include_str!("replay.html").replace("/*DATA*/null", &data))?;
     println!("runs/replay.html：世界 {seed}，{} 步，最深到高度 {deep}，里程碑 {}/{GOALS}", end.steps, end.goals.iter().filter(|&&g| g).count());
+    // 影片做不成不要緊，模型和網頁都已經存好了
+    let t = Instant::now();
+    match video::make(&net, seed, low, high) {
+        Ok(true) => println!("runs/replay.mp4：花了 {:.0} 秒", t.elapsed().as_secs_f32()),
+        Ok(false) => println!("沒裝 ffmpeg，不做影片"),
+        Err(e) => println!("影片沒做成：{e}"),
+    }
     Ok(())
 }

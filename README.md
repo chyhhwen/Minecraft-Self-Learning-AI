@@ -11,9 +11,9 @@ cargo run --release -- eval 1000
 cargo run --release -- replay 0
 ```
 
-- `train`：後面是百萬步。會從零重練，舊模型改名成 `runs/model.N.bin`。練完會自動產生這次的 `runs/replay.html`。
+- `train`：後面是百萬步。會從零重練，舊模型改名成 `runs/model.N.bin`。練完會自動產生這次的 `runs/replay.html` 和 `runs/replay.mp4`。
 - `eval`：在訓練沒看過的世界測試，跟亂按比較。
-- `replay`：後面是世界編號，產生 `runs/replay.html`，用瀏覽器開。左邊從上往下看，AI 挖到地底會自動切到那一層，也可以自己拉；右邊是側面，看得到挖多深。
+- `replay`：後面是世界編號，產生 `runs/replay.html`，用瀏覽器開。左邊從上往下看，AI 挖到地底會自動切到那一層，也可以自己拉；右邊是側面，看得到挖多深。同一場也會做成影片 `runs/replay.mp4`，一秒 25 步；要裝 [ffmpeg](https://ffmpeg.org/)，沒裝就不做。
 
 ## bot
 
@@ -52,6 +52,7 @@ cargo run --release -- go 10 64 -20
 - `src/net.rs`：神經網路（正向、反向、存讀檔）
 - `src/ppo.rs`：自己玩 → 訓練的迴圈、評估
 - `src/replay.html`：重播頁面的樣板
+- `src/video.rs`：把重播做成影片
 - `src/lib.rs`：讓 `bot/` 共用上面這些
 - `bot/src/main.rs`：連進真伺服器的 bot
 - `bot/src/see.rs`：把真的方塊分成迷你世界的種類
