@@ -26,7 +26,8 @@ const LOOK: i32 = 12;
 const CLOSED: i32 = 16;
 /// 做一個麵包要幾個小麥
 const BREAD: i32 = 3;
-const HOES: [ItemKind; 4] = [ItemKind::WoodenHoe, ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
+/// 不用木鋤：真伺服器的外掛拿它來畫領地，點了不會翻土
+const HOES: [ItemKind; 3] = [ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
 
 /// 一塊 3×3 的田：中間一排是走道，兩邊各種 3 株。站在正中間，6 株都點得到，掉的東西也撿得到。
 /// 走道也翻土但不種：兩排小麥隔開、旁邊有濕的農地，長得比較快
@@ -81,9 +82,12 @@ pub struct Farmer {
     bad: Vec<BlockPos>,
     /// 伺服器不給挖的地方
     closed: Vec<BlockPos>,
+    /// 連續幾塊地一格都翻不動
+    hard: u32,
+    quit: bool,
 }
 impl Farmer {
-    pub fn new() -> Self { Farmer { farms: load(), left: STEPS, bad: vec![], closed: vec![] } }
+    pub fn new() -> Self { Farmer { farms: load(), left: STEPS, bad: vec![], closed: vec![], hard: 0, quit: false } }
 
     fn near(&self, me: BlockPos) -> impl Iterator<Item = Farm> { self.farms.iter().copied().filter(move |f| f.far(me) <= FAR && !self.bad.contains(&f.spot)) }
 
@@ -99,7 +103,7 @@ impl Farmer {
         let roam = || task::next(w, &Near::of(w, task::COW), can, task::COW).map_or(Next::Rest, |n| Next::Act(n.0));
         // 有小麥就做麵包
         if self.left > 0 && act::count(bot, &ItemKind::Wheat.into())? >= BREAD { return self.make(bot, w, me, can, ItemKind::Bread, false, 0).await; }
-        if food >= ENOUGH { return Ok(Next::Rest); }
+        if food >= ENOUGH || self.quit { return Ok(Next::Rest); }
         // 熟的夠做麵包就回去收；還有空位又有種子就補種
         let mut grows = false;
         for f in self.near(me).collect::<Vec<_>>() {
@@ -128,7 +132,11 @@ impl Farmer {
             }
             return Ok(Next::Did("採種子"));
         }
-        if !self.hoe(bot) { return self.make(bot, w, me, can, ItemKind::WoodenHoe, w.inv[STICK] < 2, 2).await; }
+        if !self.hoe(bot) {
+            // 石鋤要 2 個鵝卵石和 2 根木棒
+            if w.inv[COBBLE] < 2 { return Ok(task::next(w, &Near::of(w, 1), can, 1).map_or(Next::Rest, |n| Next::Act(n.0))); }
+            return self.make(bot, w, me, can, ItemKind::StoneHoe, w.inv[STICK] < 2, 0).await;
+        }
         let found = {
             let world = bot.world()?;
             let world = world.read();
@@ -161,13 +169,20 @@ impl Farmer {
         if bot.is_mining() { bot.ecs.write().write_message(azalea::mining::StopMiningBlockEvent { entity: bot.entity }); }
         let grown = ages(bot, f)?.len();
         println!("        田在 {} {} {}，現在有 {grown} 株小麥", f.spot.x, f.spot.y, f.spot.z);
-        // 就算沒種成也記住翻過的土是自己的，才不會當成別人家
-        if !self.farms.contains(&f) { self.farms.push(f); save(&self.farms); }
+        // 就算沒種成也記住翻過的土是自己的，才不會當成別人家。一格都沒翻成的不算
+        let tilled = grown > 0 || empty(bot, f)? > 0;
+        self.hard = if tilled { 0 } else { self.hard + 1 };
+        if !self.farms.contains(&f) && tilled { self.farms.push(f); save(&self.farms); }
         // 走出去，才不會把工作台放在田裡。兩頭都走不出去也沒關係，走道本來就走得過去
         for (a, y) in [(2, 0), (-2, 0), (2, 1), (-2, 1), (2, -1), (-2, -1)] {
             if go::hop(bot, fence, f.at(a, 0).up(y), 3).await.is_ok() { break; }
         }
         if grown >= BREAD as usize || matches!(did, Ok(1..)) { self.left = self.left.max(LATER); }
+        if self.hard >= 2 && safe(bot).is_ok() {
+            println!("        連續兩塊地都翻不動，這場不種田了");
+            self.left = 0;
+            self.quit = true;
+        }
         match did {
             Ok(_) => {}
             Err(e) if safe(bot).is_err() => return Err(e), // 等怪物走了再來
@@ -392,10 +407,10 @@ mod tests {
         for bad in ["", "1 2 3", "1 2 x 1"] { assert_eq!(parse(bad), None); }
     }
 
-    /// 麵包要 3 個小麥，木鋤要 2 片木板和 2 根木棒
+    /// 麵包要 3 個小麥，石鋤要 2 個鵝卵石和 2 根木棒
     #[test]
     fn recipes_match_the_game() {
-        for (what, item, want) in [(ItemKind::Bread, ItemKind::Wheat, BREAD), (ItemKind::WoodenHoe, ItemKind::OakPlanks, 2), (ItemKind::WoodenHoe, ItemKind::Stick, 2)] {
+        for (what, item, want) in [(ItemKind::Bread, ItemKind::Wheat, BREAD), (ItemKind::StoneHoe, ItemKind::Cobblestone, 2), (ItemKind::StoneHoe, ItemKind::Stick, 2)] {
             let n = match VANILLA_REGISTRY_CONTENTS.recipe.get(what.into()) {
                 Some(RecipeData::CraftingShaped { pattern, .. }) => pattern.pattern.iter().flat_map(|r| r.chars()).filter(|c| pattern.key.iter().any(|(k, i)| k.to_string() == c.to_string() && i.allowed.contains(item, &VANILLA_TAGS))).count(),
                 Some(RecipeData::CraftingShapeless { ingredients, .. }) => ingredients.iter().filter(|i| i.allowed.contains(item, &VANILLA_TAGS)).count(),

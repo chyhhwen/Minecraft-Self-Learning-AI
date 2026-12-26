@@ -2,7 +2,7 @@
 use crate::{State, online, see};
 use azalea::ecs::query::Without;
 use azalea::entity::{EntityKindComponent, LocalEntity, LookDirection, Position, dimensions::EntityDimensions};
-use azalea::entity::metadata::{AbstractAgeableBaby, AbstractCubeMobSize, ItemItem, ZombieBaby};
+use azalea::entity::metadata::{ArmorStandMarker, Invisible, AbstractAgeableBaby, AbstractCubeMobSize, ItemItem, ZombieBaby};
 use azalea::entity::inventory::Inventory;
 use azalea::inventory::Player;
 use azalea::player::GameProfileComponent;
@@ -75,8 +75,9 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死
-        let mob = e.query_self::<(&EntityKindComponent, &Position, &LookDirection, &EntityDimensions, Option<&GameProfileComponent>, Option<&ItemItem>, Option<&AbstractCubeMobSize>, Option<&AbstractAgeableBaby>, Option<&ZombieBaby>), _>(
-            |(kind, p, look, size, who, item, cube, young, zombie)| (size.width > 0.).then(|| json!({ // 外掛的浮動文字之類沒有大小，不用畫
+        let mob = e.query_self::<(&EntityKindComponent, &Position, &LookDirection, &EntityDimensions, Option<&GameProfileComponent>, Option<&ItemItem>, Option<&AbstractCubeMobSize>, Option<&AbstractAgeableBaby>, Option<&ZombieBaby>, Option<&Invisible>, Option<&ArmorStandMarker>), _>(
+            // 外掛會在工作台和熔爐旁邊放隱形的盔甲架，遊戲裡看不到，這裡也不畫
+            |(kind, p, look, size, who, item, cube, young, zombie, unseen, marker)| (size.width > 0. && !unseen.is_some_and(|i| i.0) && !marker.is_some_and(|m| m.0)).then(|| json!({ // 外掛的浮動文字之類沒有大小，不用畫
                 "kind": short(kind.to_str()), "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "tall": size.height * cube.map_or(1, |c| c.0) as f32,
                 "name": who.map(|w| &w.name), "skin": who.and_then(skin), "item": item.map(|i| short(i.kind().to_str())),
                 "size": cube.map(|c| c.0), "baby": young.is_some_and(|b| b.0) || zombie.is_some_and(|b| b.0),
