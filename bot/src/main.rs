@@ -5,6 +5,7 @@ mod act;
 #[allow(dead_code)] // 還沒接上：先看過設計再動工
 mod estate;
 #[allow(dead_code)]
+mod boxes;
 mod build;
 mod farm;
 mod go;

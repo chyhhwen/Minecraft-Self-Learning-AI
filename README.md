@@ -71,6 +71,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
 - `bot/src/magic.rs`：用技能模式放魔法打怪物
 - `bot/src/estate.rs`：設計帝國的樣子和先後順序
+- `bot/src/boxes.rs`：新家的分類箱，放東西和拿東西
 - `bot/src/build.rs`：量地、收集材料、照設計圖蓋。用 `mc-bot menu` 的 `estate`、`raise:秒數` 這些指令
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，跟玩家聊天
 - `bot/src/light.rs`：地底太黑就插火把

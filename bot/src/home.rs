@@ -388,7 +388,7 @@ pub async fn junk(bot: &Client) -> Try {
 }
 
 /// 箱子跟上次比，少了什麼、多了什麼
-fn changed(before: &str, now: &str) -> Vec<String> {
+pub fn changed(before: &str, now: &str) -> Vec<String> {
     let read = |s: &str| -> std::collections::BTreeMap<String, i32> { s.lines().filter_map(|l| { let (n, what) = l.split_once(' ')?; Some((what.to_string(), n.parse().ok()?)) }).collect() };
     let (a, b) = (read(before), read(now));
     let n = |m: &std::collections::BTreeMap<String, i32>, k: &str| m.get(k).copied().unwrap_or(0);
@@ -398,7 +398,7 @@ fn changed(before: &str, now: &str) -> Vec<String> {
     }).collect()
 }
 /// 箱子裡每種東西有幾個，一行一種
-fn listed(slots: &[azalea::registry::item::ItemStack]) -> String {
+pub fn listed(slots: &[azalea::registry::item::ItemStack]) -> String {
     let mut all = std::collections::BTreeMap::new();
     for i in slots.iter().filter(|i| i.is_present()) { *all.entry(crate::menu::title(i).unwrap_or(i.kind().to_str().trim_start_matches("minecraft:").into())).or_insert(0) += i.count(); }
     all.iter().map(|(k, n)| format!("{n} {k}\n")).collect()
@@ -428,7 +428,7 @@ async fn furnish(bot: &Client, fence: &Fence, h: Home) -> Try {
 }
 
 /// 出門還用得到的留在身上，其他的放箱子
-fn keep(k: ItemKind) -> bool {
+pub fn keep(k: ItemKind) -> bool {
     use ItemKind::*;
     let s = k.to_str();
     act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS)
@@ -437,10 +437,9 @@ fn keep(k: ItemKind) -> bool {
 }
 /// 站在家裡，把用不到的放進箱子
 pub async fn store(bot: &Client) -> Try {
+    if let Some(all) = crate::build::boxes(bot)? { return crate::boxes::store(bot, &all).await; }
     let h = load().ok_or("還沒有家")?;
-    act::face(bot, act::aim(bot, h.chest(), false)?.ok_or("看不到箱子")?).await?;
-    let chest = bot.open_container_at(h.chest()).await?;
-    bot.wait_ticks(10).await; // 等裡面的東西送來
+    let chest = act::unbox(bot, h.chest()).await?;
     let menu = chest.menu()?;
     let inside = |menu: &azalea::inventory::Menu| listed(&menu.slots()[..menu.slots().len() - 36]);
     if let Ok(before) = std::fs::read_to_string(CHEST) {
@@ -465,9 +464,9 @@ pub async fn store(bot: &Client) -> Try {
 
 /// 從箱子拿出全部的某種東西，例如要拿去賣的石頭
 pub async fn take(bot: &Client, what: &str) -> Try {
+    if let Some(all) = crate::build::boxes(bot)? { return crate::boxes::take(bot, &all, what).await; }
     let h = load().ok_or("還沒有家")?;
-    act::face(bot, act::aim(bot, h.chest(), false)?.ok_or("看不到箱子")?).await?;
-    let chest = bot.open_container_at(h.chest()).await?;
+    let chest = act::unbox(bot, h.chest()).await?;
     bot.wait_ticks(10).await;
     let menu = chest.menu()?;
     let size = menu.slots().len() - 36;
@@ -485,6 +484,7 @@ pub async fn take(bot: &Client, what: &str) -> Try {
 }
 /// 從家裡走到門外 3 格，門會關好
 pub async fn leave(bot: &Client) -> Try {
+    if crate::build::leave(bot).await? { return Ok(()); }
     let Some(h) = load() else { return Ok(()) };
     let d = see::block_at(bot.position()?) - h.0;
     if d.x.abs().max(d.z.abs()) > 1 || !(0..=1).contains(&d.y) { return Ok(()); }
@@ -506,7 +506,7 @@ pub async fn leave(bot: &Client) -> Try {
         None => { mood::say(bot, Mood::Trapped); return Err("四面都被拆不掉的東西堵住，出不去".into()); }
     }
     act::walk(bot, h.at(0, 0, 1)).await?;
-    swing(bot, h, true).await?;
+    swing(bot, h.door(), true).await?;
     for z in 2..=4 {
         guard(bot).await?;
         // 門口被堵住就挖開
@@ -515,7 +515,7 @@ pub async fn leave(bot: &Client) -> Try {
     }
     guard(bot).await?;
     act::walk(bot, h.at(0, 0, 4)).await?;
-    swing(bot, h, false).await?;
+    swing(bot, h.door(), false).await?;
     println!("        門關好了");
     Ok(())
 }
@@ -524,17 +524,17 @@ fn exit(at: impl Fn(BlockPos) -> Option<BlockState>, h: Home) -> Option<(i32, i3
     [(0, 1), (1, 0), (-1, 0)].into_iter().find(|&(x, z)| (1..=4).all(|n| [0, 1].iter().all(|&y| at(h.at(x * n, y, z * n)).is_none_or(|s| !act::solid(s) && !holds(s)))))
 }
 /// 開門或關門
-async fn swing(bot: &Client, h: Home, open: bool) -> Try {
-    let now = || act::block(bot, h.door()).map(|s| s.property::<azalea::block::properties::Open>());
+pub async fn swing(bot: &Client, door: BlockPos, open: bool) -> Try {
+    let now = || act::block(bot, door).map(|s| s.property::<azalea::block::properties::Open>());
     if now()?.is_none() { println!("        門不見了"); return Ok(()); }
     act::empty(bot); // 手上拿著方塊的話，點不到門會變成放方塊
     for _ in 0..4 {
         if now()? == Some(open) { return Ok(()); }
         println!("        門開著：{:?}，要變成 {open}，手上 {}", now()?, bot.get_held_item()?.kind().to_str());
-        let center = h.door().center();
-        act::face(bot, act::aim(bot, h.door(), false)?.unwrap_or(center)).await?;
+        let center = door.center();
+        act::face(bot, act::aim(bot, door, false)?.unwrap_or(center)).await?;
         bot.wait_ticks(2).await; // 等伺服器收到新的方向
-        bot.block_interact(h.door());
+        bot.block_interact(door);
         for _ in 0..20 {
             bot.wait_ticks(1).await;
             if now()? == Some(open) { return Ok(()); }

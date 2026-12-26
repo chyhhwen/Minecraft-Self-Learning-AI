@@ -63,7 +63,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "make" => match arg.split_once('=') { Some((k, n)) => crate::build::make(bot, k, n.parse()?).await, None => Err("要寫 make:東西=幾個".into()) },
                 "log" => crate::home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, n).await,
                 "sand" => crate::home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, n).await,
-                "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, _ => Err("要寫 to:x,y,z".into()) },
+                "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match crate::build::cross(bot, BlockPos::new(x, y, z)).await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
                 "stone" => crate::build::quarry(bot, n).await,
                 "glass" => crate::build::glass(bot, n).await,
                 "up" => { for _ in 0..n { crate::act::up(bot).await?; } Ok(()) }

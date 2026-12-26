@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub const SIZE: i32 = 40;
 pub const LAND: i32 = 96;
 /// 莊園的西北角在整塊地的哪裡
-const CORE: (i32, i32) = (29, 26);
+pub const CORE: (i32, i32) = (29, 26);
 /// 正中間那條線，大道、城門、宮殿都對著它
 const AXIS: i32 = 48;
 type At = (i32, i32, i32);
@@ -216,6 +216,13 @@ fn walls(t: &Taste, b: &mut Build, (x, y, z): At, w: i32, d: i32, foot: bool) {
     connect(b, glass, "glass_pane", true);
 }
 
+/// 屋裡六個分類箱的位置，從西到東
+pub fn boxes(t: &Taste) -> Vec<At> { (3..9).map(|n| (t.west() + n, 0, NORTH + 1)).collect() }
+
+/// 房子的大門，和 p 是不是在屋裡（二樓也算）
+pub fn entry(t: &Taste) -> At { (t.mid() + CORE.0, 0, NORTH + t.deep - 1 + CORE.1) }
+pub fn indoors(t: &Taste, (x, y, z): At) -> bool { let (x, z) = (x - CORE.0 - t.west(), z - CORE.1 - NORTH); y >= 0 && y < TALL * 2 + 1 && x > 0 && x < t.wide - 1 && z > 0 && z < t.deep - 1 }
+
 fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     let (x, z, w, d) = (t.west(), NORTH, t.wide, t.deep);
     for a in x..x + w { for c in z..z + d {
@@ -253,6 +260,8 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     if d >= 9 { for a in [x, x + w - 1] { b.insert((a, top + 2, z + d / 2), "glass ".into()); } }
     // 家具靠北邊的牆
     for (n, what) in ["crafting_table ", "furnace facing=south,lit=false", "chest facing=south,type=single,waterlogged=false", "barrel facing=south,open=false"].into_iter().enumerate() { set(b, (x + 1 + n as i32, 0, z + 1), what); }
+    // 分類箱再多四個。箱子和木桶交錯放，兩個箱子並排會合成一個大箱子
+    for (n, p) in boxes(t).into_iter().enumerate().skip(2) { set(b, p, if n % 2 == 0 { "chest facing=south,type=single,waterlogged=false" } else { "barrel facing=south,open=false" }); }
     for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d - 2), "torch ".into()); }
     if chimney {
         // 在西邊的外牆，比屋脊高兩格

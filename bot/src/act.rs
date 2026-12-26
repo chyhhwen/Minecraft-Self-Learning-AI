@@ -1154,6 +1154,21 @@ fn find(bot: &Client, column: BlockPos, kind: Block) -> azalea::Result<Option<Bl
     Ok([1, 0].map(|y| column.up(y)).into_iter().find(|&p| world.get_block_state(p).and_then(see::solid) == Some(kind)))
 }
 
+/// 打開箱子。伺服器剛好在更新背包的話，函式庫會誤以為沒打開，所以多試幾次
+pub async fn unbox(bot: &Client, at: BlockPos) -> Try<azalea::container::ContainerHandle> {
+    face(bot, aim(bot, at, false)?.ok_or("看不到箱子")?).await?;
+    let mut why = None;
+    for _ in 0..4 {
+        match bot.open_container_at_with_timeout_ticks(at, Some(60)).await {
+            Ok(chest) => { bot.wait_ticks(10).await; return Ok(chest); } // 等裡面的東西送來
+            Err(e) => why = Some(e),
+        }
+        bot.wait_ticks(10).await;
+        if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); bot.wait_ticks(5).await; }
+    }
+    Err(why.map_or("打不開箱子".into(), |e| e.into()))
+}
+
 /// 視野裡最近又點得到的工作台或熔爐
 fn station(bot: &Client, w: &World, kind: Block) -> azalea::Result<Option<BlockPos>> {
     let me = see::block_at(bot.position()?);
