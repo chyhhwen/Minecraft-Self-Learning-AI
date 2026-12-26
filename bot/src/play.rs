@@ -55,6 +55,12 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let net = Net::load(MODEL).map_err(|e| format!("讀不到模型 {MODEL}：{e}。先在專案根目錄練一個：cargo run --release -- train 15"))?;
     let mut rng = Rng::new(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos() as u64);
     bot.wait_ticks(40).await; // 等四周載入
+    // 角色的職業和技能，只給畫面看，讀不到也照玩
+    match tokio::time::timeout(Duration::from_secs(12), crate::menu::read(bot)).await {
+        Ok(Ok(())) => println!("角色：{}", crate::menu::RPG.lock().unwrap().lines.join("，")),
+        Ok(Err(e)) => println!("讀不到角色狀態：{e}"),
+        Err(_) => println!("讀不到角色狀態：12 秒沒讀完"),
+    }
     let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
     println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);

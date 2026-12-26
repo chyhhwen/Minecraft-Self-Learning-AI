@@ -2,7 +2,7 @@
 use crate::{State, online, see};
 use azalea::ecs::query::Without;
 use azalea::entity::{EntityKindComponent, LocalEntity, LookDirection, Position, dimensions::EntityDimensions};
-use azalea::entity::metadata::{ArmorStandMarker, Invisible, AbstractAgeableBaby, AbstractCubeMobSize, ItemItem, ZombieBaby};
+use azalea::entity::metadata::{ArmorStandMarker, Invisible, AbstractAgeableBaby, AbstractCubeMobSize, CustomName, ItemItem, ZombieBaby};
 use azalea::entity::inventory::Inventory;
 use azalea::inventory::Player;
 use azalea::player::GameProfileComponent;
@@ -75,11 +75,11 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死
-        let mob = e.query_self::<(&EntityKindComponent, &Position, &LookDirection, &EntityDimensions, Option<&GameProfileComponent>, Option<&ItemItem>, Option<&AbstractCubeMobSize>, Option<&AbstractAgeableBaby>, Option<&ZombieBaby>, Option<&Invisible>, Option<&ArmorStandMarker>), _>(
+        let mob = e.query_self::<(&EntityKindComponent, &Position, &LookDirection, &EntityDimensions, Option<&GameProfileComponent>, Option<&ItemItem>, Option<&AbstractCubeMobSize>, Option<&AbstractAgeableBaby>, Option<&ZombieBaby>, Option<&Invisible>, Option<&ArmorStandMarker>, Option<&CustomName>), _>(
             // 外掛會在工作台和熔爐旁邊放隱形的盔甲架，遊戲裡看不到，這裡也不畫
-            |(kind, p, look, size, who, item, cube, young, zombie, unseen, marker)| (size.width > 0. && !unseen.is_some_and(|i| i.0) && !marker.is_some_and(|m| m.0)).then(|| json!({ // 外掛的浮動文字之類沒有大小，不用畫
+            |(kind, p, look, size, who, item, cube, young, zombie, unseen, marker, named)| (size.width > 0. && !unseen.is_some_and(|i| i.0) && !marker.is_some_and(|m| m.0)).then(|| json!({ // 外掛的浮動文字之類沒有大小，不用畫
                 "kind": short(kind.to_str()), "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "tall": size.height * cube.map_or(1, |c| c.0) as f32,
-                "name": who.map(|w| &w.name), "skin": who.and_then(skin), "item": item.map(|i| short(i.kind().to_str())),
+                "name": who.map(|w| w.name.clone()).or(named.and_then(|n| n.0.as_ref()).map(|n| n.to_string())), "skin": who.and_then(skin), "item": item.map(|i| short(i.kind().to_str())),
                 "size": cube.map(|c| c.0), "baby": young.is_some_and(|b| b.0) || zombie.is_some_and(|b| b.0),
             })));
         mobs.extend(mob.ok().flatten());
@@ -89,10 +89,11 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let menu = bot.query_self::<&Inventory, _>(|i| i.inventory_menu.clone())?;
     let slot = |i: usize| menu.slot(i).map_or(Value::Null, stack);
     let worn: Vec<Value> = Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).map(slot).collect();
+    let rpg = crate::menu::RPG.lock().unwrap().clone();
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "food": bot.hunger()?.food, "skin": skin,
-        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "time": time, "doing": doing, "steps": steps,
+        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
 }
@@ -101,7 +102,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
 fn stack(i: &ItemStack) -> Value {
     if i.is_empty() { return Value::Null; }
     let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
-    json!({ "id": short(i.kind().to_str()), "n": i.count(), "left": most - i.get_component::<Damage>().map_or(0, |d| d.amount), "most": most })
+    json!({ "id": short(i.kind().to_str()), "name": crate::menu::title(i), "n": i.count(), "left": most - i.get_component::<Damage>().map_or(0, |d| d.amount), "most": most })
 }
 
 fn short(id: &str) -> &str { id.trim_start_matches("minecraft:") }

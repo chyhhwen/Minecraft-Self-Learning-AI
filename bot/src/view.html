@@ -11,6 +11,8 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 sys
 #left{position:fixed;top:12px;left:12px;bottom:12px;width:352px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;overflow-y:auto;pointer-events:none;scrollbar-width:thin}
 #left .box{position:static;pointer-events:auto;flex:none}
 #info p{margin:0}#info .tip{font-size:13px;color:#b4bba6}
+#rpg:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#rpg h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}
+#rpg ol{list-style:none;margin:6px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:13px}#rpg li{background:#262b24;border-radius:4px;padding:2px 6px;color:#8d947f}#rpg li.set{background:#4f6f3a;color:#fff}#rpg li b{margin-right:5px}
 #ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:198px;margin:6px 0;image-rendering:pixelated}
 #key{display:flex;flex-wrap:wrap;gap:2px 12px;width:198px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
 #hud{bottom:12px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px)}
@@ -32,7 +34,7 @@ button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;bo
 button.on{background:#4f6f3a;border-color:#8fc46a}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
-<div id="left"><div class="box" id="info"><div id="stat"></div>
+<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div>
  <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
  <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><button id="open" class="on">背包</button><ul id="acts"></ul><p class="tip" id="note"></p></div>
 <div class="box" id="bag"></div></div>
@@ -630,11 +632,13 @@ const row = async (n, name, [none, half, full]) => {
 };
 let names_zh = {};
 const called = id => names_zh['item.minecraft.' + id] ?? names_zh['block.minecraft.' + id] ?? id;
+const plain = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`); // 伺服器寫的字不能當成網頁的程式
+const titled = s => s.name ? plain(s.name) : called(s.id); // 商店的裝備有自己的名字
 const icon = memo(async id => { for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`, `block/${id}_top`, 'gui/sprites/container/slot/' + id]) { const u = await picture(p); if (u) return `<img src="${u}" alt="">`; } return called(id).slice(0, 3); });
 /** 一格：圖、數量、剩多少耐久。none 是空著時畫的圖 */
 async function cell(s, now, none) {
   if (!s) { const u = none && await picture('gui/sprites/container/slot/' + none); return `<div class="slot${now ? ' now' : ''}">${u ? `<img class="none" src="${u}" alt="">` : ''}</div>`; }
-  const k = s.most ? s.left / s.most : 1, title = called(s.id) + (s.n > 1 ? ` ×${s.n}` : '') + (s.most ? `，還能用 ${s.left} / ${s.most} 次` : '');
+  const k = s.most ? s.left / s.most : 1, title = titled(s) + (s.n > 1 ? ` ×${s.n}` : '') + (s.most ? `，還能用 ${s.left} / ${s.most} 次` : '');
   return `<div class="slot${now ? ' now' : ''}" title="${title}">${await icon(s.id)}${s.n > 1 ? `<b>${s.n}</b>` : ''}${k < 1 ? `<u><i style="width:${k * 100}%;background:hsl(${k * 120} 90% 45%)"></i></u>` : ''}</div>`;
 }
 const cells = async (list, held = -1) => (await Promise.all(list.map((s, i) => cell(s, i === held)))).join('');
@@ -649,6 +653,8 @@ function did() {
 async function show() {
   const { at, look, view, bag, worn, held } = now, way = Math.round(look[0] / 90) & 3;
   put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}${now.steps ? `　第 ${now.steps} 步` : ''}</p>${now.goals.length ? `<p id="goals">里程碑 ${now.goals.length}/14：${now.goals.join('、')}</p>` : ''}`);
+  const { lines, skills } = now.rpg;
+  put('rpg', lines.length ? `<h2>角色</h2>${lines.map(l => `<p>${plain(l)}</p>`).join('')}${skills.length ? `<ol>${skills.map((s, i) => `<li${s === '－' ? '' : ' class="set"'}><b>${i + 1}</b>${s === '－' ? '空' : plain(s)}</li>`).join('')}</ol>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
   kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % n * s, (i / n | 0) * s, s, s); });
   g.fillStyle = '#ff4d3d'; g.fillRect(mid, mid, s, s);
@@ -658,7 +664,7 @@ async function show() {
   const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], used = bag.filter(Boolean).length;
   put('bar', await cells(hot, held));
   const wearing = await Promise.all([[hand, '右手'], ...PLACES.map(([where, none], i) => [worn[i], where, none])].map(async ([s, where, none]) =>
-    `<li>${await cell(s, false, none)}<span>${where}：${s ? called(s.id) : '沒有'}${s?.most ? `<br><small>剩 ${s.left} / ${s.most} 次</small>` : ''}</span></li>`));
+    `<li>${await cell(s, false, none)}<span>${where}：${s ? titled(s) : '沒有'}${s?.most ? `<br><small>剩 ${s.left} / ${s.most} 次</small>` : ''}</span></li>`));
   put('bag', `<h2>穿的和拿的</h2><ul id="wear">${wearing.join('')}</ul><h2>背包（用了 ${used} / 36 格）</h2><div class="slots">${await cells(main)}</div><div class="slots" style="margin-top:6px">${await cells(hot, held)}</div>`);
 }
 
