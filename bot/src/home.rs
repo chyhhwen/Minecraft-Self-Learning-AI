@@ -1,5 +1,6 @@
 //! 蓋一間自己的家：5×5 的石屋，裡面有箱子、工作台和熔爐。用不到的東西放箱子，死了才不會全掉。
 use crate::act::{self, Try};
+use crate::mood::{self, Mood};
 use crate::see::{self, Fence};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::physics::collision::BlockWithShape;
@@ -264,17 +265,74 @@ pub async fn visit(bot: &Client) -> Try<bool> {
         bot.wait_ticks(40).await; // 等四周載入
     }
     println!("        回到家了");
-    crate::mood::say(bot, crate::mood::Mood::Home);
     // 修不好或放不了也照樣出門
     if let Err(e) = tidy(bot, h).await { println!("        {e}"); }
     leave(bot).await?;
     Ok(true)
 }
+/// 往屋頂上面看幾格
+const HIGH: i32 = 40;
+/// 房子的外表：屋頂上面多蓋了幾格高，和牆跟屋頂有幾塊不是鵝卵石。長出來的樹不算
+fn looks(at: impl Fn(BlockPos) -> Option<BlockState>, h: Home) -> (i32, usize) {
+    let tree = |s: BlockState| { let k = BlockKind::from(s).to_str(); k.ends_with("_leaves") || k.ends_with("_log") };
+    let built = |p: BlockPos| at(p).filter(|&s| !s.is_air() && !soft(s) && !tree(s));
+    // 只算連在屋頂上的，中間斷掉的不是這間房子的
+    let taller = (1..=HIGH).take_while(|&y| square().any(|(x, z)| built(h.at(x, TALL + y, z)).is_some())).count() as i32;
+    let own = (0..TALL).flat_map(|y| h.wall(y)).chain(h.roof()).chain([h.at(0, TALL, 0)]);
+    (taller, own.filter(|&p| at(p).is_some_and(|s| hard(s) && BlockKind::from(s) != BlockKind::Cobblestone)).count())
+}
+/// 少了這麼多塊就是整間不見了
+const GONE: usize = 40;
+/// 做回不見的家具還要幾根橡木
+fn logs_for(bot: &Client, h: Home) -> azalea::Result<i32> {
+    let mut planks = 0;
+    for (at, item, block, n) in [(h.door(), ItemKind::OakDoor, BlockKind::OakDoor, 6), (h.chest(), ItemKind::Chest, BlockKind::Chest, 8), (h.table(), ItemKind::CraftingTable, BlockKind::CraftingTable, 4)] {
+        if !is(block)(act::block(bot, at)?) && act::count(bot, &vec![item].into())? == 0 { planks += n; }
+    }
+    // 門要同一種木頭，所以只算橡木
+    Ok((planks - act::count(bot, &vec![ItemKind::OakPlanks].into())? + 3).max(0) / 4)
+}
 async fn tidy(bot: &Client, h: Home) -> Try {
     let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
     act::unbury(bot).await?;
+    let lost = || -> azalea::Result<Vec<BlockPos>> { let world = bot.world()?; let world = world.read(); Ok(missing(|p| world.get_block_state(p), h)) };
+    let mut n = lost()?.len();
+    if n > 0 {
+        // 可能只是還沒收到，等 3 秒再看一次才算數
+        bot.wait_ticks(60).await;
+        n = lost()?.len();
+    }
+    if n >= GONE {
+        println!("        家不見了，少了 {n} 塊");
+        mood::say(bot, Mood::Gone);
+        if act::block(bot, h.chest())?.is_air() && let Ok(had) = std::fs::read_to_string(CHEST) {
+            println!("        箱子也不見了，裡面原本有：{}", had.trim_end().replace('\n', "、"));
+            std::fs::remove_file(CHEST)?;
+        }
+    } else if n > 0 {
+        println!("        家破了 {n} 塊");
+        mood::say(bot, Mood::Broken);
+    }
+    // 外表變了只講出來，不拆：可能是別人好意幫忙蓋的
+    let (taller, other) = { let world = bot.world()?; let world = world.read(); looks(|p| world.get_block_state(p), h) };
+    if taller > 0 { println!("        屋頂上面多了東西，高了 {taller} 格"); mood::say(bot, Mood::Taller); }
+    if other > 0 { println!("        牆或屋頂有 {other} 塊被換成別的"); mood::say(bot, Mood::Changed); }
+    if n == 0 { mood::say(bot, Mood::Home); }
     sweep(bot, h).await?;
-    raise(bot, &fence, h).await?;
+    if n > 0 {
+        // 不夠蓋完就先不動，下次回家再說
+        let (have, want) = (act::count(bot, &vec![ItemKind::Cobblestone].into())?, n as i32 + 4);
+        if have < want {
+            mood::say(bot, Mood::Short);
+            return Err(format!("鵝卵石不夠修：要 {want} 個，只有 {have} 個").into());
+        }
+        if n >= GONE {
+            let logs = logs_for(bot, h)?;
+            if logs > 0 { wood(bot, &fence, logs).await?; }
+        }
+        raise(bot, &fence, h).await?;
+        mood::say(bot, Mood::Rebuilt);
+    }
     furnish(bot, &fence, h).await?;
     store(bot).await?;
     act::mend(bot).await
@@ -367,7 +425,7 @@ pub async fn store(bot: &Client) -> Try {
     let inside = |menu: &azalea::inventory::Menu| listed(&menu.slots()[..menu.slots().len() - 36]);
     if let Ok(before) = std::fs::read_to_string(CHEST) {
         let diff = changed(&before, &inside(&menu));
-        if !diff.is_empty() { println!("        有人動過箱子：{}", diff.join("、")); crate::mood::say(bot, crate::mood::Mood::Robbed); }
+        if !diff.is_empty() { println!("        有人動過箱子：{}", diff.join("、")); mood::say(bot, Mood::Robbed); }
     }
     let mut n = 0;
     for i in menu.player_slots_range() {
@@ -408,12 +466,20 @@ pub async fn leave(bot: &Client) -> Try {
 }
 /// 開門或關門
 async fn swing(bot: &Client, h: Home, open: bool) -> Try {
-    for _ in 0..3 {
-        if act::block(bot, h.door())?.property::<azalea::block::properties::Open>() == Some(open) { return Ok(()); }
+    let now = || act::block(bot, h.door()).map(|s| s.property::<azalea::block::properties::Open>());
+    if now()?.is_none() { println!("        門不見了"); return Ok(()); }
+    act::empty(bot); // 手上拿著方塊的話，點不到門會變成放方塊
+    for _ in 0..4 {
+        if now()? == Some(open) { return Ok(()); }
+        println!("        門開著：{:?}，要變成 {open}，手上 {}", now()?, bot.get_held_item()?.kind().to_str());
         let center = h.door().center();
         act::face(bot, act::aim(bot, h.door(), false)?.unwrap_or(center)).await?;
+        bot.wait_ticks(2).await; // 等伺服器收到新的方向
         bot.block_interact(h.door());
-        bot.wait_ticks(10).await;
+        for _ in 0..20 {
+            bot.wait_ticks(1).await;
+            if now()? == Some(open) { return Ok(()); }
+        }
     }
     Err("門開關不了".into())
 }
@@ -496,6 +562,21 @@ mod tests {
         got.sort_by_key(|p| hit.iter().position(|h| h == p));
         assert_eq!(got, hit);
         assert!(missing(|_| None, h).is_empty(), "沒載入的不能當成壞掉");
+    }
+
+    /// 屋頂上面被加高、牆被換掉都看得出來，樹葉和離很遠的東西不算
+    #[test]
+    fn notices_a_new_look() {
+        let h = Home(BlockPos::new(0, 64, 0));
+        let roof = h.0.y + TALL;
+        let world = |p: BlockPos| {
+            let d = p - h.0;
+            if d.y > TALL || d.x.abs().max(d.z.abs()) < 2 && d.y < TALL { BlockKind::Air } else { BlockKind::Cobblestone }
+        };
+        assert_eq!(looks(|p| Some(world(p).into()), h), (0, 0));
+        assert_eq!(looks(|p| Some(if p.x == 1 && p.z == 0 && (roof + 1..=roof + 9).contains(&p.y) { BlockKind::Cobblestone } else { world(p) }.into()), h), (9, 0));
+        assert_eq!(looks(|p| Some(if p.y == roof + 1 { BlockKind::OakLeaves } else if p.y == roof + 5 { BlockKind::Stone } else { world(p) }.into()), h), (0, 0));
+        assert_eq!(looks(|p| Some(if p == h.at(2, 1, 0) { BlockKind::GoldBlock } else { world(p) }.into()), h), (0, 1));
     }
 
     /// 認得出屋裡多出來的東西，擋路的先清；自己的家具不算

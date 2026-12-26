@@ -51,6 +51,17 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // 蓋家、把東西放進箱子、出門
         if what == "build" { crate::home::build(bot).await?; continue; }
         if what == "store" { crate::home::store(bot).await?; continue; }
+        // 印出家裡和門口有哪些方塊，座標從屋子中間算
+        if what == "house" {
+            let h = crate::home::load().ok_or("沒有家")?;
+            // 每一層從北到南的圖：石是鵝卵石，其他用第一個字母，．是空氣
+            for y in -2..=3 { println!("  第 {y} 層"); for z in -3..=3 { println!("    {}", (-3..=3).map(|x| crate::act::block(bot, h.0 + BlockPos::new(x, y, z)).map_or("？".into(), |s| { let k = azalea::registry::builtin::BlockKind::from(s); if s.is_air() { "．".to_string() } else if k == azalea::registry::builtin::BlockKind::Cobblestone { "石".into() } else { format!("{} ", &k.to_str()[10..11]) } })).collect::<String>()); } }
+            for z in -1..=4 { for y in 0..3 { for x in -1..=1 {
+                let s = crate::act::block(bot, h.0 + BlockPos::new(x, y, z))?;
+                if !s.is_air() && (z != 2 || x == 0) { println!("  {x},{y},{z}：{s:?}"); }
+            } } }
+            continue;
+        }
         // 試清理用：在走道放一塊土，當成別人偷放的
         if what == "junk" { crate::home::junk(bot).await?; continue; }
         // 試修理用：打破自己家的一塊，座標從屋子中間算

@@ -1,7 +1,8 @@
 //! 法師的打法：開打前進技能模式，隔遠遠的放第 1 格的技能，怪物靠近就跑開，打完再離開技能模式。
 //! 技能模式會鎖住背包，戰鬥中又不能打指令，所以離不開的時候要一邊跑一邊等
 use crate::act::{self, Try};
-use crate::see::{self, Fence, Kind};
+use crate::see::{self, Fence};
+use mc_self_learn::world::Kind;
 use azalea::prelude::*;
 use azalea::physics::collision::BlockWithShape;
 use azalea::{BlockPos, Vec3, WalkDirection};

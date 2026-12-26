@@ -184,6 +184,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         if w.ticks >= back && w.foes.is_empty() && float.is_none() {
             println!("[{}] 第 {} 步  回家一趟", online(&state.0.lock().unwrap()), step + 1);
             state.0.lock().unwrap().doing = "回家".into();
+            mood::think(bot, "回家");
             match crate::home::visit(bot).await {
                 Ok(true) => { back = w.ticks + VISIT; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
                 Ok(false) => back = w.ticks + 1200, // 沒有家，或剛打完架不能傳送，一分鐘後再試
@@ -235,6 +236,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         println!("        插火把在 {} {} {}", at.x, at.y, at.z);
                         let mut log = state.0.lock().unwrap();
                         log.doing = "插火把".into();
+                        mood::think(bot, &log.doing);
                         log.fence.lit.insert(at);
                         crate::light::save(&log.fence.lit);
                     }
@@ -265,6 +267,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         if bench.is_none() && cook > 0 && w.foes.is_empty() && float.is_none() && act::can_char(&w) {
             if let Some(at) = act::furnace(bot, &w)? {
                 state.0.lock().unwrap().doing = "燒炭".into();
+                mood::think(bot, "燒炭");
                 match act::char(bot, &w, me, at).await {
                     Ok(n) => println!("        燒好 {n} 塊炭"),
                     Err(e) => { println!("        沒燒成炭：{e}"); cook = cook.saturating_sub(20); }
@@ -282,6 +285,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 {
                     let mut log = state.0.lock().unwrap();
                     log.doing = "煮肉".into();
+                    mood::think(bot, &log.doing);
                     println!("[{}] 第 {} 步  煮肉", online(&log), step + 1);
                 }
                 match act::cook(bot, &w, me, at).await {
@@ -303,6 +307,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     let doing = format!("種田：{what}");
                     if log.doing != doing { println!("[{}] 第 {} 步  {doing}", online(&log), step + 1); }
                     log.doing = doing;
+                    mood::think(bot, &log.doing);
                 }
             }
             match did {
@@ -342,6 +347,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             println!("[{}] 第 {} 步  用魔法打 {:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, foe.0, bot.health()?);
             state.0.lock().unwrap().doing = "用魔法打怪物".into();
             mood::say(bot, Mood::Magic);
+            mood::think(bot, "用魔法打怪物");
             let shot = crate::magic::duel(bot, &fence).await?; // 離不開技能模式就什麼都不能做，只好結束
             println!("        放了 {shot} 次，血 {:.1}", bot.health()?);
             if shot > 0 && crate::magic::seen(bot)?.is_empty() { mood::say(bot, Mood::Won); }
@@ -359,6 +365,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 let mut log = state.0.lock().unwrap();
                 mood::say(bot, Mood::Scared);
                 log.doing = "保命：逃離精英怪".into();
+                mood::think(bot, &log.doing);
                 println!("[{}] 第 {} 步  逃離精英怪  血 {:.1} 座標 {} {} {} 怪物在 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z, bad[0].x, bad[0].y, bad[0].z);
             }
             let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad, 24.).await } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
@@ -386,6 +393,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             {
                 let mut log = state.0.lock().unwrap();
                 log.doing = "保命：把自己圍起來".into();
+                mood::think(bot, &log.doing);
                 println!("[{}] 第 {} 步  把自己圍起來  血 {:.1} 座標 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z);
             }
             match act::shell(bot, me, first).await {
@@ -408,6 +416,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             {
                 let mut log = state.0.lock().unwrap();
                 log.doing = "保命：打怪物".into();
+                mood::think(bot, &log.doing);
                 println!("[{}] 第 {} 步  打怪物  血 {:.1} 座標 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z);
             }
             // 一回合最多 6 秒，多留一點
@@ -445,6 +454,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let mut log = state.0.lock().unwrap();
             let swim = a < 4 && w.swims(w.front_of(a).0, w.front_of(a).1, w.z).is_some();
             log.doing = format!("{}：{}", if bench.is_some() { why } else { TASK_NAMES[t] }, if swim { ["往上游", "往下游", "往左游", "往右游"][a] } else { ACTION_NAMES[a] });
+            mood::think(bot, &log.doing);
             println!("[{}] 第 {} 步  {}  血 {:.1} 飽食 {} 座標 {} {} {} 時間 {}{}", online(&log), step + 1, log.doing, bot.health()?, bot.hunger()?.food, me.x, me.y, me.z, w.clock, if w.foes.is_empty() { String::new() } else { format!(" 怪物 {} 隻", w.foes.len()) });
         }
         let (start, t0) = (Instant::now(), TICKS.load(Relaxed));

@@ -11,7 +11,7 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 sys
 #left{position:fixed;top:12px;left:12px;bottom:12px;width:352px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;overflow-y:auto;pointer-events:none;scrollbar-width:thin}
 #left .box{position:static;pointer-events:auto;flex:none}
 #info p{margin:0}#info .tip{font-size:13px;color:#b4bba6}
-#rpg:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#rpg h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}
+#mind:empty{display:none}#mind{color:#ffe9a8;margin:6px 0;max-width:300px}#rpg:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#rpg h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}
 #rpg ol{list-style:none;margin:6px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:13px}#rpg li{background:#262b24;border-radius:4px;padding:2px 6px;color:#8d947f}#rpg li.set{background:#4f6f3a;color:#fff}#rpg li b{margin-right:5px}
 #ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:198px;margin:6px 0;image-rendering:pixelated}
 #key{display:flex;flex-wrap:wrap;gap:2px 12px;width:198px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
@@ -34,7 +34,7 @@ button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;bo
 button.on{background:#4f6f3a;border-color:#8fc46a}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
-<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div>
+<div id="left"><div class="box" id="info"><div id="stat"></div><p id="mind"></p><div id="rpg"></div>
  <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
  <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><button id="open" class="on">背包</button><ul id="acts"></ul><p class="tip" id="note"></p></div>
 <div class="box" id="bag"></div></div>
@@ -653,6 +653,7 @@ function did() {
 async function show() {
   const { at, look, view, bag, worn, held } = now, way = Math.round(look[0] / 90) & 3;
   put('stat', `<p>座標 ${at.map(v => v.toFixed(1)).join(' / ')}　面向${'南西北東'[way]}</p><p>在線 ${now.time}${now.steps ? `　第 ${now.steps} 步` : ''}</p>${now.goals.length ? `<p id="goals">里程碑 ${now.goals.length}/14：${now.goals.join('、')}</p>` : ''}`);
+  put('mind', now.mind ? `OS：${plain(now.mind)}` : '');
   const { lines, skills } = now.rpg;
   put('rpg', lines.length ? `<h2>角色</h2>${lines.map(l => `<p>${plain(l)}</p>`).join('')}${skills.length ? `<ol>${skills.map((s, i) => `<li${s === '－' ? '' : ' class="set"'}><b>${i + 1}</b>${s === '－' ? '空' : plain(s)}</li>`).join('')}</ol>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;

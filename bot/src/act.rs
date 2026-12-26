@@ -713,6 +713,8 @@ pub fn elites(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
 
 /// 血少於這麼多就別再硬打
 const FLEE: f32 = 10.;
+/// 換成不會放出去的東西，沒有就算了
+pub fn empty(bot: &Client) { let _ = PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
 /// 有劍，血也夠，可以站著打
 pub fn strong(bot: &Client) -> azalea::Result<bool> {
     Ok(bot.health()? > FLEE && weapon(bot)?.is_some_and(|w| w.1 >= GOOD))
