@@ -76,6 +76,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let (dx, dz) = w.follow();
         (home.x, home.z) = (home.x + dx, home.z + dz);
         see::update(bot, &fence, &mut w)?;
+        // 一開始就在地底的話，要知道地面在上面，找樹才會往上挖
+        if step == 0 {
+            let world = bot.world()?;
+            let world = world.read();
+            w.mouth = see::buried(|p| world.get_block_state(p), me);
+            if let Some(top) = w.mouth { println!("        在地底，地面在高度 {top}"); }
+        }
         if w.inv != had {
             had = w.inv;
             let bag: Vec<String> = (0..ITEMS).filter(|&i| had[i] > 0).map(|i| match i {

@@ -116,6 +116,13 @@ fn guarded(b: Option<Block>, p: BlockPos, built: &[BlockPos]) -> Option<Block> {
     b.map(|b| if b != Block::Water && close(p, built) { Block::Wall } else { b })
 }
 
+/// 在地底的話，這根柱子的地面在哪個高度。上面只有樹或蓋著薄薄一層不算
+pub fn buried(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos) -> Option<i32> {
+    let earth = |y: &i32| at(BlockPos::new(me.x, *y, me.z)).and_then(solid).is_some_and(|b| matches!(b, Block::Dirt | Block::Stone | Block::Coal | Block::Iron | Block::Diamond));
+    let top = (me.y + 2..320).rev().find(earth)? + 1;
+    (top - me.y > 5).then_some(top)
+}
+
 /// 四周的生物和掉在地上的東西，近的排前面。
 /// 不能用 Azalea 的 nearest_entities：它拿著一個讀取鎖又去拿第二個，中間剛好有人要寫入，整個程式就卡死
 pub fn near<F: QueryFilter>(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
@@ -350,6 +357,16 @@ mod tests {
         assert!(on(vec![(2, 3, 0, OakLeaves)], down, BlockPos::new(2, 0, 0)), "躲在地下，牠在上面的樹下");
         assert!(!on(cave(3), me, BlockPos::new(5, -5, 0)), "腳下的洞穴");
         assert!(on(cave(0), BlockPos::new(0, -5, 0), BlockPos::new(5, -5, 0)), "跟牠在同一個洞穴");
+    }
+
+    /// 開場在地底要知道地面多高；站在地上、樹下都不算地底
+    #[test]
+    fn knows_when_it_starts_underground() {
+        use BlockKind::*;
+        let up = |put: Vec<_>, y| { let at = world(put); buried(|p| Some(at(p)), BlockPos::new(0, y, 0)) };
+        assert_eq!(up(vec![(0, -20, 0, Air), (0, -19, 0, Air)], -20), Some(0));
+        assert_eq!(up(vec![], 0), None);
+        assert_eq!(up((8..14).map(|y| (0, y, 0, OakLog)).chain([(0, 14, 0, OakLeaves)]).collect(), 0), None);
     }
 
     /// 別人家旁邊的牆、樹和地板都不挖；自己放的東西和天然的不算別人家
