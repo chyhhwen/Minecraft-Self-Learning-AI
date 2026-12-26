@@ -104,6 +104,8 @@ impl Farmer {
         // 有小麥就做麵包
         if self.left > 0 && act::count(bot, &ItemKind::Wheat.into())? >= BREAD { return self.make(bot, w, me, can, ItemKind::Bread, false, 0).await; }
         if food >= ENOUGH || self.quit { return Ok(Next::Rest); }
+        // 在地底就不為了種田爬上來，路上常常有怪物。真的發生過，爬到一半被打死
+        if w.mouth.is_some() { return Ok(Next::Rest); }
         // 熟的夠做麵包就回去收；還有空位又有種子就補種
         let mut grows = false;
         for f in self.near(me).collect::<Vec<_>>() {
@@ -112,17 +114,15 @@ impl Farmer {
             let gaps = f.far(me) <= 16 && seeds > 0 && self.hoe(bot) && empty(bot, f)? > 0;
             if (ripe >= BREAD || gaps) && self.left > 0 {
                 self.left -= 1;
-                if w.mouth.is_some() { return Ok(roam()); } // 先回到地面
                 return self.visit(bot, fence, me, f).await;
             }
             grows |= ages.len() >= BREAD as usize;
         }
         // 步數用完就不特地去找了，但種子和鋤頭都有的話，路過水邊還是順手種
         let ready = seeds >= SEEDS && self.hoe(bot);
-        if grows || self.left == 0 && (!ready || w.mouth.is_some()) { return Ok(Next::Rest); }
+        if grows || self.left == 0 && !ready { return Ok(Next::Rest); }
         let spare = self.left > 0;
         self.left = self.left.saturating_sub(1);
-        if w.mouth.is_some() { return Ok(roam()); }
         if seeds < SEEDS {
             let Some(grass) = grass(bot, fence, me, &self.bad, &self.closed)? else { return Ok(roam()) };
             if let Err(e) = pick(bot, fence, grass).await {

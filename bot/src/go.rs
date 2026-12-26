@@ -99,7 +99,6 @@ async fn hike(bot: &Client, to: BlockPos) -> act::Try {
         bot.walk(WalkDirection::None);
         bot.set_jumping(false);
         rise(bot).await?;
-        bot.wait_ticks(10).await;
     }
     Err("走了 40 段還是沒到".into())
 }
@@ -220,7 +219,19 @@ async fn heal(bot: &Client) -> act::Try {
 }
 
 async fn follow(bot: &Client, path: &[Move]) -> act::Try {
-    for m in path {
+    let plain = |m: &Move| m.way == Way::Walk && m.dig.is_empty();
+    let mut from = see::block_at(bot.position()?);
+    for (i, m) in path.iter().enumerate() {
+        let way = m.to - from;
+        from = m.to;
+        // 這格和下一格都只是走路就不停下來。快沒血的話要停下來吃東西
+        if plain(m) && bot.health()? > act::HURT {
+            let on = path.get(i + 1).filter(|n| plain(n)).map(|n| n.to - m.to).filter(|n| (n.x, n.z) == (way.x, way.z)).map(|n| (n.x, n.z));
+            tokio::time::timeout(Duration::from_secs(30), act::glide(bot, m.to, on)).await.map_err(|_| "這一步 30 秒沒做完")??;
+            // 接下來要挖或游泳，先停好
+            if path.get(i + 1).is_none_or(|n| !plain(n)) { act::halt(bot, m.to).await?; }
+            continue;
+        }
         if m.way != Way::Swim && bot.health()? <= act::HURT { heal(bot).await?; }
         tokio::time::timeout(Duration::from_secs(30), async {
             if m.way != Way::Swim { bot.walk(WalkDirection::None); bot.set_jumping(false); }

@@ -66,6 +66,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let mut log = state.0.lock().unwrap();
         (log.fence.farms, log.fence.lit) = (farmer.farms.clone(), crate::light::load());
     }
+    let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
@@ -130,7 +131,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有食物就先當作吃過，不然會一直殺牛
         w.goals[13] |= act::has_food(bot);
         // 剛剛沒做成的先不要再試，換一個
-        let can = w.legal() & !act::cannot(bot, &w)? & !no;
+        let can = w.legal() & !act::cannot(bot, &w)? & !no & !(((step < uncapped || act::plugged(bot, me)?) as u32) << CAP);
         // 鐵錠夠就先做鐵甲、鐵劍、盾牌和水桶，做好才照 AI 選的玩。有怪物就先不做
         // 背包快滿就丟垃圾。丟了可能又撿回來，所以隔 20 步才再丟
         if step >= tidied && w.foes.is_empty() && float.is_none() {
@@ -286,18 +287,18 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
-        // 怪物已經貼上來，又不是要走開、墊高或封洞，就先打。AI 只看得到正前後左右的，斜的會漏掉
-        if float.is_none() && !matches!(a, 0..=3 | UP | CAP) && let Some(at) = act::close(bot)? {
+        // 怪物已經貼上來就先打，除非躲得掉。AI 只看得到正前後左右的，斜的會漏掉
+        if float.is_none() && let Some(at) = act::close(bot)? && act::stand(a, act::strong(bot)?, act::creeper(bot)?, at.y >= me.y + 2) {
             {
                 let mut log = state.0.lock().unwrap();
                 log.doing = "保命：打怪物".into();
                 println!("[{}] 第 {} 步  打怪物  血 {:.1} 座標 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z);
             }
-            // 最多等武器冷卻加出手，不會超過 3 秒
-            match tokio::time::timeout(Duration::from_secs(3), act::fight(bot, at)).await {
+            // 一回合最多 6 秒，多留一點
+            match tokio::time::timeout(Duration::from_secs(8), act::fight(bot, at)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => println!("        沒打到：{e}"),
-                Err(_) => println!("        沒打到：3 秒內沒出手"),
+                Err(_) => println!("        沒打到：8 秒內沒打完"),
             }
             (job, no) = (None, 0);
             continue;
@@ -344,6 +345,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             Ok(()) => {}
             Err(f) if f.why == act::DISTURBED => { println!("        {}", f.why); job = None; }
             Err(f) => {
+                if a == CAP { uncapped = step + 6; } // 多半是怪物卡在那裡，先打再說
                 println!("        沒做成（{:.1} 秒）：{}", start.elapsed().as_secs_f32(), f.why);
                 (no, job) = (1 << a, None);
                 if let Some(p) = f.shut { log.fence.shut.insert((p.x, p.z), SHUT); }

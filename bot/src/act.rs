@@ -14,7 +14,7 @@ use azalea::prelude::*;
 use azalea::protocol::packets::game::{ServerboundPlayerAction, ServerboundUseItem, s_interact::InteractionHand, s_player_action};
 use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
-use azalea::{BlockPos, Vec3, WalkDirection};
+use azalea::{BlockPos, EntityRef, Vec3, WalkDirection};
 use mc_self_learn::world::*;
 use std::time::Duration;
 
@@ -138,7 +138,11 @@ pub async fn act(bot: &Client, w: &World, fence: &Fence, me: BlockPos, a: usize)
         return did.map_err(|e| Fail { why: e.to_string(), shut: Some(spot) });
     }
     // 上一步可能還在往前走。同一個方向就接著走，不然先回到那一格停好
-    if !going(bot, a).map_err(|e| fail(e.into()))? { halt(bot, me).await.map_err(fail)?; }
+    if !going(bot, a).map_err(|e| fail(e.into()))? {
+        // 只是要轉彎就不用完全停住
+        let turn = a < 4 && matches!(tokio::time::timeout(Duration::from_secs(3), glide(bot, me, None)).await, Ok(Ok(())));
+        if !turn { halt(bot, me).await.map_err(fail)?; }
+    }
     if a < 4 && smooth(w, a) {
         let to = me + BlockPos::new(DIRS[a].0, 0, DIRS[a].1);
         if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(4), stroll(bot, to, a)).await { return Ok(()); }
@@ -190,7 +194,7 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
     match a {
         0..=3 if w.free(x, y) => {
             let to = to()?;
-            walk(bot, to.up(ground(bot, to)?.ok_or("前面走不過去")? + 1)).await
+            glide(bot, to.up(ground(bot, to)?.ok_or("前面走不過去")? + 1), None).await
         }
         0..=3 => Ok(()), // 前面有東西就只轉身，面向最後一起轉
         4 if w.foe_at(x, y) => fight(bot, front(bot, w.dir)?).await,
@@ -281,6 +285,32 @@ fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, b
 }
 
 /// 照 steer 說的按
+/// 走到 to，不用完全停住，這一刻要按什麼。on 是下一步也往同一個方向走的話，是哪個方向：直接走過去不減速。
+/// 要轉彎或要停的話，放開後會滑到正中央附近就算到了
+pub fn flow(at: Vec3, v: Vec3, on_ground: bool, to: BlockPos, on: Option<(i32, i32)>) -> Option<(Option<f32>, bool)> {
+    let c = to.center_bottom();
+    if let Some((dx, dz)) = on {
+        let (dx, dz) = (dx as f64, dz as f64);
+        let (left, side) = ((c.x - at.x) * dx + (c.z - at.z) * dz, (c.x - at.x) * dz - (c.z - at.z) * dx);
+        if left < 0.35 && side.abs() < 0.3 && at.y > c.y - 0.1 { return None; }
+        // 看著前面一點的地方走，才不會走過頭又回頭
+        return Some((Some(direction_looking_at(at, Vec3 { x: c.x + dx, y: at.y, z: c.z + dz }).y_rot()), c.y - at.y > 0.6));
+    }
+    let (x, z) = (c.x - at.x - v.x * 2.2, c.z - at.z - v.z * 2.2);
+    if on_ground && (c.y - at.y).abs() < 0.6 && x.hypot(z) < 0.2 && see::block_at(at) == to { return None; }
+    steer(at, v, on_ground, c)
+}
+/// 照 flow 走到 to
+pub async fn glide(bot: &Client, to: BlockPos, on: Option<(i32, i32)>) -> Try {
+    loop {
+        let (at, body, c) = (bot.position()?, bot.physics()?, to.center_bottom());
+        // 連續下坡會來不及落地，所以可以比 to 高一點
+        if (c - at).horizontal_distance() > 1.7 || !(-2.6..=1.5).contains(&(c.y - at.y)) { return Err("被推開了".into()); }
+        let Some(keys) = flow(at, body.velocity, body.on_ground(), to, on) else { return Ok(()) };
+        press(bot, keys);
+        bot.wait_ticks(1).await;
+    }
+}
 pub fn press(bot: &Client, (yaw, jump): (Option<f32>, bool)) {
     if let Some(yaw) = yaw { bot.set_direction(yaw, 0.); }
     bot.walk(if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None });
@@ -428,45 +458,111 @@ pub const DISTURBED: &str = "有怪物，先不挖";
 
 /// 現在就打得到的怪物裡最近的，在哪一格。斜的也算。苦力怕不算，靠近打會爆炸，照原本的躲
 pub fn close(bot: &Client) -> azalea::Result<Option<BlockPos>> {
+    Ok(match target(bot, None)? { Some((foe, ..)) => Some(see::block_at(foe.position()?)), None => None })
+}
+
+/// 怪物身上離眼睛最近的一點。遊戲量打不打得到，是量到身體邊緣，不是中心
+fn mark(eye: Vec3, feet: Vec3, width: f64, height: f64) -> Vec3 {
+    let r = width / 2. - 0.05;
+    Vec3 { x: eye.x.clamp(feet.x - r, feet.x + r), y: eye.y.clamp(feet.y + 0.05, feet.y + height - 0.05), z: eye.z.clamp(feet.z - r, feet.z + r) }
+}
+
+/// 打得到的怪物裡最近的，和要打哪一點。at 有指定就先打那一格的；苦力怕只有指定了才打
+fn target(bot: &Client, at: Option<BlockPos>) -> azalea::Result<Option<(EntityRef, Kind, Vec3)>> {
     let eye = bot.eye_position()?;
-    let mut best: Option<(f64, BlockPos)> = None;
+    let mut best: Option<(f64, (EntityRef, Kind, Vec3))> = None;
     for (foe, kind) in see::foes(bot)? {
-        if kind == Kind::Creeper { continue; }
-        let (feet, size) = (foe.position()?, foe.dimensions()?);
-        let body = feet.up(size.height as f64 / 2.);
-        let far = eye.distance_to(body);
-        if far < 3. && best.is_none_or(|b| far < b.0) && reaches(bot, direction_looking_at(eye, body), far)? { best = Some((far, see::block_at(feet))); }
+        let (Ok(feet), Ok(size)) = (foe.position(), foe.dimensions()) else { continue };
+        let there = at.is_some_and(|at| { let d = see::block_at(feet) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 });
+        if kind == Kind::Creeper && !there { continue; }
+        // 邊緣被方塊擋住就改看中間
+        for p in [mark(eye, feet, size.width as f64, size.height as f64), feet.up(size.height as f64 / 2.)] {
+            let far = eye.distance_to(p);
+            let rank = if there { far - 10. } else { far };
+            if far < 3. && best.as_ref().is_none_or(|b| rank < b.0) && reaches(bot, direction_looking_at(eye, p), far)? { best = Some((rank, (foe.clone(), kind, p))); break; }
+        }
     }
     Ok(best.map(|b| b.1))
 }
 
+/// 身體有沒有碰到這一格。碰到的話方塊放不下去
+fn fills(cell: BlockPos, feet: Vec3, width: f64, height: f64) -> bool {
+    let (c, r) = (cell.center(), 0.5 + width / 2.);
+    (feet.x - c.x).abs() < r && (feet.z - c.z).abs() < r && feet.y < cell.y as f64 + 1. && feet.y + height > cell.y as f64
+}
+/// 有怪物卡在頭頂要封的那一格
+pub fn plugged(bot: &Client, me: BlockPos) -> azalea::Result<bool> {
+    Ok(see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(me.up(2), p, d.width as f64, d.height as f64))))
+}
+/// 6 格內有苦力怕，不能站著不動
+pub fn creeper(bot: &Client) -> azalea::Result<bool> {
+    let me = bot.position()?;
+    Ok(see::foes(bot)?.iter().any(|(e, k)| *k == Kind::Creeper && e.position().is_ok_and(|p| p.distance_to(me) < 6.)))
+}
+
+/// 血少於這麼多就別再硬打
+const FLEE: f32 = 8.;
+/// 有劍，血也夠，可以站著打
+pub fn strong(bot: &Client) -> azalea::Result<bool> {
+    Ok(bot.health()? > FLEE && count(bot, &HolderSet::from(SWORDS.to_vec()))? > 0)
+}
+/// 怪物已經打得到了，原本要做動作 a，要不要改成打。above 是牠在頭頂上面，再往下挖就躲得掉
+pub fn stand(a: usize, strong: bool, creeper: bool, above: bool) -> bool {
+    match a {
+        0..=3 | UP => strong && !creeper,
+        CAP => false, // 封得起來才會選這個，封好就打不到了
+        DOWN => strong && !creeper || !above,
+        _ => true,
+    }
+}
+
 /// 打一下 at 那格的怪物
 pub async fn fight(bot: &Client, at: BlockPos) -> Try {
-    let here = |p: Vec3| { let d = see::block_at(p) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 };
-    let Some((foe, _)) = see::foes(bot)?.into_iter().find(|(e, _)| e.position().is_ok_and(here)) else { return Err("怪物走開了".into()) };
+    let mut up = false;
+    let did = bout(bot, at, &mut up).await;
+    if up { lower(bot); } // 中途出錯也要放下盾牌，不然接著不能挖
+    let hits = did?;
+    if hits > 1 { println!("        連打 {hits} 下"); }
+    if hits > 0 { Ok(()) } else { Err("打不到怪物".into()) }
+}
+fn lower(bot: &Client) {
+    bot.write_packet(ServerboundPlayerAction { action: s_player_action::Action::ReleaseUseItem, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
+}
+/// 站著一直打，最多 6 秒，回傳打了幾下。武器冷卻的時候舉盾牌，面向怪物才擋得到
+async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
+    let ready = SWORDS.contains(&bot.get_held_item()?.kind());
     SWORDS.iter().chain(&PICKS).any(|&p| bot.hold(p).is_ok());
-    // 等武器冷卻的時候舉盾牌，面向牠才擋得到
-    let shield = bot.menu()?.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield) && bot.has_attack_cooldown();
-    if shield {
-        let d = direction_looking_at(bot.eye_position()?, foe.position()?.up(1.));
+    let wait = if ready { 0 } else { 13 }; // 剛換成劍，伺服器會重新算冷卻，太早打沒力
+    let shield = bot.menu()?.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield);
+    let (mut hits, mut calm) = (0, 0);
+    for t in 0..120 {
+        if hits > 0 && (bot.health()? <= FLEE || creeper(bot)?) { break; }
+        let Some((foe, kind, p)) = target(bot, Some(at))? else {
+            calm += 1;
+            if calm > 10 { break; } // 半秒都打不到，就讓保命規則決定
+            bot.wait_ticks(1).await;
+            continue;
+        };
+        calm = 0;
+        let d = direction_looking_at(bot.eye_position()?, p);
         bot.set_direction(d.y_rot(), d.x_rot());
-        bot.write_packet(ServerboundUseItem { hand: InteractionHand::OffHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
-    }
-    while bot.has_attack_cooldown() {
-        if shield && let Ok(at) = foe.position() { let d = direction_looking_at(bot.eye_position()?, at.up(1.)); bot.set_direction(d.y_rot(), d.x_rot()); }
+        if t >= wait && !bot.has_attack_cooldown() {
+            if *up { // 舉著盾牌不能打
+                lower(bot);
+                *up = false;
+                bot.wait_ticks(1).await;
+            }
+            foe.attack();
+            hits += 1;
+            bot.wait_ticks(1).await;
+            if kind == Kind::Creeper { break; }
+        } else if shield && !*up {
+            bot.write_packet(ServerboundUseItem { hand: InteractionHand::OffHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
+            *up = true;
+        }
         bot.wait_ticks(1).await;
     }
-    if shield { // 舉著盾牌不能打
-        bot.write_packet(ServerboundPlayerAction { action: s_player_action::Action::ReleaseUseItem, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
-        bot.wait_ticks(1).await;
-    }
-    let (eye, body) = (bot.eye_position()?, foe.position()?.up(foe.dimensions()?.height as f64 / 2.));
-    let (d, far) = (direction_looking_at(eye, body), eye.distance_to(body));
-    if far >= 3. || !reaches(bot, d, far)? { return Err("打不到怪物".into()); }
-    bot.set_direction(d.y_rot(), d.x_rot());
-    foe.attack();
-    bot.wait_ticks(1).await;
-    Ok(())
+    Ok(hits)
 }
 
 /// 追面前 at 那格的動物、打死、撿肉。不能挑最近的，那可能是別人圈在柵欄裡的。吃是另外一件事，餓了才吃得下
@@ -1091,6 +1187,56 @@ pub mod tests {
     }
 
     /// 用 Azalea 的物理引擎下水、游 4 格、爬上岸：頭不會泡進水裡，深水淺水都可以
+    /// 隨便走 300 條有轉彎、上下坡的路：不能踩出路線（旁邊可能是岩漿），也不能一格一停
+    #[test]
+    fn flows_along_a_path() {
+        let mut rng = mc_self_learn::rng::Rng::new(7);
+        let (mut slow, mut fast) = (0, 0);
+        for n in 0..300 {
+            // 每格一根柱子，旁邊都是深坑，踩出去就會掉下去
+            let (mut put, mut path, mut p) = (vec![], vec![BlockPos::new(8, 70, 8)], BlockPos::new(8, 70, 8));
+            let mut d = rng.below(4);
+            for _ in 0..12 {
+                if rng.below(3) == 0 { d = rng.below(4); }
+                let q = p + BlockPos::new(DIRS[d].0, [0, 0, 0, 1, -1][rng.below(5)], DIRS[d].1);
+                // 不靠近走過的路，也不出地圖
+                let near = path[..path.len() - 1].iter().any(|o| (o.x - q.x).abs() + (o.z - q.z).abs() <= 1);
+                if near || !(1..15).contains(&q.x) || !(1..15).contains(&q.z) || (q.x, q.z) == (p.x, p.z) || path.iter().any(|o| (o.x, o.z) == (q.x, q.z)) { continue; }
+                path.push(q);
+                p = q;
+            }
+            for x in 0..16 { for z in 0..16 { put.push((x - 8, -1, z - 8, BlockKind::Air)); } }
+            for c in &path { for y in 1..=3 { put.push((c.x - 8, c.y - 70 - y, c.z - 8, BlockKind::Stone)); } }
+            let world = flat(&put);
+            let run = |smooth: bool| {
+                let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(path[0].center_bottom()));
+                tick(&mut sim, (None, false));
+                let mut t = 0;
+                for i in 1..path.len() {
+                    let (d, on) = (path[i] - path[i - 1], path.get(i + 1).map(|&q| q - path[i]));
+                    let on = on.filter(|o| (o.x, o.z) == (d.x, d.z)).map(|o| (o.x, o.z));
+                    loop {
+                        let (at, body) = (sim.position(), sim.component::<Physics>());
+                        let keys = if smooth { flow(at, body.velocity, body.on_ground(), path[i], on) } else { steer(at, body.velocity, body.on_ground(), path[i].center_bottom()) };
+                        let Some(keys) = keys else { break };
+                        assert!((path[i].center_bottom() - at).horizontal_distance() <= 1.7 && (-2.6..=1.5).contains(&(path[i].y as f64 - at.y)), "第 {n} 條第 {i} 格 {at:?} 要去 {:?}", path[i]);
+                        tick(&mut sim, keys);
+                        t += 1;
+                        let c = see::block_at(sim.position());
+                        assert!(path.iter().any(|p| (p.x, p.z) == (c.x, c.z)), "第 {n} 條踩出路線 {c:?}");
+                        assert!(t < 600, "第 {n} 條卡住 {at:?}");
+                    }
+                }
+                assert_eq!(see::block_at(sim.position()), path[path.len() - 1], "第 {n} 條");
+                t
+            };
+            slow += run(false);
+            fast += run(true);
+        }
+        println!("一格一停 {slow} tick，連著走 {fast} tick");
+        assert!(fast * 10 < slow * 7, "{slow} {fast}");
+    }
+
     #[test]
     fn swims_across() {
         for (dx, dz) in DIRS { for deep in 1..=4 {
@@ -1140,5 +1286,32 @@ pub mod tests {
         for y in [0, -1] { chunks.set_block_state(at.up(y), BlockState::AIR); }
         land(&mut sim);
         assert_eq!(see::block_at(sim.position()), at.down(1));
+    }
+
+    /// 真的發生過：怪物站在洞口，量到中心超過 3 格，就以為打不到
+    #[test]
+    fn measures_to_the_edge_of_the_foe() {
+        let eye = Vec3 { x: 0.5, y: 26.62, z: 0.5 };
+        let feet = Vec3 { x: 2.5, y: 28., z: 0.5 };
+        assert!(eye.distance_to(feet.up(0.975)) > 3., "中心太遠");
+        assert!(eye.distance_to(mark(eye, feet, 0.6, 1.95)) < 3., "邊緣打得到");
+    }
+
+    /// 真的發生過：怪物卡在要封的那一格，試了 5 次都放不下去，被打死
+    #[test]
+    fn knows_when_a_foe_blocks_the_hole() {
+        let (cell, foe) = (BlockPos::new(0, 27, 0), |x: f64, y: f64| fills(BlockPos::new(0, 27, 0), Vec3 { x, y, z: 0.5 }, 0.6, 1.95));
+        assert_eq!(cell.y, 27);
+        assert!(foe(0.5, 27.) && foe(0.5, 26.) && foe(1.2, 27.));
+        assert!(!foe(0.5, 28.) && !foe(1.4, 27.) && !foe(0.5, 25.));
+    }
+
+    #[test]
+    fn stands_and_fights_when_strong() {
+        assert!(stand(DOWN, true, false, true) && stand(UP, true, false, false) && stand(0, true, false, false), "有劍又有血就打");
+        assert!(!stand(DOWN, false, false, true), "血少，牠在上面，就往下挖");
+        assert!(stand(DOWN, false, false, false), "血少但牠在旁邊，挖了也躲不掉");
+        assert!(!stand(0, true, true, false) && !stand(UP, false, false, false) && !stand(CAP, true, false, true));
+        assert!(stand(4, false, true, false));
     }
 }
