@@ -11,6 +11,8 @@ const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 const SHUT: u32 = 30;
 /// 每玩幾 tick 回家一趟，10 分鐘
 const VISIT: u32 = 12_000;
+/// 裝備齊了就常回家蓋東西，5 分鐘
+const GEARED: u32 = 6_000;
 /// 一步裡同一種東西多出超過這麼多，就不是自己挖或做的。自己一次最多做 4 個，順路多撿幾個也不會到
 const GIFT: i32 = 16;
 /// 一場最多花幾步去準備裝備，找不到樹就算了
@@ -28,9 +30,20 @@ fn paces(walked: &[(i32, i32)]) -> bool {
 /// 走了幾步、踩過的不到幾格算打轉：兩三格間來回，或繞著一棵樹轉圈
 const LOOPS: [(usize, usize); 2] = [(12, 3), (40, 12)];
 
-/// 最多玩幾 tick：play 後面寫幾小時，沒寫就 6 小時。算成績的場次用 play 1
-fn most() -> u32 { hours(std::env::args().nth(2)) * 72000 }
+/// 一小時幾 tick，也是記成績的時候
+const HOUR: u32 = 72000;
+/// 最多玩幾 tick：play 後面寫幾小時，沒寫就 6 小時
+fn most() -> u32 { hours(std::env::args().nth(2)) * HOUR }
 fn hours(arg: Option<String>) -> u32 { arg.and_then(|a| a.parse().ok()).unwrap_or(6).clamp(1, 48) }
+
+/// 裝備齊了以後，身上有這麼多鐵錠就夠修理和重做，不用再下去挖
+const IRON: u32 = 12;
+/// 裝備齊了就不選要下地底的任務：煤、鐵、鑽石，石頭和木頭夠用的話也不找，也不用再做鎬（快用完時會另外補）。真的發生過：什麼都有了還在地底挖了 8 分鐘，被會拉人的精英怪打死
+fn shallow(legal: u16, cobble: u32, logs: u32) -> u16 {
+    let deep = 0b10_1101_1100 | if cobble >= 64 { 0b10 } else { 0 };
+    let idle = deep | (logs >= 64) as u16;
+    [legal & !idle, legal & !deep].into_iter().find(|&l| l != 0).unwrap_or(legal)
+}
 
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
@@ -97,6 +110,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
+    let mut judged = false; // 滿 1 小時記過成績了沒
+    let land = crate::build::land();
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
         // 頭被沙子或礫石埋住會悶死，比什麼都急
@@ -169,13 +184,20 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         {
             let mut log = state.0.lock().unwrap();
             for (item, goal) in HAD { log.goals[goal] |= had[item] > 0; }
+            if w.ticks >= HOUR && !judged {
+                judged = true;
+                let lacks = act::lacks(bot)?;
+                println!("[{}] 成績：活著滿 1 小時，{}", online(&log), if lacks.is_empty() { "裝備齊，過關".into() } else { format!("還缺 {}", lacks.iter().map(|l| l.0.to_str().trim_start_matches("minecraft:")).collect::<Vec<_>>().join("、")) });
+            }
             if w.ticks >= most() { break; }
             (w.goals, log.steps) = (log.goals, step + 1);
         }
         // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有食物就先當作吃過，不然會一直殺牛
         w.goals[13] |= act::has_food(bot);
         // 剛剛沒做成的先不要再試，換一個
-        let can = w.legal() & !act::cannot(bot, &w)? & !no & !(((step < uncapped || act::plugged(bot, me)?) as u32) << CAP);
+        // 自己的領地裡不放工作台和熔爐：放了也會當成別人的不敢用，還會擋住門口
+        let tidy = if land.as_ref().is_some_and(|l| l.holds(me)) { 1 << 7 | 1 << 10 } else { 0 };
+        let can = w.legal() & !tidy & !act::cannot(bot, &w)? & !no & !(((step < uncapped || act::plugged(bot, me)?) as u32) << CAP);
         // 鐵錠夠就先做鐵甲、鐵劍、盾牌和水桶，做好才照 AI 選的玩。有怪物就先不做
         // 背包快滿就丟垃圾。丟了可能又撿回來，所以隔 20 步才再丟
         if step >= tidied && w.foes.is_empty() && float.is_none() {
@@ -190,13 +212,19 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 每隔一陣子回家一趟，東西放箱子，死了才不會全掉
         // 鐵的都齊了、鑽石又夠，就提早回去用家裡的工作台做，免得在地底找木頭做工作台
         let gem = w.ticks >= gemmed && (crate::home::load().is_some() || crate::build::door().is_some()) && act::lacks(bot)?.is_empty() && act::gems(bot, w.inv[DIAMOND])?.is_some();
-        if (w.ticks >= back || gem) && w.foes.is_empty() && float.is_none() {
+        // 裝備齊、鐵也夠了，就不要待在地底
+        let done = act::lacks(bot)?.is_empty() && w.inv[INGOT] >= IRON;
+        let deep = done && w.mouth.is_some() && w.ticks >= gemmed && (crate::home::load().is_some() || crate::build::door().is_some());
+        // 有小麥又沒東西吃，就回家做麵包
+        let loaf = w.ticks >= gemmed && crate::build::door().is_some() && !act::has_food(bot) && act::count(bot, &ItemKind::Wheat.into())? >= 3;
+        if deep && w.foes.is_empty() && float.is_none() { println!("        裝備齊了，不待在地底"); }
+        if (w.ticks >= back || gem || deep || loaf) && w.foes.is_empty() && float.is_none() {
             println!("[{}] 第 {} 步  回家一趟", online(&state.0.lock().unwrap()), step + 1);
             state.0.lock().unwrap().doing = "回家".into();
             gemmed = w.ticks + 1200;
             mood::think(bot, "回家");
             match crate::home::visit(bot).await {
-                Ok(true) => { back = w.ticks + VISIT; prepare = PREPARE; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
+                Ok(true) => { back = w.ticks + if act::lacks(bot)?.is_empty() { GEARED } else { VISIT }; prepare = PREPARE; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
                 Ok(false) => back = w.ticks + 1200, // 沒有家，或剛打完架不能傳送，一分鐘後再試
                 Err(e) => { println!("        {e}"); back = w.ticks + 1200; roamed = true; continue; }
             }
@@ -359,6 +387,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 let rest = legal & !(1 << task::COW);
                 if w.cows.is_empty() && rest != 0 && farmer.growing(bot, me)? { legal = rest; }
                 if !hunt && legal & !(1 << task::COW) != 0 { legal &= !(1 << task::COW); }
+                if done { legal = shallow(legal, w.inv[COBBLE], w.inv[LOG]); }
                 // 裝備還沒做齊就不下去挖鑽石
                 if want > 0 && legal & !(1 << task::GEM) != 0 { legal &= !(1 << task::GEM); }
                 let t = if let Some(t) = (want > 0).then(|| task::outfit(&w, &near, can, want, fed, &stuck)).flatten() { t } else {
@@ -534,6 +563,17 @@ fn gift(had: &BTreeMap<&'static str, i32>, now: &BTreeMap<&'static str, i32>) ->
 mod tests {
     use super::*;
 
+    /// 裝備齊了就留在地面，除非只剩地底的事可做
+    #[test]
+    fn stays_up_when_geared() {
+        let bit = |name: &str| 1 << TASK_NAMES.iter().position(|n| *n == name).unwrap();
+        let deep = bit("找煤") | bit("找鐵礦") | bit("找鑽石");
+        assert_eq!(shallow(deep | bit("找樹") | bit("找石頭") | bit("找食物") | bit("做石鎬") | bit("做木鎬") | bit("做鐵鎬"), 64, 0), bit("找樹") | bit("找食物"));
+        assert_eq!(shallow(deep | bit("找石頭"), 10, 0), bit("找石頭"), "石頭不夠還是要挖");
+        assert_eq!(shallow(bit("找樹") | bit("找食物"), 64, 160), bit("找食物"), "木頭夠了");
+        assert_eq!(shallow(deep | bit("找樹"), 64, 160), bit("找樹"), "沒別的事才繼續砍");
+        assert_eq!(shallow(deep, 64, 0), deep);
+    }
     /// 真的發生過：在山坡上兩格之間來回走了一百多步
     #[test]
     fn notices_walking_in_circles() {

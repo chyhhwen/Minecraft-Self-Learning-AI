@@ -9,7 +9,7 @@ use std::time::Duration;
 /// 上次加蓋以後完成了幾個任務
 pub static TASKS: AtomicU32 = AtomicU32::new(0);
 /// 一趟回家最多蓋幾秒：裝備齊了，和還沒齊
-const BUILD: (u64, u64) = (120, 60);
+const BUILD: (u64, u64) = (300, 60);
 /// 出門以後最多花幾秒砍蓋房子的木頭，和一次最多砍幾根。最少砍 8 根，免得一直跑
 const CHOP: (u64, i32) = (90, 16);
 
@@ -34,6 +34,8 @@ pub async fn settle(bot: &Client) -> Try<i32> {
         go_to(bot, table).await?;
         if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {
             if !act::has_axe(bot)? && let Err(e) = axe(bot).await { println!("        斧頭沒做成：{e}"); }
+            let bread = act::count(bot, &ItemKind::Wheat.into())? / 3;
+            if bread > 0 { match build::make(bot, "bread", bread).await { Ok(()) => println!("        做好 {bread} 個麵包"), Err(e) => println!("        麵包沒做成：{e}") } }
             if let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
         }
     }

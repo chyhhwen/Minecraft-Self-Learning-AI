@@ -64,17 +64,19 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "log" => crate::home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, n).await,
                 "sand" => crate::home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, n).await,
                 "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match crate::build::cross(bot, BlockPos::new(x, y, z)).await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
+                "farm" => field(bot, n as u64).await,
                 "stone" => crate::build::quarry(bot, n).await,
                 "glass" => crate::build::glass(bot, n).await,
                 "up" => { for _ in 0..n { crate::act::up(bot).await?; } Ok(()) }
                 "down" => { for _ in 0..n { crate::act::down(bot).await?; } Ok(()) }
                 _ => Err("沒有這個指令".into()),
             };
-            if ["raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
+            if ["farm", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
                 match did { Ok(()) => println!("  做好了 {what}，血 {:.1}", bot.health()?), Err(e) => return Err(format!("{what} 沒做成：{e}").into()) }
                 continue;
             }
         }
+        if what == "till" { till(bot).await?; continue; }
         if what == "land" { println!("  量了 {} 格", crate::build::survey(bot)?); continue; }
         if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
         // 穿上最好的護甲，跟玩的時候一樣
@@ -311,6 +313,43 @@ fn words(i: &ItemStack) -> String {
     let name = title(i).or_else(|| i.get_component::<ItemName>().map(|n| n.name.to_string()));
     let lore = lore(i);
     format!("{}×{} {}{}", i.kind().to_str().trim_start_matches("minecraft:"), i.count(), name.unwrap_or_default(), if lore.is_empty() { String::new() } else { format!("｜{}", lore.join("｜")) })
+}
+
+/// 鋤頭翻不了土的時候用：在旁邊找一塊草地，每種鋤頭站著、蹲著各點一次，看哪一種有用
+async fn till(bot: &Client) -> crate::act::Try {
+    use azalea::registry::builtin::{BlockKind, ItemKind};
+    for hoe in [ItemKind::StoneHoe, ItemKind::IronHoe] {
+        if crate::act::count(bot, &hoe.into())? == 0 { println!("  沒有 {}", hoe.to_str()); continue; }
+        for low in [false, true] {
+            let me = crate::see::block_at(bot.position()?);
+            let mut spots = (-2..=2).flat_map(|x| (-2..=2).map(move |z| me + BlockPos::new(x, -1, z)));
+            let Some(p) = spots.find(|&p| crate::act::block(bot, p).is_ok_and(|s| BlockKind::from(s) == BlockKind::GrassBlock) && crate::act::block(bot, p.up(1)).is_ok_and(|s| s.is_air()) && crate::act::aim(bot, p, true).is_ok_and(|a| a.is_some())) else { println!("  旁邊沒有空的草地"); return Ok(()) };
+            bot.hold(hoe)?;
+            bot.set_crouching(low);
+            bot.wait_ticks(5).await;
+            crate::act::face(bot, crate::act::aim(bot, p, true)?.ok_or("看不到那塊地")?).await?;
+            bot.block_interact(p);
+            bot.wait_ticks(20).await;
+            println!("  {}，{}：{} {} {} 變成 {}", hoe.to_str(), if low { "蹲著" } else { "站著" }, p.x, p.y, p.z, BlockKind::from(crate::act::block(bot, p)?).to_str());
+        }
+    }
+    bot.set_crouching(false);
+    Ok(())
+}
+/// 只種田，最多幾秒：試開田和用水桶用的
+async fn field(bot: &Client, secs: u64) -> crate::act::Try {
+    let (mut farmer, begin) = (crate::farm::Farmer::new(), std::time::Instant::now());
+    while begin.elapsed().as_secs() < secs {
+        let fence = crate::see::Fence { farms: farmer.farms.clone(), lit: crate::light::load(), ..Default::default() };
+        let (w, me) = (crate::see::look(bot, &fence)?, crate::see::block_at(bot.position()?));
+        match farmer.next(bot, &fence, &w, me, 0).await {
+            Ok(crate::farm::Next::Did(what)) => println!("  {what}，在 {} {} {}", me.x, me.y, me.z),
+            Ok(crate::farm::Next::Rest) => { println!("  田的事都做完了"); return Ok(()); }
+            Ok(crate::farm::Next::Act(a)) => { println!("  接下來要做動作 {a}，這裡不做"); return Ok(()); }
+            Err(e) => println!("  {e}"),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

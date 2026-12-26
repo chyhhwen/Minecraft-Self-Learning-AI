@@ -399,7 +399,8 @@ fn cruise(at: Vec3, v: Vec3, to: BlockPos, a: usize) -> Option<(Option<f32>, boo
 
 /// 走到隔壁那格的正中央。to 是腳要站的那格
 pub async fn walk(bot: &Client, to: BlockPos) -> Try {
-    loop {
+    // 真的發生過：被工作台擋住，頂著它走了兩分多鐘。一格 6 秒還走不到就算了
+    for _ in 0..120 {
         let (at, body, to) = (bot.position()?, bot.physics()?, to.center_bottom());
         // 隔壁那格最遠也只有這麼遠，再遠就是被怪打飛或掉下去了，不要硬走
         if (to - at).horizontal_distance() > 1.7 || (to.y - at.y).abs() > 1.5 { return Err("被推開了".into()); }
@@ -407,6 +408,9 @@ pub async fn walk(bot: &Client, to: BlockPos) -> Try {
         press(bot, keys);
         bot.wait_ticks(1).await;
     }
+    bot.walk(azalea::WalkDirection::None);
+    bot.set_jumping(false);
+    Err("被擋住，走不過去".into())
 }
 
 /// 這一刻要往幾度按前進、要不要跳，才會剛好停在 to。不用按就讓它自己滑過去，到了就是 None
@@ -924,6 +928,13 @@ pub fn low(most: f32, resting: bool) -> i32 { (most * if resting { 0.9 } else { 
 /// 一次最多煮幾塊，一塊要 10 秒
 const BATCH: i32 = 4;
 
+/// 朝現在看的方向用手上的東西，對著哪裡由伺服器自己算
+pub fn use_held(bot: &Client) -> azalea::Result<()> {
+    let d = bot.direction()?;
+    bot.write_packet(ServerboundUseItem { hand: InteractionHand::MainHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
+    Ok(())
+}
+
 /// 有食物又吃得下就吃一個。熟的先吃，生的留著煮，快餓壞了才吃。回傳有沒有吃到
 pub async fn eat(bot: &Client) -> Try<bool> {
     let (full, now) = (bot.hunger()?.food, bot.direction()?);
@@ -941,7 +952,7 @@ pub async fn eat(bot: &Client) -> Try<bool> {
     bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await;
     // 在直井裡四面都是方塊，就直接跟伺服器說要用手上的東西
-    if open.is_some() { bot.start_use_item(); } else { bot.write_packet(ServerboundUseItem { hand: InteractionHand::MainHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() }); }
+    if open.is_some() { bot.start_use_item(); } else { use_held(bot)?; }
     let ate = swallowed(bot, full).await;
     bot.set_direction(now.y_rot(), now.x_rot());
     ate

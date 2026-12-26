@@ -214,8 +214,29 @@ const model = memo(async name => {
 });
 const fits = (when, p) => when.OR ? when.OR.some(w => fits(w, p)) : when.AND ? when.AND.every(w => fits(w, p))
   : Object.entries(when).every(([k, v]) => String(v).split('|').includes(p[k]));
-// 箱子、頭、旗子的外形不在遊戲檔裡，用差不多大的方塊代替
-const STAND_IN = [[/chest/, [1, 0, 1], [15, 14, 15]], [/pot$/, [1, 0, 1], [15, 16, 15]], [/skull|head/, [4, 0, 4], [12, 8, 12]], [/banner|statue|conduit/, [5, 0, 5], [11, 14, 11]], [/./, [0, 0, 0], [16, 16, 16]]];
+// 箱子的外形不在遊戲檔裡，照遊戲裡的尺寸自己拼：箱身、箱蓋、鎖扣。正面朝南，圖是上下顛倒的
+const piece = memo(async key => {
+  const [name, x, y, w, h, flip] = key.split('|'), png = find(`textures/${name}.png`);
+  if (!png || used === LAYERS) return PLAIN;
+  const img = await createImageBitmap(await png.blob()), k = img.width / 64;
+  return store(p => { if (+flip) { p.translate(0, 32); p.scale(1, -1); } p.imageSmoothingEnabled = false; p.drawImage(img, x * k, y * k, w * k, h * k, 0, 0, 32, 32); });
+});
+async function chest(id, p) {
+  const metal = /(\w+_)?copper_chest$/.exec(id.replace('waxed_', '')), half = p.type === 'left' || p.type === 'right';
+  const name = 'entity/chest/' + (metal ? 'copper' + (metal[1] ? '_' + metal[1].slice(0, -1) : '') : { ender_chest: 'ender', trapped_chest: 'trapped' }[id] ?? 'normal') + (half ? '_' + p.type : '');
+  const x = p.type === 'right' ? 1 : p.type === 'left' ? 0 : 1, w = half ? 15 : 14, lock = p.type === 'right' ? [15, 1] : p.type === 'left' ? [0, 1] : [7, 2];
+  const spin = { south: 0, west: 90, north: 180, east: 270 }[p.facing] ?? 0, faces = [];
+  // 位置、大小、圖從哪裡開始、側面從第幾排開始剪
+  for (const [[X, Y, Z], [W, H, D], [u, v]] of [[[x, 0, 1], [w, 9, 14], [0, 19]], [[x, 9, 1], [w, 5, 14], [0, 0]], [[lock[0], 7, 15], [lock[1], 4, 1], [0, 0]]]) {
+    const cut = { down: [u + D, v, W, D, 0], up: [u + D + W, v, W, D, 1], west: [u, v + D, D, H, 1], north: [u + D, v + D, W, H, 1], east: [u + D + W, v + D, D, H, 1], south: [u + 2 * D + W, v + D, W, H, 1] };
+    const sides = {};
+    for (const f of FACES) sides[f] = { tile: await piece([name, ...cut[f]].join('|')), uv: [0, 0, 16, 16] };
+    faces.push(...cuboid([X, Y, Z], [X + W, Y + H, Z + D], f => sides[f], q => turn(q, 1, -spin)));
+  }
+  return faces;
+}
+// 頭、旗子的外形也不在遊戲檔裡，用差不多大的方塊代替
+const STAND_IN = [[/pot$/, [1, 0, 1], [15, 16, 15]], [/skull|head/, [4, 0, 4], [12, 8, 12]], [/banner|statue|conduit/, [5, 0, 5], [11, 14, 11]], [/./, [0, 0, 0], [16, 16, 16]]];
 // 草和葉子的材質是灰的，遊戲會照生態域上色，這裡一律用平原的
 const TINT = [[/birch_leaves/, 0x80a755], [/spruce_leaves/, 0x619961], [/leaves|vine/, 0x77ab2f], [/lily_pad/, 0x208030], [/redstone/, 0xff3300], [/leaf_litter/, 0xa17448], [/water/, 0x3f76e4], [/./, 0x91bd59]];
 const LIQUID = { water: ['block/water_still', rgb(0x3f76e4)], lava: ['block/lava_still', [1, 1, 1]] };
@@ -231,6 +252,7 @@ const shape = memo(async name => {
     s.high = cuboid([0, 0, 0], [16, 16, 16], () => side);
     if (/^(water|lava|bubble_column)$/.test(id)) return s;
   }
+  if (/chest$/.test(id) && find('textures/entity/chest/normal.png')) return { ...s, faces: await chest(id, p) };
   const def = await json('blockstates/' + id), color = rgb(TINT.find(t => t[0].test(id))[1]);
   if (!def) { // 沒有遊戲檔，或是比遊戲檔還新的方塊：用名字決定一個顏色
     const n = [...id].reduce((n, c) => n * 31 + c.charCodeAt() & 0xffffff, 7);

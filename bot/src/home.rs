@@ -370,7 +370,7 @@ fn strangers(at: impl Fn(BlockPos) -> Option<BlockState>, h: Home) -> Vec<BlockP
     all
 }
 /// 別人的箱子不拆，裡面可能有東西
-fn holds(s: BlockState) -> bool { let k = BlockKind::from(s).to_str(); ["chest", "barrel", "shulker_box", "hopper"].iter().any(|w| k.ends_with(w)) }
+pub fn holds(s: BlockState) -> bool { let k = BlockKind::from(s).to_str(); ["chest", "barrel", "shulker_box", "hopper"].iter().any(|w| k.ends_with(w)) }
 /// 清掉別人放在屋裡的東西，才不會卡住
 async fn sweep(bot: &Client, h: Home) -> Try {
     let all = { let world = bot.world()?; let world = world.read(); strangers(|p| world.get_block_state(p), h) };
