@@ -322,6 +322,16 @@ pub async fn leave(bot: &Client) -> Try<bool> {
     cross(bot, site.from).await
 }
 
+/// 養動物的柵欄蓋好了的話，每一格的門在哪裡
+pub fn gates(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
+    let Some(site) = Site::load().filter(|s| s.done.contains(&Part::Pen)) else { return Ok(vec![]) };
+    let mut all = vec![];
+    for ((x, y, z), w) in estate::design(&Taste::new(site.seed, site.east), &[Part::Pen]) {
+        let p = site.from + BlockPos::new(x, y, z);
+        if kind(&w) == "oak_fence_gate" && BlockKind::from(act::block(bot, p)?) == BlockKind::OakFenceGate { all.push(p); }
+    }
+    Ok(all)
+}
 /// 主屋蓋好了的話，大門在哪裡
 pub fn door() -> Option<BlockPos> {
     let site = Site::load().filter(|s| s.done.contains(&Part::House))?;

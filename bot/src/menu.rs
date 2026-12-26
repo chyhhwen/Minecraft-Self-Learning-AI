@@ -65,17 +65,20 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "sand" => crate::home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, n).await,
                 "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match crate::build::cross(bot, BlockPos::new(x, y, z)).await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
                 "farm" => field(bot, n as u64).await,
+                "ranch" => ranch(bot, n as u32).await,
                 "stone" => crate::build::quarry(bot, n).await,
                 "glass" => crate::build::glass(bot, n).await,
                 "up" => { for _ in 0..n { crate::act::up(bot).await?; } Ok(()) }
                 "down" => { for _ in 0..n { crate::act::down(bot).await?; } Ok(()) }
                 _ => Err("沒有這個指令".into()),
             };
-            if ["farm", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
+            if ["farm", "ranch", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
                 match did { Ok(()) => println!("  做好了 {what}，血 {:.1}", bot.health()?), Err(e) => return Err(format!("{what} 沒做成：{e}").into()) }
                 continue;
             }
         }
+        // 有屬性點和技能點就自己點，會真的花掉
+        if what == "points" { read(bot).await?; println!("  點了 {:?}", crate::points::spend(bot).await?); continue; }
         if what == "till" { till(bot).await?; continue; }
         if what == "land" { println!("  量了 {} 格", crate::build::survey(bot)?); continue; }
         if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
@@ -307,7 +310,7 @@ fn print(bot: &Client) -> Try {
 
 /// 外掛給的東西叫什麼，普通的東西沒有
 pub fn title(i: &ItemStack) -> Option<String> { i.get_component::<CustomName>().map(|n| n.name.to_string()) }
-fn lore(i: &ItemStack) -> Vec<String> { i.get_component::<Lore>().map_or(vec![], |l| l.lines.iter().map(|t| t.to_string()).filter(|t| !t.trim().is_empty()).collect()) }
+pub fn lore(i: &ItemStack) -> Vec<String> { i.get_component::<Lore>().map_or(vec![], |l| l.lines.iter().map(|t| t.to_string()).filter(|t| !t.trim().is_empty()).collect()) }
 /// 東西的名字和說明
 fn words(i: &ItemStack) -> String {
     let name = title(i).or_else(|| i.get_component::<ItemName>().map(|n| n.name.to_string()));
@@ -334,6 +337,17 @@ async fn till(bot: &Client) -> crate::act::Try {
         }
     }
     bot.set_crouching(false);
+    Ok(())
+}
+/// 只養動物，最多幾秒：試引動物進柵欄用的
+async fn ranch(bot: &Client, secs: u32) -> crate::act::Try {
+    let (mut r, begin) = (crate::ranch::Rancher::default(), std::time::Instant::now());
+    let fence = crate::see::Fence { farms: crate::farm::load(), lit: crate::light::load(), ..Default::default() };
+    let mut now = 0;
+    while begin.elapsed().as_secs() < secs as u64 {
+        if !r.step(bot, &fence, now).await? { println!("  沒有可以做的"); break; }
+        now += 2400;
+    }
     Ok(())
 }
 /// 只種田，最多幾秒：試開田和用水桶用的

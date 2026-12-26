@@ -45,6 +45,15 @@ fn shallow(legal: u16, cobble: u32, logs: u32) -> u16 {
     [legal & !idle, legal & !deep].into_iter().find(|&l| l != 0).unwrap_or(legal)
 }
 
+/// 只剩找樹和找食物，等於沒事做
+fn idle(legal: u16) -> bool { legal & !(1 | 1 << task::COW) == 0 }
+/// 重新讀等級，有點數就花掉
+async fn levels(bot: &Client) -> act::Try {
+    tokio::time::timeout(Duration::from_secs(90), async { crate::menu::read(bot).await?; crate::points::spend(bot).await?; Ok(()) }).await.unwrap_or_else(|_| Err("90 秒內沒點完".into()))
+}
+
+/// 裝備齊了又只剩砍樹可以做，就出去巡邏找怪物。離家最遠這麼多格
+const PATROL: i32 = 120;
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
@@ -112,6 +121,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let mut judged = false; // 滿 1 小時記過成績了沒
     let land = crate::build::land();
+    let mut rancher = crate::ranch::Rancher::default();
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
         // 頭被沙子或礫石埋住會悶死，比什麼都急
@@ -224,7 +234,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             gemmed = w.ticks + 1200;
             mood::think(bot, "回家");
             match crate::home::visit(bot).await {
-                Ok(true) => { back = w.ticks + if act::lacks(bot)?.is_empty() { GEARED } else { VISIT }; prepare = PREPARE; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
+                Ok(true) => {
+                    // 升級拿到的點數，趁在家自己點
+                    if let Err(e) = levels(bot).await { println!("        點數沒點成：{e}"); }
+                    back = w.ticks + if act::lacks(bot)?.is_empty() { GEARED } else { VISIT }; prepare = PREPARE; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue;
+                }
                 Ok(false) => back = w.ticks + 1200, // 沒有家，或剛打完架不能傳送，一分鐘後再試
                 Err(e) => { println!("        {e}"); back = w.ticks + 1200; roamed = true; continue; }
             }
@@ -374,6 +388,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Err(e) => { println!("        {e}"); (job, no) = (None, 0); continue; }
             }
         }
+        // 裝備齊了、沒有別的急事就養動物
+        if done && !weak && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() {
+            match rancher.step(bot, &fence, w.ticks).await {
+                Ok(false) => {}
+                Ok(true) => { state.0.lock().unwrap().doing = "養動物".into(); mood::think(bot, "養動物"); roamed = true; (job, no) = (None, 0); continue; }
+                Err(e) => { println!("        養動物：{e}"); roamed = true; (job, no) = (None, 0); continue; }
+            }
+        }
         if bench.is_some() { job = None; }
         let more = job.filter(|j: &(usize, u32)| j.1 > 0).and_then(|(t, left)| Some((t, left, task::next(&w, &Near::of(&w, t), can, t)?)));
         // 做完了或做不下去，就讓 AI 選下一個任務
@@ -387,6 +409,18 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 let rest = legal & !(1 << task::COW);
                 if w.cows.is_empty() && rest != 0 && farmer.growing(bot, me)? { legal = rest; }
                 if !hunt && legal & !(1 << task::COW) != 0 { legal &= !(1 << task::COW); }
+                // 沒別的事就到處走走找怪物練等級，不要一直砍樹
+                if done && healthy && w.mouth.is_none() && w.inv[LOG] >= 64 && w.foes.is_empty() && float.is_none() && crate::magic::learned() && idle(shallow(legal, w.inv[COBBLE], w.inv[LOG])) {
+                    let home = crate::build::door().filter(|h| (h.x - me.x).abs().max((h.z - me.z).abs()) > PATROL);
+                    let turn = home.map_or_else(|| rng.below(360) as f64, |h| ((h.z - me.z) as f64).atan2((h.x - me.x) as f64).to_degrees());
+                    state.0.lock().unwrap().doing = "巡邏找怪物".into();
+                    println!("[{}] 第 {} 步  巡邏找怪物  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
+                    mood::think(bot, "練等級");
+                    if let Err(e) = crate::go::detour(bot, &fence, turn, 20.).await { println!("        {e}"); bot.wait_ticks(20).await; }
+                    roamed = true;
+                    job = None;
+                    continue;
+                }
                 if done { legal = shallow(legal, w.inv[COBBLE], w.inv[LOG]); }
                 // 裝備還沒做齊就不下去挖鑽石
                 if want > 0 && legal & !(1 << task::GEM) != 0 { legal &= !(1 << task::GEM); }
@@ -573,6 +607,7 @@ mod tests {
         assert_eq!(shallow(bit("找樹") | bit("找食物"), 64, 160), bit("找食物"), "木頭夠了");
         assert_eq!(shallow(deep | bit("找樹"), 64, 160), bit("找樹"), "沒別的事才繼續砍");
         assert_eq!(shallow(deep, 64, 0), deep);
+        assert!(idle(bit("找樹") | bit("找食物")) && !idle(bit("找樹") | bit("找石頭")));
     }
     /// 真的發生過：在山坡上兩格之間來回走了一百多步
     #[test]

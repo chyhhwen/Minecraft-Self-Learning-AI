@@ -17,6 +17,8 @@ mod manor;
 mod menu;
 mod mood;
 mod play;
+mod points;
+mod ranch;
 #[cfg(test)]
 mod scenes;
 mod see;

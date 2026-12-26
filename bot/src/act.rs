@@ -878,7 +878,7 @@ async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
 }
 
 /// 追面前 at 那格的動物、打死、撿肉。不能挑最近的，那可能是別人圈在柵欄裡的。吃是另外一件事，餓了才吃得下
-async fn hunt(bot: &Client, fence: &Fence, at: BlockPos) -> Try {
+pub async fn hunt(bot: &Client, fence: &Fence, at: BlockPos) -> Try {
     let here = |p: Vec3| { let d = see::block_at(p) - at; d.x == 0 && d.z == 0 && d.y.abs() <= 1 };
     let Some(cow) = see::animals(bot)?.into_iter().find(|e| e.position().is_ok_and(here)) else { return Err("動物走開了".into()) };
     PICKS.iter().any(|&p| bot.hold(p).is_ok()); // 沒有劍，鎬打起來也比空手快
