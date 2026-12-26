@@ -230,10 +230,11 @@ fn tagged(s: BlockState, t: &TagKey<BlockKind>) -> bool { VANILLA_TAGS[t].contai
 
 /// 水、岩漿，或是碰到會受傷、會卡住的東西
 fn harmful(s: BlockState) -> bool {
-    use BlockKind::{Cobweb, MagmaBlock, PowderSnow, WitherRose};
+    // 傳送門走進去就到別的世界了，要去的時候才自己走進去
+    use BlockKind::{Cobweb, EndPortal, MagmaBlock, NetherPortal, PowderSnow, WitherRose};
     FluidState::from(s).kind != FluidKind::Empty
         || [tag::PATHFINDING_DAMAGING, tag::FIRE, tag::CAMPFIRES].iter().any(|t| tagged(s, t))
-        || matches!(BlockKind::from(s), Cobweb | MagmaBlock | PowderSnow | WitherRose)
+        || matches!(BlockKind::from(s), Cobweb | MagmaBlock | PowderSnow | WitherRose | NetherPortal | EndPortal)
 }
 /// 身體可以穿過去
 fn space(s: BlockState) -> bool { s.is_collision_shape_empty() && !harmful(s) }
@@ -438,7 +439,7 @@ mod tests {
     fn danger_is_not_walkable() {
         use BlockKind::*;
         for k in [Water, Lava, Cactus, MagmaBlock] { assert_eq!(one(&[(-1, k)]), Block::Water, "{k:?} 在地板"); }
-        for k in [Water, Lava, Fire, SoulFire, Campfire, Cactus, SweetBerryBush, Cobweb, PowderSnow, WitherRose, Kelp] {
+        for k in [Water, Lava, NetherPortal, Fire, SoulFire, Campfire, Cactus, SweetBerryBush, Cobweb, PowderSnow, WitherRose, Kelp] {
             assert_eq!(one(&[(0, k)]), Block::Water, "{k:?} 在腳邊");
         }
     }

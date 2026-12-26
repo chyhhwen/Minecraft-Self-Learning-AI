@@ -65,6 +65,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/see.rs`：把真的方塊分成迷你世界的種類
 - `bot/src/act.rs`：把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物
 - `bot/src/play.rs`：讓 AI 玩一場，每一步印「任務：動作」
+- `bot/src/nether.rs`：進地獄的準備，找岩漿、做工具、做黑曜石、點傳送門、著火自救
 - `bot/src/points.rs`：升級拿到的屬性點和技能點，自己點
 - `bot/src/ranch.rs`：養動物，引進柵欄、餵食、養多了才吃
 - `bot/src/farm.rs`：種小麥、收成、做麵包

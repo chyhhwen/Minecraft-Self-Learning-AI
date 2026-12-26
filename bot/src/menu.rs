@@ -66,17 +66,27 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match crate::build::cross(bot, BlockPos::new(x, y, z)).await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
                 "farm" => field(bot, n as u64).await,
                 "ranch" => ranch(bot, n as u32).await,
+                // 到看過最近的岩漿池做黑曜石，做到身上有幾個
+                "obsidian" => match crate::nether::load().into_iter().min_by_key(|(p, _)| bot.position().map_or(0, |m| p.distance_squared_to(crate::see::block_at(m)))) { Some((p, _)) => crate::nether::obsidian(bot, &fence, p, n).await, None => Err("還不知道哪裡有岩漿".into()) },
                 "stone" => crate::build::quarry(bot, n).await,
                 "glass" => crate::build::glass(bot, n).await,
                 "up" => { for _ in 0..n { crate::act::up(bot).await?; } Ok(()) }
                 "down" => { for _ in 0..n { crate::act::down(bot).await?; } Ok(()) }
                 _ => Err("沒有這個指令".into()),
             };
-            if ["farm", "ranch", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
+            if ["farm", "ranch", "obsidian", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
                 match did { Ok(()) => println!("  做好了 {what}，血 {:.1}", bot.health()?), Err(e) => return Err(format!("{what} 沒做成：{e}").into()) }
                 continue;
             }
         }
+        // 看四周地面有沒有岩漿，記進 runs/lava.txt，不動東西
+        if what == "lava" { let mut s = crate::nether::Scout::default(); for _ in 0..42 { s.look(bot)?; bot.wait_ticks(1).await; } println!("  知道的岩漿池：{:?}", crate::nether::load()); continue; }
+        // 用打火石點著傳送門
+        if what == "kindle" { crate::nether::kindle(bot).await?; println!("  點著了"); continue; }
+        // 去湖邊把水桶裝滿
+        if what == "fill" { crate::farm::fill(bot, &crate::see::Fence { farms: crate::farm::load(), ..Default::default() }).await?; println!("  水桶滿了"); continue; }
+        // 在家做打火石和鑽石鎬
+        if what == "tools" { println!("  做了 {:?}", crate::nether::tools(bot).await?); continue; }
         // 有屬性點和技能點就自己點，會真的花掉
         if what == "points" { read(bot).await?; println!("  點了 {:?}", crate::points::spend(bot).await?); continue; }
         // 柵欄門四周現在是什麼方塊，只看不動

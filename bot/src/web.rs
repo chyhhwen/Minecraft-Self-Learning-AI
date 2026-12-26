@@ -72,6 +72,8 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
         see::update(bot, &fence, &mut w)?;
         Some(w.view().iter().map(|k| format!("{k:x}")).collect())
     } else { None };
+    // 養了什麼、進地獄還差什麼，變得慢，跟四周的格子一起送
+    let plans = if map { Some(json!({ "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)? })) } else { None };
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死
@@ -96,7 +98,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "most": *crate::MOST.lock().unwrap(), "mana": mana, "home": home, "food": bot.hunger()?.food, "skin": skin,
-        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
+        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "plans": plans, "burning": crate::nether::burning(bot), "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
         "todo": GOAL_NAMES.iter().zip(goals).filter(|g| !g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())

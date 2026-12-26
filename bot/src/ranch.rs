@@ -1,7 +1,8 @@
 //! 養動物：用飼料把附近的動物引進柵欄，兩隻以上就餵食讓牠們生小的，養多了又缺吃的才拿一隻來吃。
 //! 只在裝備齊、沒有怪物的時候做。別人家旁邊的動物不碰
 use crate::{act::{self, Try}, build, go, home, see::{self, Fence}};
-use azalea::entity::EntityKindComponent;
+use azalea::ecs::query::{Or, With};
+use azalea::entity::{EntityKindComponent, metadata as is};
 use azalea::physics::collision::BlockWithShape;
 use azalea::{BlockPos, EntityRef, prelude::*};
 use azalea::registry::builtin::{EntityKind, ItemKind};
@@ -9,6 +10,8 @@ use std::time::Duration;
 
 /// 離柵欄多遠以內的動物才去引
 const REACH: i32 = 100;
+/// 離柵欄這麼近才看得到裡面有幾隻
+const NEAR: i32 = 32;
 /// 一格柵欄最多養幾隻大的
 const FULL: usize = 6;
 /// 養到幾隻大的，缺吃的時候才拿一隻
@@ -63,9 +66,20 @@ fn decide(pens: &[Vec<EntityKind>], ready: &[bool], wild: &[EntityKind], feeds: 
     })
 }
 
+/// 柵欄裡現在有什麼、各幾隻，小的也算。給畫面看的
+pub fn kept(bot: &Client) -> azalea::Result<Vec<(String, usize)>> {
+    let pens = build::gates(bot)?;
+    if pens.is_empty() { return Ok(vec![]); }
+    let mut all = std::collections::BTreeMap::new();
+    for e in see::near::<Or<(With<is::Cow>, With<is::Pig>, With<is::Sheep>, With<is::Chicken>)>>(bot)? {
+        let (Some(k), Ok(p)) = (e.get_component::<EntityKindComponent>().map(|k| **k), e.position()) else { continue };
+        if pens.iter().any(|&g| Pen(g, 0).holds(see::block_at(p))) { *all.entry(k.to_str().trim_start_matches("minecraft:").to_string()).or_insert(0) += 1; }
+    }
+    Ok(all.into_iter().collect())
+}
 /// 這一場養動物的進度
 #[derive(Default)]
-pub struct Rancher { next: u32, fed: [u32; 2] }
+pub struct Rancher { next: u32, fed: [u32; 2], /** 上次在近處看到每一格裡有什麼 */ seen: Option<Vec<Vec<EntityKind>>> }
 impl Rancher {
     /// 有事做就做一件。回傳有沒有做
     pub async fn step(&mut self, bot: &Client, fence: &Fence, now: u32) -> Try<bool> {
@@ -81,6 +95,10 @@ impl Rancher {
         if pens.is_empty() || far(me, pens[0].0) > REACH { return Ok(false); }
         let all: Vec<(EntityRef, EntityKind, BlockPos)> = see::animals(bot)?.into_iter().filter_map(|e| { let k = **e.get_component::<EntityKindComponent>()?; let p = see::block_at(e.position().ok()?); Some((e, k, p)) }).collect();
         let inside: Vec<Vec<EntityKind>> = pens.iter().map(|p| all.iter().filter(|a| p.holds(a.2)).map(|a| a.1).collect()).collect();
+        // 離太遠看不到柵欄裡面，不能當成 0 隻，用上次在近處看到的。真的發生過：在 100 格外以為雞不見了，又去引別的
+        let inside = if far(me, pens[0].0) <= NEAR { self.seen = Some(inside.clone()); inside } else {
+            match &self.seen { Some(s) if s.len() == pens.len() => s.clone(), _ => return Ok(false) }
+        };
         let built = { let world = bot.world()?; let world = world.read(); let land = build::land();
             let mut b = vec![];
             for a in all.iter().filter(|a| far(a.2, pens[0].0) <= REACH) { b.extend(see::theirs(see::buildings(|p| world.get_block_state(p), a.2, 0, &fence.farms), fence)); }
@@ -114,6 +132,7 @@ impl Rancher {
             bot.wait_ticks(20).await;
             let n = see::animals(bot)?.into_iter().filter(|e| e.get_component::<EntityKindComponent>().is_some_and(|c| **c == *k) && e.position().is_ok_and(|p| pen.holds(see::block_at(p)))).count();
             println!("        柵欄裡現在有 {n} 隻");
+            if n > inside[i].len() { if let Some(s) = &mut self.seen { s[i].push(*k); } }
             if n <= inside[i].len() { did = Err("牠又跑出來了".into()); }
         }
         if did.is_ok() { self.next = now + 200; if matches!(job, Job::Breed(_)) { self.fed[i] = now + REST; } } else { self.next = now + 2400; }
@@ -125,7 +144,7 @@ fn far(a: BlockPos, b: BlockPos) -> i32 { (a.x - b.x).abs().max((a.z - b.z).abs(
 fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err("有怪物，先不管動物".into()) } }
 
 /// 往 to 走幾步。太遠的話一次找不到路，先往那邊的半路走，正前方不通就偏一點
-async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
+pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
     let me = see::block_at(bot.position()?);
     if far(me, to) <= 20 && go::hop_by(bot, fence, to, most, by).await.is_ok() { return Ok(()); }
     let long = if far(me, to) <= 20 { 7. } else { 14. };

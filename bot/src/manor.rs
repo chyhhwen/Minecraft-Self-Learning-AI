@@ -38,6 +38,7 @@ pub async fn settle(bot: &Client) -> Try<i32> {
             let bread = (act::count(bot, &ItemKind::Wheat.into())? - if act::has_food(bot) { 2 } else { 0 }) / 3;
             if bread > 0 { match build::make(bot, "bread", bread).await { Ok(()) => println!("        做好 {bread} 個麵包"), Err(e) => println!("        麵包沒做成：{e}") } }
             if let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
+            match crate::nether::tools(bot).await { Ok(did) if did.is_empty() => {} Ok(did) => println!("        做好{}", did.join("、")), Err(e) => println!("        進地獄的工具沒做成：{e}") }
         }
     }
     act::mend(bot).await?;

@@ -322,6 +322,14 @@ pub async fn leave(bot: &Client) -> Try<bool> {
     cross(bot, site.from).await
 }
 
+/// 已經決定要蓋這樣了嗎
+pub fn planned(name: &str) -> bool { Site::load().is_some_and(|s| s.done.iter().any(|p| p.name() == name)) }
+/// 傳送門門洞左下角那格
+pub fn portal() -> Option<BlockPos> {
+    let site = Site::load().filter(|s| s.done.contains(&Part::Portal))?;
+    let (x, _, z) = *estate::design(&Taste::new(site.seed, site.east), &[Part::Portal]).keys().find(|k| k.1 == -1)?;
+    Some(site.from + BlockPos::new(x, 0, z))
+}
 /// 養動物的柵欄蓋好了的話，每一格的門在哪裡
 pub fn gates(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
     let Some(site) = Site::load().filter(|s| s.done.contains(&Part::Pen)) else { return Ok(vec![]) };
@@ -353,7 +361,7 @@ const LEFT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/left.txt");
 /// 畫好的領地：西北角底下和東南角上面的 x y z
 const CLAIM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/claim.txt");
 /// 自己會蓋的。大田還不會灌水翻土，外圍籬笆會把自己關住，附魔區要黑曜石，都還不行
-const AUTO: [Part; 5] = [Part::Path, Part::Pen, Part::Lamps, Part::Chimney, Part::Garden];
+const AUTO: [Part; 6] = [Part::Path, Part::Pen, Part::Lamps, Part::Chimney, Part::Garden, Part::Portal];
 /// 平常拿不到或還不會做的，缺了也算蓋好，有了再補
 fn rare(k: &str) -> bool { ["_leaves", "hay_block", "glass"].iter().any(|w| k.contains(w)) || ["poppy", "dandelion", "cornflower", "pink_tulip", "azure_bluet", "oxeye_daisy", "allium", "peony", "rose_bush", "lilac"].contains(&k) }
 /// 差這麼多塊以內就可以蓋下一樣
@@ -413,7 +421,9 @@ pub fn plan_next(bot: &Client) -> Try<Option<(&'static str, &'static str)>> {
     if gone(bot, &site)?.iter().filter(|(k, _)| !rare(k)).map(|(_, n)| n).sum::<i32>() > FEW { return Ok(None); }
     let Some(claim) = claim() else { return Err("不知道領地多大，不加蓋".into()) };
     let life = Life { food: act::count(bot, &act::food())?, gems: have(bot, ItemKind::Diamond)?, died: false };
-    let Some((p, why)) = estate::wish_from(&Taste::new(site.seed, site.east), &site.done, life, |p| AUTO.contains(&p) && within(&site, p, claim)) else { return Ok(None) };
+    // 黑曜石夠做一整個門才開始蓋
+    let rock = have(bot, ItemKind::Obsidian)? + crate::boxes::holds("obsidian") >= crate::nether::FRAME;
+    let Some((p, why)) = estate::wish_from(&Taste::new(site.seed, site.east), &site.done, life, |p| AUTO.contains(&p) && within(&site, p, claim) && (p != Part::Portal || rock)) else { return Ok(None) };
     site.done.push(p);
     site.save()?;
     remember(bot)?;

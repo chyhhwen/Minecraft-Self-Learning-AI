@@ -531,7 +531,8 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
     let before = block(bot, at)?;
     // 石頭和礦拿最好的鎬，木頭拿斧頭；土不要用鎬，會白白磨損
-    if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
+    if BlockKind::from(before) == BlockKind::Obsidian { bot.hold(ItemKind::DiamondPickaxe)?; } // 鐵鎬挖黑曜石什麼都不會掉，鑽石鎬只留著挖這個
+    else if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
     else if BlockKind::from(before).to_str().ends_with("_log") { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     face(bot, point).await?;
     let hp = bot.health()?;

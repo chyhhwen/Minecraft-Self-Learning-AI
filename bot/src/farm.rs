@@ -344,6 +344,19 @@ async fn scoop(bot: &Client, at: BlockPos) -> Try {
     }
     Err("沒撈到水".into())
 }
+/// 去領地旁邊的湖把水桶裝滿
+pub async fn fill(bot: &Client, fence: &Fence) -> Try {
+    if act::count(bot, &ItemKind::WaterBucket.into())? > 0 { return Ok(()); }
+    if act::count(bot, &ItemKind::Bucket.into())? == 0 { return Err("沒有水桶".into()); }
+    let land = build::land().ok_or("沒有領地")?;
+    let (stand, spot) = { let world = bot.world()?; let world = world.read(); dip(|p| world.get_block_state(p), &land, &[]) }.ok_or("看不到湖")?;
+    for _ in 0..60 {
+        if see::block_at(bot.position()?) == stand { return scoop(bot, spot).await; }
+        safe(bot)?;
+        crate::ranch::toward(bot, fence, stand, 6, 0).await?;
+    }
+    Err("走不到湖邊".into())
+}
 /// 把 at 腳下那格挖掉，倒水進去，水就跟地面一樣高
 async fn pour(bot: &Client, at: BlockPos) -> Try {
     if !act::block(bot, at)?.is_air() { act::break_block(bot, at).await?; }

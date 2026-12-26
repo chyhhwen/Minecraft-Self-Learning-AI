@@ -122,6 +122,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut judged = false; // 滿 1 小時記過成績了沒
     let land = crate::build::land();
     let mut rancher = crate::ranch::Rancher::default();
+    let mut course = crate::nether::Course::new(rng.below(360) as f64);
+    let mut miner = crate::nether::Miner::default();
+    let mut scout = crate::nether::Scout::default(); // 順便留意岩漿在哪裡
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
         // 頭被沙子或礫石埋住會悶死，比什麼都急
@@ -174,6 +177,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let world = world.read();
             w.mouth = see::buried(|p| world.get_block_state(p), me);
         }
+        scout.look(bot)?;
+        match crate::nether::douse(bot).await { Ok(false) => {} Ok(true) => continue, Err(e) => println!("        {e}") }
         if w.inv != had {
             had = w.inv;
             let bag: Vec<String> = (0..ITEMS).filter(|&i| had[i] > 0).map(|i| match i {
@@ -235,6 +240,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             mood::think(bot, "回家");
             match crate::home::visit(bot).await {
                 Ok(true) => {
+                    course.turn(); // 下一趟換一個方向
                     // 升級拿到的點數，趁在家自己點
                     if let Err(e) = levels(bot).await { println!("        點數沒點成：{e}"); }
                     back = w.ticks + if act::lacks(bot)?.is_empty() { GEARED } else { VISIT }; prepare = PREPARE; w.mouth = None; roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue;
@@ -396,6 +402,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Err(e) => { println!("        養動物：{e}"); roamed = true; (job, no) = (None, 0); continue; }
             }
         }
+        // 知道哪裡有岩漿池，工具也有了，就去做黑曜石
+        if done && healthy && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && miner.step(bot, &fence, w.ticks).await.unwrap_or_else(|e| { println!("        做黑曜石：{e}"); false }) {
+            state.0.lock().unwrap().doing = "做黑曜石".into(); mood::think(bot, "做黑曜石"); roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue;
+        }
         if bench.is_some() { job = None; }
         let more = job.filter(|j: &(usize, u32)| j.1 > 0).and_then(|(t, left)| Some((t, left, task::next(&w, &Near::of(&w, t), can, t)?)));
         // 做完了或做不下去，就讓 AI 選下一個任務
@@ -411,11 +421,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 if !hunt && legal & !(1 << task::COW) != 0 { legal &= !(1 << task::COW); }
                 // 沒別的事就到處走走找怪物練等級，不要一直砍樹
                 if done && healthy && w.mouth.is_none() && w.inv[LOG] >= 64 && w.foes.is_empty() && float.is_none() && crate::magic::learned() && idle(shallow(legal, w.inv[COBBLE], w.inv[LOG])) {
+                    // 還不知道哪裡有岩漿，就順便走遠一點找
+                    let search = crate::nether::searching(bot)?;
                     let home = crate::build::door().filter(|h| (h.x - me.x).abs().max((h.z - me.z).abs()) > PATROL);
-                    let turn = home.map_or_else(|| rng.below(360) as f64, |h| ((h.z - me.z) as f64).atan2((h.x - me.x) as f64).to_degrees());
-                    state.0.lock().unwrap().doing = "巡邏找怪物".into();
-                    println!("[{}] 第 {} 步  巡邏找怪物  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
-                    mood::think(bot, "練等級");
+                    let turn = if let (true, Some(h)) = (search, crate::build::door()) { course.next(me, h) } else { home.map_or_else(|| rng.below(360) as f64, |h| ((h.z - me.z) as f64).atan2((h.x - me.x) as f64).to_degrees()) };
+                    let what = if search { "找岩漿" } else { "巡邏找怪物" };
+                    state.0.lock().unwrap().doing = what.into();
+                    println!("[{}] 第 {} 步  {what}  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
+                    mood::think(bot, if search { "找岩漿" } else { "練等級" });
                     if let Err(e) = crate::go::detour(bot, &fence, turn, 20.).await { println!("        {e}"); bot.wait_ticks(20).await; }
                     roamed = true;
                     job = None;

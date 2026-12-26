@@ -21,11 +21,13 @@ pub type Build = BTreeMap<At, String>;
 pub enum Part { House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
     Avenue, Plaza, Huts, Market, Smithy, Granary, Farms,
     WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
-    Palace, Spires, Mage, Park, Statue, Flags }
+    Palace, Spires, Mage, Park, Statue, Flags,
+    /// 放在最後面，前面的喜好才不會變
+    Portal }
 use Part::*;
-pub const PARTS: [Part; 32] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
+pub const PARTS: [Part; 33] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
     Avenue, Plaza, Huts, Market, Smithy, Granary, Farms, WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
-    Palace, Spires, Mage, Park, Statue, Flags];
+    Palace, Spires, Mage, Park, Statue, Flags, Portal];
 /// 四個時代。一個時代的東西都有了，才進到下一個
 pub const ERAS: [&str; 4] = ["莊園", "城鎮", "城堡", "帝國"];
 impl Part {
@@ -36,10 +38,10 @@ impl Part {
             Chimney => "煙囪", Enchant => "附魔區", Garden => "花園", Fence => "外圍籬笆", Field2 => "第二塊大田",
             Avenue => "大道", Plaza => "噴水池廣場", Huts => "五間小屋", Market => "市場", Smithy => "鐵匠鋪", Granary => "大倉庫", Farms => "三塊大農場",
             WallNorth => "北城牆", WallEast => "東城牆", WallSouth => "南城牆", WallWest => "西城牆", Towers => "四座角樓", Gate => "城門", Yard => "練武場",
-            Palace => "宮殿", Spires => "宮殿尖塔", Mage => "法師塔", Park => "皇家花園", Statue => "雕像", Flags => "國旗",
+            Palace => "宮殿", Spires => "宮殿尖塔", Mage => "法師塔", Park => "皇家花園", Statue => "雕像", Flags => "國旗", Portal => "地獄傳送門",
         }
     }
-    pub fn era(self) -> usize { match self as usize { 0..=11 => 0, 12..=18 => 1, 19..=25 => 2, _ => 3 } }
+    pub fn era(self) -> usize { match self as usize { _ if self == Portal => 0, 0..=11 => 0, 12..=18 => 1, 19..=25 => 2, _ => 3 } }
     /// 要先有哪個
     fn needs(self) -> &'static [Part] {
         match self { House => &[], Lamps => &[Path], Enchant => &[Pen, Chimney], Field2 => &[Field], Porch => &[Upper], Spires | Flags => &[Palace], Statue => &[Plaza], _ => &[House] }
@@ -131,6 +133,7 @@ pub fn wish_from(t: &Taste, done: &[Part], life: Life, ok: impl Fn(Part) -> bool
             Park => (8, "散步的地方，要有樹"),
             Statue => (5, "立一個我自己"),
             Flags => (5, "插上我的旗子"),
+            Portal => (35, "黑曜石夠了，想去看看地獄長什麼樣子"),
         };
         (more + t.fond[p as usize] as i32, why)
     };
@@ -152,6 +155,7 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     if has(Garden) { garden(t, &mut b); }
     if has(Lamps) { lamps(t, &mut b); }
     if has(Fence) { outside(t, &mut b); }
+    if has(Portal) { portal(t, &mut b); }
     let mut b: Build = b.into_iter().map(|((x, y, z), s)| ((x + CORE.0, y, z + CORE.1), s)).collect();
     let b = &mut b;
     if has(Avenue) { avenue(b); }
@@ -324,6 +328,12 @@ fn pen(t: &Taste, b: &mut Build) {
     for a in [x, mid, x + w - 1] { for c in [z, z + d - 1] { for h in 0..2 { b.insert((a, h, c), log(t.post, 'y')); } b.insert((a, 2, c), "torch ".into()); } }
     // 乾草放在柵欄外面，放裡面動物會踩著跳出去
     for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d), "hay_block axis=y".into()); }
+}
+/// 傳送門的框：黑曜石 10 個，上面兩個角用鵝卵石墊著才放得上去。中間不寫，點著以後才不會被當成多出來的東西拆掉
+fn portal(t: &Taste, b: &mut Build) {
+    let (x, z) = (if t.east { 22 } else { SIZE - 26 }, 36);
+    for a in 1..3 { for y in [-1, 3] { set(b, (x + a, y, z), "obsidian"); } }
+    for a in [0, 3] { for y in 0..3 { set(b, (x + a, y, z), "obsidian"); } set(b, (x + a, 3, z), "cobblestone"); }
 }
 /// 從門口往南的路，再分到田和動物那邊
 fn path(t: &Taste, b: &mut Build, porch: bool, field: bool, pen: bool) {
@@ -623,9 +633,19 @@ mod tests {
     fn parts_do_not_overlap() {
         for seed in 0..60 { for east in [true, false] {
             let t = Taste::new(seed, east);
-            let big = [vec![House, Upper, Chimney, Porch], vec![Enchant], vec![Field], vec![Field2], vec![Pen], vec![Garden], vec![Fence], vec![Avenue], vec![Huts], vec![Market], vec![Smithy], vec![Granary], vec![Farms], vec![WallNorth, WallEast, WallWest], vec![Towers], vec![Gate], vec![Yard], vec![Palace, Spires, Flags], vec![Mage], vec![Park]].map(|p| design(&t, &p));
+            let big = [vec![House, Upper, Chimney, Porch], vec![Enchant], vec![Field], vec![Field2], vec![Pen], vec![Garden], vec![Portal], vec![Fence], vec![Avenue], vec![Huts], vec![Market], vec![Smithy], vec![Granary], vec![Farms], vec![WallNorth, WallEast, WallWest], vec![Towers], vec![Gate], vec![Yard], vec![Palace, Spires, Flags], vec![Mage], vec![Park]].map(|p| design(&t, &p));
             for i in 0..big.len() { for j in 0..i { if let Some(at) = big[i].keys().find(|k| big[j].contains_key(k)) { panic!("{t:?} 第 {i} 和第 {j} 區疊在 {at:?}"); } } }
         } }
+    }
+    /// 門框要 10 個黑曜石，中間 2 格寬 3 格高是空的
+    #[test]
+    fn portal_frame_is_right() {
+        for east in [true, false] {
+            let b = design(&Taste::new(2, east), &[Portal]);
+            assert_eq!(cost(&b)["obsidian"], 10);
+            let (x, z) = b.keys().map(|k| (k.0, k.2)).min().unwrap();
+            for a in 1..3 { for y in 0..3 { assert!(!b.contains_key(&(x + a, y, z))); } assert_eq!(b[&(x + a, -1, z)], "obsidian"); assert_eq!(b[&(x + a, 3, z)], "obsidian"); }
+        }
     }
     /// 附魔台旁邊剛好 15 個書櫃，中間是空的才有用
     #[test]

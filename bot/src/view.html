@@ -14,6 +14,7 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 sys
 #mind:empty{display:none}#mind{color:#ffe9a8;margin:0 auto 8px;padding-bottom:8px;border-bottom:1px solid #3a4035;max-width:520px;text-align:center}#mind.loud{color:#ff9d6b;font-size:18px;font-weight:700}#mind small{display:inline-block;margin-left:8px;padding:0 8px;border-radius:4px;background:#33392f;color:#e8eadf;font-size:13px;font-weight:400}
 #rpg:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#rpg h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}
 #rpg ol{list-style:none;margin:6px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;font-size:13px}#rpg li{background:#262b24;border-radius:4px;padding:2px 6px;color:#8d947f}#rpg li.set{background:#4f6f3a;color:#fff}#rpg li b{margin-right:5px}
+#plans:not(:empty){margin:8px 0;padding-top:8px;border-top:1px solid #3a4035}#plans h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}#plans ul{list-style:none;margin:6px 0 8px;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:13px}#plans li{background:#262b24;border-radius:4px;padding:2px 6px;color:#b4bba6;display:flex;justify-content:space-between}#plans li.set{background:#4f6f3a;color:#fff}#life .hot{color:#ff9d6b;font-weight:700}
 #foes{list-style:none;margin:8px 0 0;padding:0;width:198px}#foes li{display:flex;justify-content:space-between;gap:8px;color:#ffb38a}
 #ai{top:12px;right:12px;font-size:13px;color:#b4bba6}#ai p{margin:6px 0 0}#grid{display:block;width:198px;margin:6px 0;image-rendering:pixelated}
 #key{display:flex;flex-wrap:wrap;gap:2px 12px;width:198px}#key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
@@ -37,7 +38,7 @@ button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;bo
 button.on{background:#4f6f3a;border-color:#8fc46a}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
-<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div>
+<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div><div id="plans"></div>
  <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
  <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><button id="open" class="on">背包</button><ul id="acts"></ul><p class="tip" id="note"></p></div>
 <div class="box" id="bag"></div></div>
@@ -675,6 +676,7 @@ async function cell(s, now, none) {
   return `<div class="slot${now ? ' now' : ''}" title="${title}">${await icon(s.id)}${s.n > 1 ? `<b>${s.n}</b>` : ''}${k < 1 ? `<u><i style="width:${k * 100}%;background:hsl(${k * 120} 90% 45%)"></i></u>` : ''}</div>`;
 }
 const cells = async (list, held = -1) => (await Promise.all(list.map((s, i) => cell(s, i === held)))).join('');
+const BEAST = { chicken: '雞', cow: '牛', sheep: '羊', pig: '豬' };
 const PLACES = [['頭', 'helmet'], ['身體', 'chestplate'], ['腿', 'leggings'], ['腳', 'boots'], ['左手', 'shield']];
 const acts = []; // 最近做的動作，新的在前面，一樣的合在一起
 function did() {
@@ -700,12 +702,14 @@ async function show() {
   put('foes', now.mobs.filter(boss).sort((a, b) => away(a) - away(b)).slice(0, 4).map(m => `<li><span>${plain(m.name)}</span><span>${away(m)} 格</span></li>`).join(''));
   const { lines, skills } = now.rpg;
   put('rpg', lines.length ? `<h2>角色</h2>${lines.map(l => `<p>${plain(l)}</p>`).join('')}${skills.length ? `<ol>${skills.map((s, i) => `<li${s === '－' ? '' : ' class="set"'}><b>${i + 1}</b>${s === '－' ? '空' : plain(s)}</li>`).join('')}</ol>` : ''}` : '');
+  const { pens = [], hell = [] } = now.plans ?? {};
+  put('plans', hell.length ? `<h2>進地獄的準備</h2><ul>${hell.map(([what, have, need]) => `<li${have >= need ? ' class="set"' : ''}><span>${what}</span><span>${need > 1 ? `${have} / ${need}` : have ? '有了' : '還沒'}</span></li>`).join('')}</ul>${pens.length ? `<p>柵欄裡：${pens.map(([what, n]) => `${BEAST[what] ?? what} ${n} 隻`).join('、')}</p>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
   kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % n * s, (i / n | 0) * s, s, s); });
   g.fillStyle = '#ff4d3d'; g.fillRect(mid, mid, s, s);
   const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]; g.fillStyle = '#fff'; g.fillRect(mid + dx * s + s / 4, mid + dy * s + s / 4, s / 2, s / 2);
   put('key', [...new Set(kinds)].sort((a, b) => a - b).map(k => `<span><i style="background:${COL[k]}"></i>${KEY[k]}</span>`).join('') + '<span><i style="background:#ff4d3d"></i>bot</span>');
-  put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full'], Math.max(+(now.most ?? 20).toFixed(1), 20)), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join('') + (now.mana ? `<span>法力<span class="mana"><i style="width:${Math.min(100, now.mana[0] / now.mana[1] * 100)}%"></i></span>${now.mana.join(' / ')}（技能模式）</span>` : ''));
+  put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full'], Math.max(+(now.most ?? 20).toFixed(1), 20)), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join('') + (now.burning ? '<span class="hot">著火了！</span>' : '') + (now.mana ? `<span>法力<span class="mana"><i style="width:${Math.min(100, now.mana[0] / now.mana[1] * 100)}%"></i></span>${now.mana.join(' / ')}（技能模式）</span>` : ''));
   const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], used = bag.filter(Boolean).length;
   put('bar', await cells(hot, held));
   const wearing = await Promise.all([[hand, '右手'], ...PLACES.map(([where, none], i) => [worn[i], where, none])].map(async ([s, where, none]) =>
@@ -728,7 +732,7 @@ async function start() {
   await openGame();
   names_zh = await (await fetch('/lang')).json().catch(() => ({}));
   const live = new EventSource('/live');
-  live.onmessage = e => { const d = JSON.parse(e.data); d.view ??= now?.view; if (!d.view) return; if (d.busy === 'hit' && now?.busy !== 'hit') walk.hit = performance.now(); now = d; did(); $('msg').textContent = world ? '' : '讀取地形…'; show(); };
+  live.onmessage = e => { const d = JSON.parse(e.data); d.view ??= now?.view; d.plans ??= now?.plans; if (!d.view) return; if (d.busy === 'hit' && now?.busy !== 'hit') walk.hit = performance.now(); now = d; did(); $('msg').textContent = world ? '' : '讀取地形…'; show(); };
   live.onerror = () => { $('msg').textContent = 'bot 不在線上，開起來就會自動接上'; };
   pull(); requestAnimationFrame(frame);
 }

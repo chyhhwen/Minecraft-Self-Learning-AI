@@ -16,6 +16,7 @@ mod magic;
 mod manor;
 mod menu;
 mod mood;
+mod nether;
 mod play;
 mod points;
 mod ranch;
