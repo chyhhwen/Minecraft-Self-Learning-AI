@@ -18,6 +18,10 @@ const COOK: u32 = 100;
 /// 為了補一把鎬最多花幾步，鎬夠用了就重新算
 const SPARE: u32 = 300;
 
+/// 最近幾步都是走路，卻只在三格以內打轉。高低差旁邊會這樣：站高一格和低一格，想去的地方不一樣
+fn paces(walked: &[(i32, i32)]) -> bool { walked.len() >= LOOP && walked[walked.len() - LOOP..].iter().collect::<BTreeSet<_>>().len() <= 3 }
+const LOOP: usize = 12;
+
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
@@ -57,6 +61,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut job = None; // 正在做的任務，和最多再做幾步
     let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());
     let (mut spare, mut patching, mut stuck) = (SPARE, false, task::Stuck::default());
+    let (mut walked, mut turns) = (vec![], 0); // 連續走路經過的格子，和繞路過幾次
     state.0.lock().unwrap().fence.farms = farmer.farms.clone();
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
@@ -201,8 +206,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
             (bench, why) = (task::stove(&w, &Near::new(&w), can, fuel), "準備煮肉");
         }
-        // 身上沒什麼吃的就種小麥
-        if bench.is_none() && w.foes.is_empty() && float.is_none() {
+        // 身上沒什麼吃的就種小麥。先有石鎬再說，不然空手開場會花好幾分鐘找草
+        if w.left[1] + w.left[2] > 0 && bench.is_none() && w.foes.is_empty() && float.is_none() {
             let did = farmer.next(bot, &fence, &w, me, can).await;
             {
                 let mut log = state.0.lock().unwrap();
@@ -264,6 +269,18 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             shore(bot, &fence).await?;
             if crate::go::afloat(bot)?.is_none() { job = None; continue; }
         }
+        if a < 4 { walked.push((me.x, me.z)); } else { walked.clear(); }
+        if paces(&walked) && w.foes.is_empty() && float.is_none() {
+            walked.clear();
+            turns += 1;
+            // 每次換方向，也越走越遠，才不會又回到同一個地方
+            let far = 12 * ((turns - 1) % 3 + 1);
+            println!("[{}] 第 {} 步  在原地打轉，往別的方向走 {far} 格", online(&state.0.lock().unwrap()), step + 1);
+            state.0.lock().unwrap().doing = "換個方向走".into();
+            if let Err(e) = crate::go::detour(bot, &fence, rng.below(360) as f64, far as f64).await { println!("        {e}"); }
+            (job, no) = (None, 0);
+            continue;
+        }
         if bench.is_none() && want > 0 { stuck.note(&w, t); }
         if a == DOWN { w.mouth.get_or_insert(w.z); }
         job = (!last).then_some((t, left - 1));
@@ -315,6 +332,15 @@ fn gift(had: &BTreeMap<&'static str, i32>, now: &BTreeMap<&'static str, i32>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真的發生過：在山坡上兩格之間來回走了一百多步
+    #[test]
+    fn notices_walking_in_circles() {
+        let back: Vec<_> = (0..12).map(|n| (-383, -80 - n % 2)).collect();
+        assert!(paces(&back));
+        assert!(!paces(&back[..11]), "才剛開始");
+        assert!(!paces(&(0..12).map(|n| (n, 0)).collect::<Vec<_>>()), "一直往前走");
+    }
 
     #[test]
     fn stops_when_someone_hands_it_a_pile() {

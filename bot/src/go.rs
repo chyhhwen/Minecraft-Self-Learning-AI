@@ -62,6 +62,24 @@ async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn 
     Err("重找 30 次路還是走不到".into())
 }
 
+/// 在原地打轉的時候，往 turn 度那邊走 far 格左右，那邊不通就換方向。不挖東西，也不踩自己種的小麥
+pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Try {
+    let me = see::block_at(bot.position()?);
+    let path = {
+        let world = bot.world()?;
+        let world = world.read();
+        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
+        (0..8).find_map(|n| {
+            let mid = leg(me, me + BlockPos::new(100, 0, 0), turn + n as f64 * 45., far);
+            plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
+        }).ok_or("四面都走不出去")?
+    };
+    let did = follow(bot, &path).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    did
+}
+
 /// 太遠的地方還沒載入，找不到路。所以一段一段走，走到剩 LEG 格以內。路上不挖東西
 async fn hike(bot: &Client, to: BlockPos) -> act::Try {
     for _ in 0..40 {
@@ -72,7 +90,7 @@ async fn hike(bot: &Client, to: BlockPos) -> act::Try {
             let world = world.read();
             // 前面不通就往旁邊繞
             [0., 40., -40., 80., -80.].iter().find_map(|&turn| {
-                let mid = leg(me, to, turn);
+                let mid = leg(me, to, turn, LEG);
                 plan(|p| world.get_block_state(p), me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 5)
             }).ok_or("找不到路")?
         };
@@ -86,10 +104,10 @@ async fn hike(bot: &Client, to: BlockPos) -> act::Try {
     Err("走了 40 段還是沒到".into())
 }
 const LEG: f64 = 32.;
-/// 從 me 往 to 的方向轉 turn 度，再走 LEG 格會到哪裡
-fn leg(me: BlockPos, to: BlockPos, turn: f64) -> BlockPos {
+/// 從 me 往 to 的方向轉 turn 度，再走 far 格會到哪裡
+fn leg(me: BlockPos, to: BlockPos, turn: f64, far: f64) -> BlockPos {
     let a = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64) + turn.to_radians();
-    me + BlockPos::new((a.cos() * LEG).round() as i32, 0, (a.sin() * LEG).round() as i32)
+    me + BlockPos::new((a.cos() * far).round() as i32, 0, (a.sin() * far).round() as i32)
 }
 
 /// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
@@ -296,8 +314,8 @@ mod tests {
 
     #[test]
     fn a_long_way_goes_in_legs() {
-        assert_eq!(leg(at(0, 70, 0), at(-300, 64, 0), 0.), at(-32, 70, 0));
-        assert_eq!(leg(at(0, 70, 0), at(0, 64, 300), 90.), at(-32, 70, 0));
+        assert_eq!(leg(at(0, 70, 0), at(-300, 64, 0), 0., LEG), at(-32, 70, 0));
+        assert_eq!(leg(at(0, 70, 0), at(0, 64, 300), 90., LEG), at(-32, 70, 0));
     }
 
     #[test]
