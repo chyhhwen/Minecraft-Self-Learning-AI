@@ -14,7 +14,7 @@ use azalea::prelude::*;
 use azalea::protocol::packets::game::{ServerboundPlayerAction, ServerboundUseItem, s_interact::InteractionHand, s_player_action};
 use azalea::registry::{HolderSet, builtin::MenuKind, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
-use azalea::{BlockPos, EntityRef, Vec3, WalkDirection};
+use azalea::{BlockPos, EntityRef, SprintDirection, Vec3, WalkDirection};
 use mc_self_learn::world::*;
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ const YAW: [f32; 4] = [180., 0., 90., -90.];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 
 const SWORDS: [ItemKind; 2] = [ItemKind::DiamondSword, ItemKind::IronSword];
-/// 要做的裝備和各要幾個鐵錠。劍和盾牌便宜又最能保命，先做；再來是最擋傷害的。鑽石的只穿撿回來的，不會自己拿鑽石去做
+/// 要做的裝備和各要幾個鐵錠。劍和盾牌便宜又最能保命，先做；再來是最擋傷害的。都齊了才用鑽石做更好的，見 gems
 const GEAR: [(ItemKind, ItemKind, u32); 7] = [
     (ItemKind::IronSword, ItemKind::DiamondSword, 2),
     (ItemKind::Shield, ItemKind::Shield, 1),
@@ -64,6 +64,14 @@ pub fn lacks(bot: &Client) -> azalea::Result<Vec<(ItemKind, u32)>> {
     Ok(GEAR.iter().filter(|g| !has(g)).map(|g| (g.0, g.2)).collect())
 }
 
+/// 鐵的都齊了，鑽石又夠，就做更好的：先劍（2 顆），再胸甲（8 顆）。n 是有幾顆鑽石
+pub fn gems(bot: &Client, n: u32) -> azalea::Result<Option<ItemKind>> {
+    let menu = bot.menu()?;
+    let has = |k| menu.slots().iter().any(|i| i.kind() == k);
+    Ok(GEMS.iter().find(|g| !has(g.0)).filter(|g| g.1 <= n).map(|g| g.0))
+}
+const GEMS: [(ItemKind, u32); 2] = [(ItemKind::DiamondSword, 2), (ItemKind::DiamondChestplate, 8)];
+
 /// 用身邊的工作台做一件裝備
 pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try {
     halt(bot, me).await?;
@@ -73,20 +81,23 @@ pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try
     did.unwrap_or_else(|_| Err("8 秒內沒做完".into()))
 }
 
-/// 背包裡有護甲、那個位置又空著，就穿上。回傳穿了幾件
+/// 背包裡有護甲、那個位置又空著，就穿上。有鑽石的就換掉鐵的。回傳穿了幾件
 pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
     let mut n = 0;
     for (iron, gem, _) in GEAR {
         let Some(to) = worn_at(iron) else { continue };
         let menu = bot.menu()?;
-        if menu.slot(to).is_none_or(|i| i.is_present()) { continue; }
-        let Some(from) = [gem, iron].into_iter().find_map(|k| menu.player_slots_range().find(|&i| menu.slot(i).is_some_and(|s| s.kind() == k))) else { continue };
+        let Some(now) = menu.slot(to).map(|i| i.kind()) else { continue };
+        let swap = now == iron && gem != iron;
+        if now != ItemKind::Air && !swap { continue; }
+        let Some(from) = [gem, iron].into_iter().filter(|&k| !swap || k == gem).find_map(|k| menu.player_slots_range().find(|&i| menu.slot(i).is_some_and(|s| s.kind() == k))) else { continue };
         halt(bot, me).await?;
         let bag = bot.open_inventory()?;
         bag.left_click(from);
         bag.left_click(to);
+        if swap { bag.left_click(from); } // 換下來的放回背包
         bot.wait_ticks(10).await; // 伺服器不同意的話，這時會改回去
-        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty()) { return Err("護甲穿不上去".into()); }
+        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i.kind() == iron) { return Err("護甲穿不上去".into()); }
         n += 1;
     }
     Ok(n)
@@ -140,7 +151,7 @@ pub async fn act(bot: &Client, w: &World, fence: &Fence, me: BlockPos, a: usize)
     // 上一步可能還在往前走。同一個方向就接著走，不然先回到那一格停好
     if !going(bot, a).map_err(|e| fail(e.into()))? {
         // 只是要轉彎就不用完全停住
-        let turn = a < 4 && matches!(tokio::time::timeout(Duration::from_secs(3), glide(bot, me, None)).await, Ok(Ok(())));
+        let turn = a < 4 && matches!(tokio::time::timeout(Duration::from_secs(3), glide(bot, me, None, false)).await, Ok(Ok(())));
         if !turn { halt(bot, me).await.map_err(fail)?; }
     }
     if a < 4 && smooth(w, a) {
@@ -194,7 +205,7 @@ async fn run(bot: &Client, w: &World, fence: &Fence, a: usize, spot: Option<Bloc
     match a {
         0..=3 if w.free(x, y) => {
             let to = to()?;
-            glide(bot, to.up(ground(bot, to)?.ok_or("前面走不過去")? + 1), None).await
+            glide(bot, to.up(ground(bot, to)?.ok_or("前面走不過去")? + 1), None, false).await
         }
         0..=3 => Ok(()), // 前面有東西就只轉身，面向最後一起轉
         4 if w.foe_at(x, y) => fight(bot, front(bot, w.dir)?).await,
@@ -300,14 +311,24 @@ pub fn flow(at: Vec3, v: Vec3, on_ground: bool, to: BlockPos, on: Option<(i32, i
     if on_ground && (c.y - at.y).abs() < 0.6 && x.hypot(z) < 0.2 && see::block_at(at) == to { return None; }
     steer(at, v, on_ground, c)
 }
-/// 照 flow 走到 to
-pub async fn glide(bot: &Client, to: BlockPos, on: Option<(i32, i32)>) -> Try {
+/// 接下來兩格都是同一個方向、一樣高，才可以衝刺，不然轉彎或下坡會衝出去。from 是上一格，路從 to 開始
+pub fn level(from: BlockPos, ahead: &[BlockPos]) -> bool {
+    let way = ahead[0] - from;
+    way.y == 0 && ahead.len() >= 3 && ahead[1] - ahead[0] == way && ahead[2] - ahead[1] == way
+}
+/// 照 flow 走到 to。fast 是直線的地方用衝刺，轉彎和跳高還是用走的，才不會衝過頭
+pub async fn glide(bot: &Client, to: BlockPos, on: Option<(i32, i32)>, fast: bool) -> Try {
     loop {
         let (at, body, c) = (bot.position()?, bot.physics()?, to.center_bottom());
         // 連續下坡會來不及落地，所以可以比 to 高一點
         if (c - at).horizontal_distance() > 1.7 || !(-2.6..=1.5).contains(&(c.y - at.y)) { return Err("被推開了".into()); }
         let Some(keys) = flow(at, body.velocity, body.on_ground(), to, on) else { return Ok(()) };
-        press(bot, keys);
+        // 同一刻又叫 walk 又叫 sprint，衝刺會被取消，所以只能叫一個
+        if let (true, Some(_), (Some(yaw), false)) = (fast, on, keys) {
+            bot.set_direction(yaw, 0.);
+            bot.set_jumping(false);
+            bot.sprint(SprintDirection::Forward);
+        } else { press(bot, keys); }
         bot.wait_ticks(1).await;
     }
 }
@@ -574,14 +595,17 @@ pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPo
     for at in &sides(me, first)[..8] { shut &= hard(*at)?; }
     Ok((put, shut))
 }
-/// 躲在裡面吃東西、等血回滿。掉血就是還有洞，馬上回去處理。最多一分半
+/// 一次掉這麼多才是被打。中毒一次只掉 1 滴，不能因為這樣就跑出去：真的發生過，牆圍好了，自己挖開走出去被打死
+fn struck(before: f32, now: f32) -> bool { before - now >= 2.5 }
+/// 躲在裡面吃東西、等血回滿。被打就是還有洞，馬上回去處理。最多一分半
 pub async fn mend(bot: &Client) -> Try {
     let mut hp = bot.health()?;
     for t in 0..1800 {
         let now = bot.health()?;
-        if now < hp { return Err("圍起來了還是被打".into()); }
+        if struck(hp, now) { return Err("圍起來了還是被打".into()); }
         hp = now;
-        if t >= 200 && (hp >= 19. || bot.hunger()?.food < 18 && !has_food(bot)) { break; }
+        // 沒東西吃又餓就回不了血，等毒退了就走
+        if t >= 200 && (hp >= 19. || t >= 600 && bot.hunger()?.food < 18 && !has_food(bot)) { break; }
         if bot.hunger()?.food < 18 && has_food(bot) { eat(bot).await?; }
         bot.wait_ticks(1).await;
     }
@@ -589,8 +613,13 @@ pub async fn mend(bot: &Client) -> Try {
 }
 /// 附近有沒有取了名字的怪物，伺服器的精英怪都有名字。硬打會輸
 pub fn elite(bot: &Client) -> azalea::Result<bool> {
+    Ok(!elites(bot, 8.)?.is_empty())
+}
+/// far 格內的精英怪站在哪裡，近的排前面
+pub fn elites(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
     let me = bot.position()?;
-    Ok(see::foes(bot)?.iter().any(|(e, _)| e.position().is_ok_and(|p| p.distance_to(me) < 8.) && e.get_component::<azalea::entity::metadata::CustomName>().is_some_and(|n| n.0.is_some())))
+    let named = |e: &EntityRef| e.get_component::<azalea::entity::metadata::CustomName>().is_some_and(|n| n.0.is_some());
+    Ok(see::foes(bot)?.iter().filter(|(e, _)| named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < far).map(see::block_at).collect())
 }
 
 /// 血少於這麼多就別再硬打
@@ -1008,7 +1037,7 @@ pub mod tests {
     use azalea::pathfinder::simulation::{SimulatedPlayerBundle, Simulation};
     use azalea::registry::holder::{default::VANILLA_REGISTRY_CONTENTS, recipe::RecipeData};
     use azalea::world::{Chunk, PartialChunkStorage};
-    use azalea::ClientMovementState;
+    use azalea::{ClientMovementState, movement::{StartSprintEvent, StartWalkEvent}};
 
     /// 平坦草地，再擺上這些方塊。座標以腳站的那格為準：東、上、南。
     /// 方塊實際放在 PartialChunkStorage，ChunkStorage 只是指過去，兩個都要留著
@@ -1080,6 +1109,11 @@ pub mod tests {
             assert_eq!(n as u32, cost, "{iron:?}");
             let wood = pattern.pattern.iter().flat_map(|r| r.chars()).filter(|c| pattern.key.iter().any(|(k, i)| k.to_string() == c.to_string() && i.allowed.contains(ItemKind::OakPlanks, &VANILLA_TAGS))).count();
             assert_eq!(wood as u32, planks_for(iron), "{iron:?} 的木板");
+        }
+        for (what, cost) in GEMS {
+            let Some(RecipeData::CraftingShaped { pattern, .. }) = VANILLA_REGISTRY_CONTENTS.recipe.get(what.into()) else { panic!("{what:?}") };
+            let n = pattern.pattern.iter().flat_map(|r| r.chars()).filter(|c| pattern.key.iter().any(|(k, i)| k.to_string() == c.to_string() && i.allowed.contains(ItemKind::Diamond, &VANILLA_TAGS))).count();
+            assert_eq!(n as u32, cost, "{what:?}");
         }
         let mut at: Vec<_> = GEAR.iter().filter_map(|g| worn_at(g.0)).collect();
         at.sort();
@@ -1284,7 +1318,7 @@ pub mod tests {
     #[test]
     fn flows_along_a_path() {
         let mut rng = mc_self_learn::rng::Rng::new(7);
-        let (mut slow, mut fast) = (0, 0);
+        let (mut slow, mut fast, mut dash) = (0, 0, 0);
         for n in 0..300 {
             // 每格一根柱子，旁邊都是深坑，踩出去就會掉下去
             let (mut put, mut path, mut p) = (vec![], vec![BlockPos::new(8, 70, 8)], BlockPos::new(8, 70, 8));
@@ -1301,7 +1335,7 @@ pub mod tests {
             for x in 0..16 { for z in 0..16 { put.push((x - 8, -1, z - 8, BlockKind::Air)); } }
             for c in &path { for y in 1..=3 { put.push((c.x - 8, c.y - 70 - y, c.z - 8, BlockKind::Stone)); } }
             let world = flat(&put);
-            let run = |smooth: bool| {
+            let run = |smooth: bool, sprint: bool| {
                 let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(path[0].center_bottom()));
                 tick(&mut sim, (None, false));
                 let mut t = 0;
@@ -1313,6 +1347,10 @@ pub mod tests {
                         let keys = if smooth { flow(at, body.velocity, body.on_ground(), path[i], on) } else { steer(at, body.velocity, body.on_ground(), path[i].center_bottom()) };
                         let Some(keys) = keys else { break };
                         assert!((path[i].center_bottom() - at).horizontal_distance() <= 1.7 && (-2.6..=1.5).contains(&(path[i].y as f64 - at.y)), "第 {n} 條第 {i} 格 {at:?} 要去 {:?}", path[i]);
+                        // 跟 glide 送的一樣：walk 會取消衝刺
+                        let entity = sim.entity;
+                        if sprint && !keys.1 && level(path[i - 1], &path[i..]) { sim.app.world_mut().write_message(StartSprintEvent { entity, direction: SprintDirection::Forward }); }
+                        else { sim.app.world_mut().write_message(StartWalkEvent { entity, direction: if keys.0.is_some() { WalkDirection::Forward } else { WalkDirection::None } }); }
                         tick(&mut sim, keys);
                         t += 1;
                         let c = see::block_at(sim.position());
@@ -1323,11 +1361,12 @@ pub mod tests {
                 assert_eq!(see::block_at(sim.position()), path[path.len() - 1], "第 {n} 條");
                 t
             };
-            slow += run(false);
-            fast += run(true);
+            slow += run(false, false);
+            fast += run(true, false);
+            dash += run(true, true);
         }
-        println!("一格一停 {slow} tick，連著走 {fast} tick");
-        assert!(fast * 10 < slow * 7, "{slow} {fast}");
+        println!("一格一停 {slow} tick，連著走 {fast} tick，衝刺 {dash} tick");
+        assert!(fast * 10 < slow * 7 && dash < fast, "{slow} {fast} {dash}");
     }
 
     #[test]
@@ -1434,6 +1473,9 @@ pub mod tests {
         for k in [Air, Torch, Water, OakSlab, ShortGrass] { assert!(!chokes(k.into()), "{k:?}"); }
         assert_eq!(head(Vec3 { x: -500.5, y: -15.38, z: -54.5 }), BlockPos::new(-501, -16, -55));
     }
+
+    #[test]
+    fn poison_is_not_a_hit() { assert!(!struck(14.8, 13.8) && !struck(10., 12.) && struck(20., 14.8)); }
 
     #[test]
     fn stands_and_fights_when_strong() {

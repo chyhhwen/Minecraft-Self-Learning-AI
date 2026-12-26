@@ -5,6 +5,7 @@ mod act;
 mod farm;
 mod go;
 mod light;
+mod menu;
 mod play;
 #[cfg(test)]
 mod scenes;
@@ -98,6 +99,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
+                else if let Some((how, clicks)) = menu::asked() { tokio::spawn(menu::show(bot.clone(), how, clicks)); }
                 else if let Some((to, really)) = going() { tokio::spawn(go::go(bot, state.clone(), to, really)); }
             }
             println!("[{}] 進入世界。四周的圖：上是北，．是草地，路是石頭地，擋是過不去的地方（水、懸崖、牆）", online(&log));
@@ -119,6 +121,8 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.map = map;
             }
         }
+        // 看選單的時候，外掛的回答常常寫在聊天裡
+        Event::Chat(c) if menu::asked().is_some() => println!("  聊天：{}", c.message()),
         Event::Death(why) => {
             // 同一次死亡會來兩個事件，只有一個可能帶著伺服器寫的死因，所以兩個都印
             let why = why.map_or("沒有附死因".into(), |p| p.message.to_string());

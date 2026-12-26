@@ -50,7 +50,7 @@ async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn 
             println!("        {:?} 到 {} {} {}，挖 {}", m.way, m.to.x, m.to.y, m.to.z, dig.join("、"));
         }
         if !really { return Ok(()); }
-        match follow(bot, &path).await {
+        match follow(bot, &path, false).await {
             Ok(()) => return Ok(()),
             Err(e) => println!("        {e}，重新找路"),
         }
@@ -74,10 +74,59 @@ pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Tr
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
         }).ok_or("四面都走不出去")?
     };
-    let did = follow(bot, &path).await;
+    let did = follow(bot, &path, false).await;
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     did
+}
+
+/// foe 附近不能走
+fn shun(p: BlockPos, foes: &[BlockPos], far: i32) -> bool { foes.iter().any(|f| (f.x - p.x).abs().max((f.z - p.z).abs()) <= far && (f.y - p.y).abs() <= 3) }
+/// 從 foe 往反方向是幾度，東邊是 0
+fn away(me: BlockPos, foe: BlockPos) -> f64 { ((me.z - foe.z) as f64).atan2((me.x - foe.x) as f64).to_degrees() }
+
+/// 在地面上往精英怪的反方向衝刺 24 格左右，正後方不通就偏一點。不挖東西
+pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos]) -> act::Try {
+    let me = see::block_at(bot.position()?);
+    let foe = *foes.first().ok_or("沒有怪物")?;
+    let path = {
+        let world = bot.world()?;
+        let world = world.read();
+        // 已經貼在身邊的話，自己站的地方也算在附近，所以小一點
+        let near = 3.min((foe.x - me.x).abs().max((foe.z - me.z).abs()) - 1).max(0);
+        let get = |p| if fence.out(p) || shun(p, foes, near) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
+        [0., 40., -40., 80., -80.].iter().find_map(|turn| {
+            let mid = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe) + turn, 24.);
+            plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 4)
+        }).ok_or("沒有路可以逃")?
+    };
+    let did = follow(bot, &path, true).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    did
+}
+
+/// 在地底往精英怪的反方向挖 10 格。別人蓋的東西旁邊不挖
+pub async fn tunnel(bot: &Client, fence: &Fence, foes: &[BlockPos]) -> act::Try {
+    let me = see::block_at(bot.position()?);
+    let foe = *foes.first().ok_or("沒有怪物")?;
+    let path = {
+        let world = bot.world()?;
+        let world = world.read();
+        burrow(|p| world.get_block_state(p), fence, me, foes, foe).ok_or("沒有地方可以挖出去")?
+    };
+    let did = follow(bot, &path, true).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    did
+}
+fn burrow(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, fence: &Fence, me: BlockPos, foes: &[BlockPos], foe: BlockPos) -> Option<Vec<Move>> {
+    let built = see::theirs(see::buildings(at, me, DIG, &fence.farms), fence);
+    let get = |p: BlockPos| if fence.out(p) || shun(p, foes, 1) { Some(BlockKind::Cactus.into()) }
+        else if see::close(p, &built) && at(p).is_some_and(|s| see::solid(s).is_some()) { Some(BlockKind::Bedrock.into()) } else { at(p) };
+    let (dx, dz) = (me.x - foe.x, me.z - foe.z);
+    let goal = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe), 10.);
+    plan(get, me, me, goal, |p| (p.x - me.x).abs().max((p.z - me.z).abs()) >= 10 && (p.x - me.x) * dx + (p.z - me.z) * dz > 0)
 }
 
 /// 太遠的地方還沒載入，找不到路。所以一段一段走，走到剩 LEG 格以內。路上不挖東西
@@ -95,7 +144,7 @@ async fn hike(bot: &Client, to: BlockPos) -> act::Try {
             }).ok_or("找不到路")?
         };
         println!("從 {} {} {} 往前走 {} 步", me.x, me.y, me.z, path.len());
-        if let Err(e) = follow(bot, &path).await { println!("        {e}，重新找路"); }
+        if let Err(e) = follow(bot, &path, false).await { println!("        {e}，重新找路"); }
         bot.walk(WalkDirection::None);
         bot.set_jumping(false);
         rise(bot).await?;
@@ -119,7 +168,7 @@ pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act:
         // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
         plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| p == to).ok_or("找不到路")?
     };
-    let did = follow(bot, &path[..most.min(path.len())]).await;
+    let did = follow(bot, &path[..most.min(path.len())], false).await;
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     did
@@ -156,7 +205,7 @@ pub async fn ashore(bot: &Client, fence: &Fence) -> act::Try {
             let get = |p| world.get_block_state(p);
             plan(get, me, me, me, |p| !fence.out(p) && !get(p).is_some_and(wet)).ok_or("附近沒有岸可以上")?
         };
-        follow(bot, &path).await
+        follow(bot, &path, false).await
     }.await;
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
@@ -218,7 +267,8 @@ async fn heal(bot: &Client) -> act::Try {
     Ok(())
 }
 
-async fn follow(bot: &Client, path: &[Move]) -> act::Try {
+/// fast 是在逃命：直線用衝刺，也不停下來吃東西。長途走路遇到精英怪也會衝刺
+async fn follow(bot: &Client, path: &[Move], fast: bool) -> act::Try {
     let plain = |m: &Move| m.way == Way::Walk && m.dig.is_empty();
     let mut from = see::block_at(bot.position()?);
     let mut skip = 0; // 快泳已經游過的
@@ -238,14 +288,17 @@ async fn follow(bot: &Client, path: &[Move]) -> act::Try {
             if n > 0 { skip = i + n; continue; }
         }
         // 這格和下一格都只是走路就不停下來。快沒血的話要停下來吃東西
-        if plain(m) && bot.health()? > act::HURT {
+        let fast = fast || !act::elites(bot, 20.)?.is_empty();
+        if plain(m) && (fast || bot.health()? > act::HURT) {
             let on = path.get(i + 1).filter(|n| plain(n)).map(|n| n.to - m.to).filter(|n| (n.x, n.z) == (way.x, way.z)).map(|n| (n.x, n.z));
-            tokio::time::timeout(Duration::from_secs(30), act::glide(bot, m.to, on)).await.map_err(|_| "這一步 30 秒沒做完")??;
+            let ahead: Vec<BlockPos> = path[i..].iter().take(3).take_while(|n| plain(n)).map(|n| n.to).collect();
+            let fast = fast && act::level(m.to - way, &ahead);
+            tokio::time::timeout(Duration::from_secs(30), act::glide(bot, m.to, on, fast)).await.map_err(|_| "這一步 30 秒沒做完")??;
             // 接下來要挖或游泳，先停好
             if path.get(i + 1).is_none_or(|n| !plain(n)) { act::halt(bot, m.to).await?; }
             continue;
         }
-        if m.way != Way::Swim && bot.health()? <= act::HURT { heal(bot).await?; }
+        if m.way != Way::Swim && !fast && bot.health()? <= act::HURT { heal(bot).await?; }
         tokio::time::timeout(Duration::from_secs(30), async {
             if m.way != Way::Swim { bot.walk(WalkDirection::None); bot.set_jumping(false); }
             for &p in &m.dig { act::break_block(bot, p).await?; }
@@ -340,6 +393,22 @@ mod tests {
     fn a_long_way_goes_in_legs() {
         assert_eq!(leg(at(0, 70, 0), at(-300, 64, 0), 0., LEG), at(-32, 70, 0));
         assert_eq!(leg(at(0, 70, 0), at(0, 64, 300), 90., LEG), at(-32, 70, 0));
+    }
+
+    /// 隧道裡怪物在西邊：往東挖，不會往牠那邊走，也不會挖別人家旁邊
+    #[test]
+    fn burrows_away_from_the_foe() {
+        let (me, foe) = (at(0, -20, 0), at(-6, -20, 0));
+        let rock = |p: BlockPos| Some(if p.y >= 0 || p.z == 0 && (-10..=0).contains(&p.x) && (-20..=-19).contains(&p.y) { BlockKind::Air } else { BlockKind::Stone }.into());
+        let path = burrow(rock, &Fence::default(), me, &[foe], foe).unwrap();
+        assert!(path.last().unwrap().to.x > 0 && path.iter().all(|m| m.to.x >= -1), "{:?}", path.iter().map(|m| m.to).collect::<Vec<_>>());
+        // 東邊 4 格有人蓋的木板，5 格內都不能挖
+        let home = at(4, -20, 0);
+        let built = |p: BlockPos| if p == home { Some(BlockKind::OakPlanks.into()) } else { rock(p) };
+        let path = burrow(built, &Fence::default(), me, &[foe], foe);
+        assert!(path.iter().flatten().flat_map(|m| &m.dig).all(|p| !see::close(*p, &[home])));
+        assert_eq!((away(me, foe), away(at(0, 0, 0), at(0, 0, 5))), (0., -90.));
+        assert!(shun(at(-5, -20, 1), &[foe], 1) && !shun(at(-3, -20, 0), &[foe], 1));
     }
 
     #[test]

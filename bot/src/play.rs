@@ -71,6 +71,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     }
     let mut roamed = false; // 上一步是自己走了一段遠路，不是被傳送
     let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
+    let (mut runs, mut ran) = (0, 0); // 連續逃了幾次，和到第幾步以前先不要再逃
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
@@ -165,9 +166,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Ok(n) => { println!("        穿上 {n} 件裝備"); continue; }
                 Err(e) => { println!("        {e}，這場不再試"); prepare = 0; continue; }
             }
-            // 照順序一件一件做，鐵錠不夠下一件就先去湊
-            if let Some(&(what, _)) = lacks.first().filter(|l| l.1 <= w.inv[INGOT]) {
-                let stick = what == ItemKind::IronSword && w.inv[STICK] == 0;
+            // 照順序一件一件做，鐵錠不夠下一件就先去湊。都齊了再用鑽石做更好的
+            let next = match lacks.first() { Some(l) => Some(l.0).filter(|_| l.1 <= w.inv[INGOT]), None => act::gems(bot, w.inv[DIAMOND])? };
+            if let Some(what) = next {
+                let stick = matches!(what, ItemKind::IronSword | ItemKind::DiamondSword) && w.inv[STICK] == 0;
                 let wood = act::planks_for(what);
                 if !stick && w.inv[PLANK] >= wood && w.near(Block::Table) && !act::cannot(bot, &w)? >> 8 & 1 == 1 {
                     match act::forge(bot, &w, me, what).await {
@@ -296,6 +298,34 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
+        // 看到精英怪就逃，牠們有 65 滴血以上，打不贏。地面上往反方向衝刺；地底先堵住再往反方向挖
+        let bad: Vec<_> = act::elites(bot, 16.)?.into_iter().filter(|p| w.foes.iter().any(|f| (f.x - w.x, f.y - w.y, f.z - w.z) == (p.x - me.x, p.z - me.z, p.y - me.y))).collect();
+        if bad.is_empty() && step > ran + 40 { runs = 0; }
+        if !bad.is_empty() && float.is_none() && step >= ran {
+            runs += 1;
+            {
+                let mut log = state.0.lock().unwrap();
+                log.doing = "保命：逃離精英怪".into();
+                println!("[{}] 第 {} 步  逃離精英怪  血 {:.1} 座標 {} {} {} 怪物在 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z, bad[0].x, bad[0].y, bad[0].z);
+            }
+            let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad).await } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
+                let first = (0..4).max_by_key(|&d| DIRS[d].0 * (bad[0].x - me.x) + DIRS[d].1 * (bad[0].z - me.z)).unwrap_or(0);
+                let shut = act::shell(bot, me, first).await;
+                if let Ok((put, _)) = &shut { for p in put { w.placed(p.x - me.x + w.x, p.z - me.z + w.y, p.y); } }
+                match shut {
+                    Ok((_, true)) => { roamed = true; crate::go::tunnel(bot, &fence, &bad).await }
+                    Ok(_) => Err("還有洞，先不挖".into()),
+                    Err(e) => Err(e),
+                }
+            } else { Err("沒有鎬，挖不走".into()) };
+            // 連逃 6 次還甩不掉，就換別的方法
+            if runs >= 6 { (runs, ran) = (0, step + 30); }
+            match fled {
+                Ok(()) => { println!("        逃開了，血 {:.1}", bot.health()?); (job, no) = (None, 0); continue; }
+                Err(e) => { println!("        沒逃掉：{e}"); ran = ran.max(step + 4); }
+            }
+            if see::block_at(bot.position()?) != me { (job, no) = (None, 0); continue; } // 走到一半的話，要重新看一次
+        }
         // 在地底遇到精英怪，或血剩一半以下，就把自己圍起來回血。硬打會輸，真的發生過
         let near = w.foes.iter().filter(|f| (f.z - w.z).abs() <= 3).map(|f| (f.x - w.x, f.y - w.y)).filter(|d| d.0.abs().max(d.1.abs()) <= 6).min_by_key(|d| d.0.abs() + d.1.abs());
         if let Some((dx, dy)) = near && w.mouth.is_some() && float.is_none() && step >= walls && w.inv[DIRT] + w.inv[COBBLE] >= 9 && (bot.health()? <= 10. || act::elite(bot)?) {
@@ -315,7 +345,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     }
                     if put.is_empty() { walls = step + 4; }
                     // 堵住了，或怪物還打不到，就重新看一次。不然往下走去打
-                    if shut && !put.is_empty() || !put.is_empty() && act::close(bot)?.is_none() { (job, no) = (None, 0); continue; }
+                    if shut || !put.is_empty() && act::close(bot)?.is_none() { (job, no) = (None, 0); continue; }
                 }
                 Err(e) => { println!("        沒圍成：{e}"); walls = step + 4; }
             }
