@@ -62,6 +62,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/act.rs`：把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物
 - `bot/src/play.rs`：讓 AI 玩一場，每一步印「任務：動作」
 - `bot/src/farm.rs`：種小麥、收成、做麵包
+- `bot/src/swim.rs`：趴平快泳
 - `bot/src/light.rs`：地底太黑就插火把
 - `bot/src/go.rs`：走到指定的座標、游泳、掉進水裡游上岸
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景

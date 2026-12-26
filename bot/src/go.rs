@@ -164,7 +164,7 @@ pub async fn ashore(bot: &Client, fence: &Fence) -> act::Try {
 }
 
 /// 可以游過去的水
-fn wet(s: BlockState) -> bool { s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Water }
+pub fn wet(s: BlockState) -> bool { s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Water }
 
 /// 這根柱子可以游泳的水面：不流動的水，上面兩格空著。從腳上面一格往下找四格
 pub fn surface(at: impl Fn(BlockPos) -> Option<BlockState>, foot: BlockPos) -> Option<BlockPos> {
@@ -221,9 +221,22 @@ async fn heal(bot: &Client) -> act::Try {
 async fn follow(bot: &Client, path: &[Move]) -> act::Try {
     let plain = |m: &Move| m.way == Way::Walk && m.dig.is_empty();
     let mut from = see::block_at(bot.position()?);
+    let mut skip = 0; // 快泳已經游過的
     for (i, m) in path.iter().enumerate() {
         let way = m.to - from;
         from = m.to;
+        if i < skip { continue; }
+        // 前面是一長段直的、夠深的水就快泳
+        if m.way == Way::Swim && way.y == 0 && bot.physics()?.is_in_water() {
+            let line: Vec<BlockPos> = {
+                let world = bot.world()?;
+                let world = world.read();
+                let ahead = path[i..].iter().enumerate().map(|(n, s)| (s, m.to + BlockPos::new(way.x * n as i32, 0, way.z * n as i32)));
+                ahead.take_while(|(s, p)| s.way == Way::Swim && s.to == *p && [0, 1].iter().all(|&d| world.get_block_state(p.down(d)).is_some_and(wet))).map(|(_, p)| p).collect()
+            };
+            let n = crate::swim::dash(bot, &line).await?;
+            if n > 0 { skip = i + n; continue; }
+        }
         // 這格和下一格都只是走路就不停下來。快沒血的話要停下來吃東西
         if plain(m) && bot.health()? > act::HURT {
             let on = path.get(i + 1).filter(|n| plain(n)).map(|n| n.to - m.to).filter(|n| (n.x, n.z) == (way.x, way.z)).map(|n| (n.x, n.z));

@@ -9,6 +9,7 @@ mod play;
 #[cfg(test)]
 mod scenes;
 mod see;
+mod swim;
 mod web;
 
 use azalea::prelude::*;
@@ -66,6 +67,7 @@ async fn main() {
     ClientBuilder::new_without_plugins()
         .add_plugins(DefaultPlugins.set(log))
         .add_plugins(DefaultBotPlugins)
+        .add_plugins(swim::plugin)
         .set_handler(handle)
         .reconnect_after(None::<Duration>)
         .start(account, &addr)
