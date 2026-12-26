@@ -220,7 +220,7 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     let (x, z, w, d) = (t.west(), NORTH, t.wide, t.deep);
     for a in x..x + w { for c in z..z + d {
         set(b, (a, -1, c), if a == x || a == x + w - 1 || c == z || c == z + d - 1 { "cobblestone" } else { t.wall });
-        for h in 0..TALL { set(b, (a, h, c), "air"); }
+        for h in 0..=TALL { set(b, (a, h, c), "air"); }
     } }
     walls(t, b, (x, 0, z), w, d, true);
     door(b, (t.mid(), 0, z + d - 1), "north");

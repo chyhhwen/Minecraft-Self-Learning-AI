@@ -32,7 +32,7 @@ pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
     bot.disconnect();
 }
 
-async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if really { rise(bot).await?; } // 泡在水裡會一直扣血，不能等
     bot.wait_ticks(40).await; // 等四周載入
     if really { hike(bot, to).await?; }

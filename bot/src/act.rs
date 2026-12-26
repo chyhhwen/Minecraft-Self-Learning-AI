@@ -1053,7 +1053,7 @@ pub async fn cook(bot: &Client, w: &World, me: BlockPos, at: BlockPos) -> Try<i3
 pub async fn char(bot: &Client, w: &World, me: BlockPos, at: BlockPos) -> Try<i32> {
     burn(bot, w, me, at, items::LOGS.into(), ItemKind::Charcoal, CHAR).await
 }
-async fn burn(bot: &Client, w: &World, me: BlockPos, at: BlockPos, from: Kinds, to: ItemKind, n: i32) -> Try<i32> {
+pub async fn burn(bot: &Client, w: &World, me: BlockPos, at: BlockPos, from: Kinds, to: ItemKind, n: i32) -> Try<i32> {
     halt(bot, me).await?;
     let did = tokio::time::timeout(Duration::from_secs(60), roast(bot, w, at, from, to.into(), n)).await;
     if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); }

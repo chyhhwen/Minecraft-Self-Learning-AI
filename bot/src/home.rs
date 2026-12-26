@@ -151,7 +151,10 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
             moved += 1;
             if moved > 8 { return Err(format!("附近找不到 {}", block.to_str()).into()); }
             println!("        這附近沒有 {}，換個地方找", block.to_str());
-            if let Err(e) = crate::go::detour(bot, fence, 0.7 * moved as f64, 28.).await { println!("        {e}"); }
+            if let Err(e) = crate::go::detour(bot, fence, 40. * moved as f64, 28.).await {
+                println!("        {e}");
+                for _ in 0..2 { let _ = act::up(bot).await; } // 可能在坑裡，墊高爬出來
+            }
             continue;
         };
         let had = logs()?;
@@ -162,7 +165,7 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
             act::fetch(bot, fence, |k| k == item)?;
             bot.wait_ticks(5).await;
         }
-        act::halt(bot, see::block_at(bot.position()?)).await?;
+        let _ = act::halt(bot, see::block_at(bot.position()?)).await; // 斜坡上停不穩沒關係
         println!("        {} 現在 {} 個", item.to_str(), logs()?);
     }
     Err("試了很多次還不夠".into())
