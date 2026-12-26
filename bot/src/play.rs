@@ -12,6 +12,8 @@ const SHUT: u32 = 30;
 const GIFT: i32 = 16;
 /// 一場最多花幾步去準備裝備，找不到樹就算了
 const PREPARE: u32 = 200;
+/// 為了煮肉最多花幾步去準備熔爐和燃料，煮成一次就重新算
+const COOK: u32 = 100;
 
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
@@ -49,7 +51,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut w = World::sized(see::AREA); // 這場看過的地方都記在這裡
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
-    let (mut prepare, mut farmer) = (PREPARE, Farmer::new());
+    let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());
     state.0.lock().unwrap().fence.farms = farmer.farms.clone();
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
@@ -137,6 +139,38 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 bench = task::bench(&w, &Near::new(&w), can, stick, wood);
                 prepare -= bench.is_some() as u32; // 躲怪物的時候不算
             }
+        }
+        // 沒有煤也沒有炭，身邊又剛好有熔爐：把原木燒成炭
+        if bench.is_none() && cook > 0 && w.foes.is_empty() && float.is_none() && act::can_char(&w) {
+            if let Some(at) = act::furnace(bot, &w)? {
+                state.0.lock().unwrap().doing = "燒炭".into();
+                match act::char(bot, &w, me, at).await {
+                    Ok(n) => println!("        燒好 {n} 塊炭"),
+                    Err(e) => { println!("        沒燒成炭：{e}"); cook = cook.saturating_sub(20); }
+                }
+                (job, no) = (None, 0);
+                continue;
+            }
+        }
+        // 有生肉就煮熟再吃。還不餓就等湊多一點再一起煮
+        let raw = act::raw(bot)?;
+        if bench.is_none() && cook > 0 && w.foes.is_empty() && float.is_none() && (raw >= 4 || raw > 0 && bot.hunger()?.food <= 17) {
+            cook -= 1;
+            let fuel = act::has_fuel(&w, raw);
+            if let Some(at) = act::furnace(bot, &w)?.filter(|_| fuel) {
+                {
+                    let mut log = state.0.lock().unwrap();
+                    log.doing = "煮肉".into();
+                    println!("[{}] 第 {} 步  煮肉", online(&log), step + 1);
+                }
+                match act::cook(bot, &w, me, at).await {
+                    Ok(n) => { println!("        煮熟 {n} 塊肉"); cook = COOK; }
+                    Err(e) => { println!("        沒煮成：{e}"); cook = cook.saturating_sub(20); }
+                }
+                (job, no) = (None, 0);
+                continue;
+            }
+            (bench, why) = (task::stove(&w, &Near::new(&w), can, fuel), "準備煮肉");
         }
         // 身上沒什麼吃的就種小麥
         if bench.is_none() && w.foes.is_empty() && float.is_none() {

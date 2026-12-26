@@ -198,6 +198,17 @@ pub fn bench(w: &World, near: &Near, can: u32, stick: bool, wood: u32) -> Option
     a.filter(|&a| can >> a & 1 == 1).or_else(|| next(w, near, can, TREE).map(|n| n.0))
 }
 
+/// 真遊戲裡煮肉用的：讓身邊有熔爐。fuel 是身上有沒有燃料，沒有就先去砍樹。有怪物時一樣先躲
+pub fn stove(w: &World, near: &Near, can: u32, fuel: bool) -> Option<usize> {
+    if let Some(a) = guard(w, can) { return Some(a); }
+    let (i, old) = (&w.inv, near.0[FURNACE].is_some());
+    if !old && i[COBBLE] < 8 { return next(w, near, can, 1).map(|n| n.0); }
+    // 放工作台會用掉 4 片木板，剩下的還要夠當燃料
+    let wood = i[PLANK] + i[LOG] * 4 >= if i[COAL] > 0 { 4 } else { 8 };
+    let a = if if old { fuel } else { wood || w.near(Block::Table) } { bring(w, near, can, Block::Furnace) } else { None };
+    a.filter(|&a| can >> a & 1 == 1).or_else(|| next(w, near, can, TREE).map(|n| n.0))
+}
+
 /// 現在可以選的任務。附近找不到牛就先不找食物，除非沒有別的可以做
 pub fn legal(w: &World, near: &Near, can: u32) -> u16 {
     let all = (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t);
@@ -288,6 +299,28 @@ mod tests {
         }
         assert!(won >= most, "要 {wood} 片木板：50 個世界只有 {won} 個準備好");
         }
+    }
+
+    /// 只有一把石鎬，也湊得到熔爐和燃料
+    #[test]
+    fn gets_a_stove_from_nothing() {
+        let mut won = 0;
+        for seed in 0..50 {
+            let mut s = Sim::new(seed);
+            s.w.own(1, USES[1]);
+            (s.elites, s.w.clock) = (false, 0);
+            let fuel = |w: &World| w.inv[COAL] > 0 || w.inv[LOG] + w.inv[PLANK] >= 3;
+            let ready = |w: &World| w.near(Block::Furnace) && fuel(w);
+            while !s.done && s.w.steps < 300 && !ready(&s.w) {
+                let near = Near::new(&s.w);
+                let can = s.w.legal();
+                let other = || (0..TASKS).find_map(|t| next(&s.w, &near, can, t)).map_or(WAIT, |n| n.0);
+                let a = stove(&s.w, &near, can, fuel(&s.w)).unwrap_or_else(other);
+                s.step(a);
+            }
+            won += ready(&s.w) as u32;
+        }
+        assert!(won >= 40, "50 個世界只有 {won} 個準備好");
     }
 
     /// 沒有牛的時候一直找食物：要到處看，不能在兩格之間來回走

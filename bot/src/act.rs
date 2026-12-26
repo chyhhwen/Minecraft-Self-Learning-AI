@@ -481,15 +481,29 @@ pub fn food() -> Kinds {
 }
 pub fn has_food(bot: &Client) -> bool { count(bot, &food()).is_ok_and(|n| n > 0) }
 
-/// 有食物又吃得下就吃一個，回傳有沒有吃到
+/// 生的肉和煮熟變成什麼
+const RAW: [(ItemKind, ItemKind); 4] = [
+    (ItemKind::Beef, ItemKind::CookedBeef), (ItemKind::Porkchop, ItemKind::CookedPorkchop),
+    (ItemKind::Mutton, ItemKind::CookedMutton), (ItemKind::Chicken, ItemKind::CookedChicken),
+];
+/// 飽食剩這麼少，還沒煮也先吃，不要餓到扣血
+const STARVING: u32 = 6;
+/// 一次最多煮幾塊，一塊要 10 秒
+const BATCH: i32 = 4;
+
+/// 有食物又吃得下就吃一個。熟的先吃，生的留著煮，快餓壞了才吃。回傳有沒有吃到
 pub async fn eat(bot: &Client) -> Try<bool> {
     let (full, now) = (bot.hunger()?.food, bot.direction()?);
-    if full > 17 || !has_food(bot) { return Ok(false); }
+    let mut ready = vec![ItemKind::Bread];
+    ready.extend(RAW.map(|r| r.1));
+    let mut what: Kinds = ready.into();
+    if full <= STARVING && count(bot, &what)? == 0 { what = food(); }
+    if full > 17 || count(bot, &what)? == 0 { return Ok(false); }
     // 點到方塊的話，遊戲會當成要用那個方塊，不會吃。找一個伸手碰不到東西的方向，樹下就不能往上看
     let mut look = [-90., -45., 0.].into_iter().flat_map(|x| YAW.map(|y| LookDirection::new(y, x)));
     let reach = bot.attributes()?.block_interaction_range.calculate();
     let Some(d) = look.find(|&d| reaches(bot, d, reach).unwrap_or(false)) else { return Ok(false) }; // 走幾步再試
-    bot.hold(food())?;
+    bot.hold(what)?;
     bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await;
     bot.start_use_item();
@@ -574,6 +588,71 @@ async fn place(bot: &Client, column: BlockPos, item: ItemKind) -> Try {
     Err("伺服器沒讓它放下去".into())
 }
 
+/// 身上有幾塊生肉
+pub fn raw(bot: &Client) -> azalea::Result<i32> { count(bot, &RAW.map(|r| r.0).to_vec().into()) }
+/// 煮 n 塊要放什麼燃料、放幾個：煤一個煮 8 塊，木板和原木一個煮 1 塊半
+fn fuel(inv: &[u32; ITEMS], n: i32) -> Option<(Kinds, i32)> {
+    let wood = (n * 2 + 2) / 3;
+    if inv[COAL] > 0 { Some((items::COALS.into(), 1)) }
+    else if inv[PLANK] as i32 >= wood { Some((items::PLANKS.into(), wood)) }
+    else if inv[LOG] as i32 >= wood { Some((items::LOGS.into(), wood)) }
+    else { None }
+}
+pub fn has_fuel(w: &World, n: i32) -> bool { fuel(&w.inv, n.min(BATCH)).is_some() }
+/// 點得到的熔爐
+pub fn furnace(bot: &Client, w: &World) -> azalea::Result<Option<BlockPos>> { station(bot, w, Block::Furnace) }
+
+/// 沒有煤也沒有炭的時候，一次把幾根原木燒成炭。一塊炭可以煮 8 塊肉，燒鐵錠也能用
+const CHAR: i32 = 2;
+/// 木頭夠燒炭：要燒的，加上當燃料的
+pub fn can_char(w: &World) -> bool {
+    let mut rest = w.inv;
+    if rest[COAL] > 0 || rest[LOG] < CHAR as u32 { return false; }
+    rest[LOG] -= CHAR as u32;
+    fuel(&rest, CHAR).is_some()
+}
+
+/// 用身邊的熔爐煮肉，回傳煮熟幾塊。有怪物來就把東西拿回來，先不煮
+pub async fn cook(bot: &Client, w: &World, me: BlockPos, at: BlockPos) -> Try<i32> {
+    let (mut kind, mut n) = (RAW[0], 0);
+    for r in RAW { let c = count(bot, &r.0.into())?; if c > n { (kind, n) = (r, c); } }
+    burn(bot, w, me, at, kind.0.into(), kind.1, n.min(BATCH)).await
+}
+/// 用身邊的熔爐把原木燒成炭
+pub async fn char(bot: &Client, w: &World, me: BlockPos, at: BlockPos) -> Try<i32> {
+    burn(bot, w, me, at, items::LOGS.into(), ItemKind::Charcoal, CHAR).await
+}
+async fn burn(bot: &Client, w: &World, me: BlockPos, at: BlockPos, from: Kinds, to: ItemKind, n: i32) -> Try<i32> {
+    halt(bot, me).await?;
+    let did = tokio::time::timeout(Duration::from_secs(60), roast(bot, w, at, from, to.into(), n)).await;
+    if let Ok(open) = bot.get_container() && open.id() != 0 { open.send_close(); }
+    bot.wait_ticks(2).await;
+    did.unwrap_or_else(|_| Err("60 秒內沒燒完".into()))
+}
+async fn roast(bot: &Client, w: &World, at: BlockPos, from: Kinds, done: Kinds, n: i32) -> Try<i32> {
+    let (what, much) = fuel(&w.inv, n).ok_or("沒有燃料")?;
+    let before = count(bot, &done)?;
+    face(bot, aim(bot, at, false)?.ok_or("點不到熔爐")?).await?;
+    let furnace = bot.open_container_at_with_timeout_ticks(at, Some(40)).await?;
+    if furnace.kind()? != Some(MenuKind::Furnace) { return Err("那不是熔爐".into()); }
+    bot.wait_ticks(2).await; // 等裡面的東西送過來
+    let held = |i: usize| furnace.menu().map(|m| m.slot(i).map_or(0, |s| s.count()));
+    if held(Menu::FURNACE_RESULT_SLOT)? > 0 || held(Menu::FURNACE_INGREDIENT_SLOT)? > 0 { return Err("熔爐裡有別的東西".into()); }
+    put(&furnace, from, Menu::FURNACE_INGREDIENT_SLOT, n)?;
+    bot.wait_ticks(1).await;
+    let lit = held(Menu::FURNACE_FUEL_SLOT)? > 0 || put(&furnace, what, Menu::FURNACE_FUEL_SLOT, much).is_ok();
+    let mut safe = true;
+    while lit && safe && held(Menu::FURNACE_RESULT_SLOT)? < n {
+        bot.wait_ticks(10).await;
+        safe = see::look(bot, &Fence::default())?.foes.is_empty();
+    }
+    // 沒煮完的和剩下的燃料也拿回來
+    for i in [Menu::FURNACE_RESULT_SLOT, Menu::FURNACE_INGREDIENT_SLOT, Menu::FURNACE_FUEL_SLOT] { if held(i)? > 0 { furnace.shift_click(i); } }
+    bot.wait_ticks(5).await;
+    let got = count(bot, &done)? - before;
+    if got > 0 { Ok(got) } else if safe { Err(if lit { "燒好的東西沒進背包" } else { "燃料不夠" }.into()) } else { Err("有怪物，先不燒".into()) }
+}
+
 /// 燒一個鐵錠，要等 10 秒
 async fn smelt(bot: &Client, at: BlockPos) -> Try {
     let ingot: Kinds = ItemKind::IronIngot.into();
@@ -587,8 +666,8 @@ async fn smelt(bot: &Client, at: BlockPos) -> Try {
     if !mine(Menu::FURNACE_RESULT_SLOT, ingot.clone())? || !mine(Menu::FURNACE_INGREDIENT_SLOT, ItemKind::RawIron.into())? { return Err("熔爐裡是別人的東西".into()); }
     if empty(Menu::FURNACE_RESULT_SLOT)? {
         let lit = block(bot, at)?.to_trait().property_map().get("lit").is_some_and(|v| *v == "true");
-        if empty(Menu::FURNACE_INGREDIENT_SLOT)? { put(&furnace, ItemKind::RawIron, Menu::FURNACE_INGREDIENT_SLOT)?; }
-        if !lit && empty(Menu::FURNACE_FUEL_SLOT)? { put(&furnace, items::COALS, Menu::FURNACE_FUEL_SLOT)?; }
+        if empty(Menu::FURNACE_INGREDIENT_SLOT)? { put(&furnace, ItemKind::RawIron, Menu::FURNACE_INGREDIENT_SLOT, 1)?; }
+        if !lit && empty(Menu::FURNACE_FUEL_SLOT)? { put(&furnace, items::COALS, Menu::FURNACE_FUEL_SLOT, 1)?; }
         while empty(Menu::FURNACE_RESULT_SLOT)? { bot.wait_ticks(1).await; }
     }
     furnace.shift_click(Menu::FURNACE_RESULT_SLOT);
@@ -596,13 +675,21 @@ async fn smelt(bot: &Client, at: BlockPos) -> Try {
     if count(bot, &ingot)? > before { Ok(()) } else { Err("鐵錠沒進背包".into()) }
 }
 
-/// 從背包拿一個放進容器的第 to 格
-fn put(into: &ContainerHandle, what: impl Into<Kinds>, to: usize) -> Try {
+/// 從背包拿 n 個放進容器的第 to 格。只拿同一種，樺木和橡木不能放在同一格
+fn put(into: &ContainerHandle, what: impl Into<Kinds>, to: usize, n: i32) -> Try {
     let (menu, what) = (into.menu()?, what.into());
-    let from = menu.player_slots_range().find(|&i| menu.slot(i).is_some_and(|s| what.contains(s.kind(), &VANILLA_TAGS))).ok_or("材料不夠")?;
-    into.left_click(from);
-    into.right_click(to);
-    into.left_click(from);
+    let has = |k: ItemKind| menu.slots()[menu.player_slots_range()].iter().filter(|s| s.kind() == k).map(|s| s.count()).sum::<i32>();
+    let kind = menu.slots()[menu.player_slots_range()].iter().map(|s| s.kind()).find(|&k| what.contains(k, &VANILLA_TAGS) && has(k) >= n).ok_or("材料不夠")?;
+    let mut left = n;
+    for from in menu.player_slots_range() {
+        // 一格不夠就再拿下一格
+        let have = menu.slot(from).filter(|s| s.kind() == kind).map_or(0, |s| s.count()).min(left);
+        if have == 0 { continue; }
+        into.left_click(from);
+        for _ in 0..have { into.right_click(to); }
+        into.left_click(from);
+        left -= have;
+    }
     Ok(())
 }
 
@@ -772,6 +859,33 @@ pub mod tests {
         let mut at: Vec<_> = GEAR.iter().filter_map(|g| worn_at(g.0)).collect();
         at.sort();
         assert_eq!(at, Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).collect::<Vec<_>>());
+    }
+
+    /// 生熟要配對，燃料要夠煮完
+    #[test]
+    fn cooks_with_enough_fuel() {
+        for (raw, done) in RAW {
+            assert!(matches!(VANILLA_REGISTRY_CONTENTS.recipe.get(done.into()), Some(_)), "{done:?} 有配方");
+            assert!(food().contains(raw, &VANILLA_TAGS) && food().contains(done, &VANILLA_TAGS));
+            assert_eq!(done.to_str().replace("cooked_", ""), raw.to_str());
+        }
+        let mut w = World::blank();
+        assert!(!has_fuel(&w, 1), "沒有燃料");
+        // 炭跟煤一樣用；沒有才燒，木頭要夠燒也夠當燃料
+        assert!(see::item(ItemKind::Charcoal) == Some(COAL) && Kinds::from(items::COALS).contains(ItemKind::Charcoal, &VANILLA_TAGS));
+        for (logs, planks, coal, ok) in [(1, 9, 0, false), (2, 0, 0, false), (2, 2, 0, true), (4, 0, 0, true), (9, 9, 1, false)] {
+            (w.inv[LOG], w.inv[PLANK], w.inv[COAL]) = (logs, planks, coal);
+            assert_eq!(can_char(&w), ok, "原木 {logs} 木板 {planks} 煤 {coal}");
+        }
+        for n in 1..=BATCH {
+            // 木頭一個煮 1.5 塊
+            for item in [PLANK, LOG] {
+                w.inv = [0; ITEMS];
+                w.inv[item] = 9;
+                let (_, much) = fuel(&w.inv, n).unwrap();
+                assert!(much * 3 >= n * 2 && (much - 1) * 3 < n * 2, "煮 {n} 塊放 {much} 個");
+            }
+        }
     }
 
     /// 只丟垃圾，而且背包快滿才丟。鑽石、鐵錠、工具、種子、吃的都要留著
