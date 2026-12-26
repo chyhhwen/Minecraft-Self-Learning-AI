@@ -6,7 +6,7 @@ use azalea::{BlockPos, block::BlockState, physics::collision::BlockWithShape};
 use std::collections::HashSet;
 
 /// 一棵樹最多砍幾根，和最多往旁邊、往上找幾格
-const MOST: usize = 80;
+pub const MOST: usize = 80;
 const REACH: (i32, i32) = (4, 32);
 
 fn log(s: BlockState) -> bool { let k = BlockKind::from(s).to_str(); k.ends_with("_log") && !k.contains("stripped") }
@@ -68,8 +68,10 @@ pub async fn whole(bot: &Client, fence: &Fence, first: BlockPos) -> Try {
 async fn climb(bot: &Client, first: BlockPos, start: BlockPos, tree: &[BlockPos]) -> Try {
     let mut bad: HashSet<BlockPos> = HashSet::from([first]);
     let mut moved = false;
+    let (begin, hp) = (std::time::Instant::now(), bot.health()?);
     for _ in 0..200 {
-        if act::close(bot)?.is_some() { return Ok(()); }
+        // 怪物來了、被射中，或砍太久，就先下來
+        if act::close(bot)?.is_some() || bot.health()? < hp - 1. || begin.elapsed().as_secs() >= 90 { return Ok(()); }
         let me = see::block_at(bot.position()?);
         let mut left = vec![];
         for &p in tree { if !bad.contains(&p) && log(act::block(bot, p)?) { left.push(p); } }

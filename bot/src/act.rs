@@ -28,6 +28,7 @@ pub struct Fail { pub why: String, pub shut: Option<BlockPos> }
 
 /// 上下左右各是幾度
 const YAW: [f32; 4] = [180., 0., 90., -90.];
+const AXES: [ItemKind; 4] = [ItemKind::DiamondAxe, ItemKind::IronAxe, ItemKind::StoneAxe, ItemKind::WoodenAxe];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 
 /// 拿著這個一秒能打多少傷害。看的是伺服器寫在東西上的數字，因為商店賣的木劍可能比鐵劍還強。空手是 2，鐵劍是 9.6
@@ -254,6 +255,11 @@ pub async fn tidy(bot: &Client, w: &World, me: BlockPos) -> Try<Vec<&'static str
     Ok(names)
 }
 
+/// 每個動作最多幾秒
+fn limit(w: &World, a: usize) -> u64 { match a { 0..=3 => 4, 4 if fells(w) => 140, 4 | DOWN | UP => 20, 11 => 16, _ => 8 } }
+/// 前面是不是樹。面向是 w.dir，不能拿動作的編號去查
+fn fells(w: &World) -> bool { let (x, y) = w.front_of(w.dir); w.at(x, y) == Block::Tree }
+
 /// 做動作 a。w 是 AI 選的當下看到的樣子，me 是那時站的格子
 pub async fn act(bot: &Client, w: &World, fence: &Fence, me: BlockPos, a: usize) -> Result<(), Fail> {
     let fail = |e: Box<dyn std::error::Error + Send + Sync>| Fail { why: e.to_string(), shut: None };
@@ -278,7 +284,8 @@ pub async fn act(bot: &Client, w: &World, fence: &Fence, me: BlockPos, a: usize)
         halt(bot, me).await.map_err(fail)?;
     }
     let spot = spot(bot, w, a).unwrap_or(None);
-    let secs = match a { 0..=3 => 4, 4 | DOWN | UP => 20, 11 => 16, _ => 8 };
+    // 砍樹是砍完整棵，要久一點。自己 90 秒就會停手下來
+    let secs = limit(w, a);
     let did = tokio::time::timeout(Duration::from_secs(secs), run(bot, w, fence, a, spot)).await;
     // 不管成不成都把手腳放開，面向轉回 AI 以為的方向
     bot.walk(WalkDirection::None);
@@ -499,6 +506,9 @@ fn drops(kind: Block) -> Option<usize> {
     Some(match kind { Block::Tree => LOG, Block::Stone => COBBLE, Block::Coal => COAL, Block::Iron => ORE, Block::Diamond => DIAMOND, _ => return None })
 }
 
+/// 身上有沒有斧頭
+pub fn has_axe(bot: &Client) -> azalea::Result<bool> { Ok(count(bot, &AXES.to_vec().into())? > 0) }
+
 /// 挖掉一個方塊
 pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     if solid(block(bot, at)?) { return Err("這種方塊拆不掉".into()); }
@@ -516,8 +526,9 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     }
     let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
     let before = block(bot, at)?;
-    // 石頭和礦拿最好的鎬；土和木頭不要用鎬，會白白磨損
+    // 石頭和礦拿最好的鎬，木頭拿斧頭；土不要用鎬，會白白磨損
     if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
+    else if BlockKind::from(before).to_str().ends_with("_log") { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     face(bot, point).await?;
     let hp = bot.health()?;
     bot.start_mining(at);
@@ -1239,6 +1250,13 @@ pub mod tests {
         for x in 0..16 { for z in 0..16 { chunks.set_block_state(BlockPos::new(x, 69, z), BlockKind::GrassBlock.into()); } }
         for &(x, y, z, k) in put { chunks.set_block_state(BlockPos::new(8 + x, 70 + y, 8 + z), k.into()); }
         (near, chunks)
+    }
+
+    /// 真的發生過：拿動作的編號當面向去查，合成石鎬的時候當掉
+    #[test]
+    fn every_action_has_a_limit() {
+        let mut w = World::sized(see::AREA);
+        for dir in 0..4 { w.dir = dir; for a in 0..ACTIONS { assert!((1..=140).contains(&limit(&w, a))); } }
     }
 
     /// 站在格子正中央，眼睛高 1.62、手長 4.5，跟真的玩家一樣

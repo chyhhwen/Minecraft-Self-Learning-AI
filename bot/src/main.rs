@@ -62,6 +62,13 @@ struct Log {
 
 #[tokio::main]
 async fn main() {
+    // 自己的程式出錯就直接離線，不然角色會呆站在原地被打
+    let old = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        old(why);
+        let at = why.location().map_or("", |l| l.file()).replace('\\', "/");
+        if !at.contains(".cargo") && !at.contains("rustc") && !at.ends_with("web.rs") { println!("程式出錯，先離線"); std::process::exit(101); }
+    }));
     // 有設 MC_ACCOUNT 就用微軟帳號，第一次會印出網址讓你登入。
     // 名字隨便取，只用來記住是哪個帳號；token 存在 .minecraft/azalea-auth.json，不在 repo 裡
     let account = match std::env::var("MC_ACCOUNT") {

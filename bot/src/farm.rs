@@ -261,7 +261,9 @@ async fn tend(bot: &Client, f: Farm) -> Try<u32> {
         safe(bot)?;
         if !here.is_air() { act::break_block(bot, p).await?; }
         bot.hold(HolderSet::from(HOES.to_vec()))?;
-        press(bot, p.down(1), p.down(1), BlockKind::Farmland).await?;
+        if let Err(e) = press(bot, p.down(1), p.down(1), BlockKind::Farmland).await {
+            return Err(format!("{e}：{} {} {} 是 {}，上面是 {}，手上 {}", p.x, p.y - 1, p.z, BlockKind::from(soil).to_str(), BlockKind::from(act::block(bot, p)?).to_str(), bot.get_held_item()?.kind().to_str()).into());
+        }
     }
     for p in f.plots() {
         if !is(bot, p.down(1), BlockKind::Farmland)? || !act::block(bot, p)?.is_air() { continue; }

@@ -527,7 +527,7 @@ async fn shore(bot: &Client, fence: &see::Fence) -> act::Try {
 
 /// 背包裡哪一種東西突然多了一大堆，和多了幾個
 fn gift(had: &BTreeMap<&'static str, i32>, now: &BTreeMap<&'static str, i32>) -> Option<(&'static str, i32)> {
-    now.iter().map(|(&k, n)| (k, n - had.get(k).unwrap_or(&0))).filter(|g| g.1 > GIFT).max_by_key(|g| g.1)
+    now.iter().map(|(&k, n)| (k, n - had.get(k).unwrap_or(&0))).filter(|g| g.1 > if g.0.ends_with("_log") { crate::fell::MOST as i32 } else { GIFT }).max_by_key(|g| g.1)
 }
 
 #[cfg(test)]
@@ -557,6 +557,8 @@ mod tests {
         assert_eq!(gift(&had, &bag(&[("cobblestone", 65), ("emerald", 64)])), Some(("emerald", 64)));
         // 自己挖和做的，還有用掉的，不算
         assert_eq!(gift(&had, &bag(&[("cobblestone", 57), ("oak_planks", 4), ("stick", 4), ("diamond", 8)])), None);
+        // 砍一棵大樹會一次多很多原木
+        assert_eq!(gift(&had, &bag(&[("oak_log", 40)])), None);
         // 開場就帶著的不算
         assert_eq!(gift(&had, &had), None);
     }

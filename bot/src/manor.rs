@@ -32,10 +32,22 @@ pub async fn settle(bot: &Client) -> Try<i32> {
     }
     if let Some(table) = build::table() {
         go_to(bot, table).await?;
-        if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable && let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
+        if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {
+            if !act::has_axe(bot)? && let Err(e) = axe(bot).await { println!("        斧頭沒做成：{e}"); }
+            if let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
+        }
     }
     act::mend(bot).await?;
     Ok(logs)
+}
+/// 站在工作台前面做一把石斧，砍樹快很多
+async fn axe(bot: &Client) -> Try {
+    if act::count(bot, &vec![ItemKind::Cobblestone].into())? < 3 { return Ok(()); }
+    if act::count(bot, &vec![ItemKind::Stick].into())? < 2 {
+        if act::count(bot, &vec![ItemKind::OakPlanks].into())? < 2 { build::make(bot, "oak_planks", 4).await?; }
+        build::make(bot, "stick", 2).await?;
+    }
+    build::make(bot, "stone_axe", 1).await
 }
 /// 走到家具前面
 async fn go_to(bot: &Client, what: azalea::BlockPos) -> Try {
