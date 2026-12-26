@@ -434,6 +434,37 @@ fn hook(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<(B
 }
 
 /// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊
+/// 頭卡在哪一塊方塊裡，會一直扣血
+fn smothered(bot: &Client) -> azalea::Result<Option<BlockPos>> {
+    let eye = bot.eye_position()?;
+    Ok(Some(head(eye)).filter(|&p| bot.world().is_ok_and(|w| w.read().get_block_state(p).is_some_and(chokes))))
+}
+fn head(eye: Vec3) -> BlockPos { BlockPos::new(eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32) }
+/// 只有整塊的方塊會悶人
+fn chokes(s: BlockState) -> bool { s.is_collision_shape_full() }
+/// 頭被沙子或礫石埋住就挖開，上面可能還會一直掉，最多挖 20 塊。沒被埋就是 false
+pub async fn unbury(bot: &Client) -> Try<bool> {
+    let mut n = 0;
+    while let Some(at) = smothered(bot)? {
+        if n == 20 { return Err("頭被埋住，挖不開".into()); }
+        n += 1;
+        bot.walk(WalkDirection::None);
+        bot.set_jumping(false);
+        let before = block(bot, at)?;
+        if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
+        bot.set_direction(0., -90.);
+        bot.wait_ticks(1).await;
+        bot.start_mining(at);
+        for _ in 0..100 {
+            bot.wait_ticks(1).await;
+            if block(bot, at)? != before { break; }
+        }
+        bot.wait_ticks(3).await; // 等上面的掉下來
+    }
+    if n > 0 { println!("        頭被埋住，挖開了 {n} 塊"); }
+    Ok(n > 0)
+}
+
 pub async fn up(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
@@ -442,7 +473,13 @@ pub async fn up(bot: &Client) -> Try {
     bot.set_direction(0., 90.);
     bot.wait_ticks(2).await;
     bot.set_jumping(true);
-    while !clear(bot.position()?.y, at.y) { bot.wait_ticks(1).await; }
+    let mut t = 0;
+    while !clear(bot.position()?.y, at.y) {
+        // 正常 5 tick 就夠高了。跳不上去就是頭頂又掉東西下來，不能一直等，會悶死
+        if t > 20 || smothered(bot)?.is_some() { bot.set_jumping(false); return Err("頭頂被擋住，跳不上去".into()); }
+        bot.wait_ticks(1).await;
+        t += 1;
+    }
     bot.block_interact(at.down(1));
     bot.set_jumping(false);
     while !bot.physics()?.on_ground() { bot.wait_ticks(1).await; }
@@ -458,7 +495,7 @@ pub const DISTURBED: &str = "有怪物，先不挖";
 
 /// 現在就打得到的怪物裡最近的，在哪一格。斜的也算。苦力怕不算，靠近打會爆炸，照原本的躲
 pub fn close(bot: &Client) -> azalea::Result<Option<BlockPos>> {
-    Ok(match target(bot, None)? { Some((foe, ..)) => Some(see::block_at(foe.position()?)), None => None })
+    Ok(target(bot, None)?.and_then(|(foe, ..)| foe.position().ok()).map(see::block_at))
 }
 
 /// 怪物身上離眼睛最近的一點。遊戲量打不打得到，是量到身體邊緣，不是中心
@@ -500,8 +537,64 @@ pub fn creeper(bot: &Client) -> azalea::Result<bool> {
     Ok(see::foes(bot)?.iter().any(|(e, k)| *k == Kind::Creeper && e.position().is_ok_and(|p| p.distance_to(me) < 6.)))
 }
 
+/// 要放方塊在 at：點旁邊哪一塊的哪個位置。跟 hook 不同，上下的方塊也可以
+fn grip(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<(BlockPos, Vec3)> {
+    [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)].into_iter().map(|(x, y, z)| (at + BlockPos::new(x, y, z), at.center() + Vec3::new(x as f64 * 0.51, y as f64 * 0.51, z as f64 * 0.51))).find(|&(wall, p)| {
+        let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
+        !hit.miss && hit.block_pos == wall && hit.block_pos.offset_with_direction(hit.direction) == at
+    })
+}
+/// 圍起來要堵的格子：四面的腳和頭，從 first 那面開始，最後是頭頂
+fn sides(me: BlockPos, first: usize) -> Vec<BlockPos> {
+    let mut all: Vec<BlockPos> = [first, first ^ 2, first ^ 3, first ^ 1].iter().flat_map(|&d| [0, 1].map(|y| me + BlockPos::new(DIRS[d].0, y, DIRS[d].1))).collect();
+    all.push(me.up(2));
+    all
+}
+/// 用土或鵝卵石把自己圍起來，怪物來的那面先堵。回傳放了哪些，和四面是不是都堵住了。
+/// 頭頂旁邊沒有東西可以貼的話就空著，牆有兩格高，怪物爬不進來
+pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPos>, bool)> {
+    let _ = tokio::time::timeout(Duration::from_secs(1), walk(bot, me)).await;
+    press(bot, (None, false));
+    let hard = |p| -> azalea::Result<bool> { Ok(!block(bot, p)?.is_collision_shape_empty()) };
+    let mut put = vec![];
+    for at in sides(me, first) {
+        if hard(at)? { continue; }
+        if see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(at, p, d.width as f64, d.height as f64))) { continue; }
+        let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
+        let Some((wall, point)) = grip(&bot.world()?.read().chunks, eye, reach, at) else { continue };
+        hold_fill(bot)?;
+        face(bot, point).await?;
+        bot.block_interact(wall);
+        for _ in 0..8 {
+            bot.wait_ticks(1).await;
+            if hard(at)? { put.push(at); break; }
+        }
+    }
+    let mut shut = true;
+    for at in &sides(me, first)[..8] { shut &= hard(*at)?; }
+    Ok((put, shut))
+}
+/// 躲在裡面吃東西、等血回滿。掉血就是還有洞，馬上回去處理。最多一分半
+pub async fn mend(bot: &Client) -> Try {
+    let mut hp = bot.health()?;
+    for t in 0..1800 {
+        let now = bot.health()?;
+        if now < hp { return Err("圍起來了還是被打".into()); }
+        hp = now;
+        if t >= 200 && (hp >= 19. || bot.hunger()?.food < 18 && !has_food(bot)) { break; }
+        if bot.hunger()?.food < 18 && has_food(bot) { eat(bot).await?; }
+        bot.wait_ticks(1).await;
+    }
+    Ok(())
+}
+/// 附近有沒有取了名字的怪物，伺服器的精英怪都有名字。硬打會輸
+pub fn elite(bot: &Client) -> azalea::Result<bool> {
+    let me = bot.position()?;
+    Ok(see::foes(bot)?.iter().any(|(e, _)| e.position().is_ok_and(|p| p.distance_to(me) < 8.) && e.get_component::<azalea::entity::metadata::CustomName>().is_some_and(|n| n.0.is_some())))
+}
+
 /// 血少於這麼多就別再硬打
-const FLEE: f32 = 8.;
+const FLEE: f32 = 10.;
 /// 有劍，血也夠，可以站著打
 pub fn strong(bot: &Client) -> azalea::Result<bool> {
     Ok(bot.health()? > FLEE && count(bot, &HolderSet::from(SWORDS.to_vec()))? > 0)
@@ -1304,6 +1397,42 @@ pub mod tests {
         assert_eq!(cell.y, 27);
         assert!(foe(0.5, 27.) && foe(0.5, 26.) && foe(1.2, 27.));
         assert!(!foe(0.5, 28.) && !foe(1.4, 27.) && !foe(0.5, 25.));
+    }
+
+    /// 真的發生過：在橫的洞裡只封頭頂，兩旁是空的，被精英怪打死。平地、隧道、大洞穴裡四面都要圍得起來
+    #[test]
+    fn walls_itself_in() {
+        let me = BlockPos::new(8, 70, 8);
+        let rock = |open: &[(i32, i32, i32)]| {
+            let mut put = vec![];
+            for x in -3..=3 { for z in -3..=3 { for y in -1..=4 { if !open.contains(&(x, y, z)) { put.push((x, y, z, BlockKind::Stone)); } } } }
+            put
+        };
+        let tunnel: Vec<_> = (-3..=3).flat_map(|x| [(x, 0, 0), (x, 1, 0)]).collect();
+        let cross: Vec<_> = tunnel.iter().copied().chain((-3..=3).flat_map(|z| [(0, 0, z), (0, 1, z)])).collect();
+        for (name, put, most) in [("平地", vec![], 8), ("隧道", rock(&tunnel), 4), ("十字路口", rock(&cross), 8)] {
+            for first in 0..4 {
+                let world = flat(&put);
+                let mut n = 0;
+                for at in sides(me, first) {
+                    if !world.1.get_block_state(at).unwrap().is_collision_shape_empty() { continue; }
+                    let Some((wall, _)) = grip(&world.1, Vec3::new(8.5, 71.62, 8.5), 4.5, at) else { assert_eq!((name, at), ("平地", me.up(2)), "堵不住"); continue };
+                    assert!(!world.1.get_block_state(wall).unwrap().is_collision_shape_empty());
+                    world.1.set_block_state(at, BlockKind::Cobblestone.into());
+                    n += 1;
+                }
+                assert_eq!(n, most, "{name}");
+            }
+        }
+    }
+
+    /// 真的發生過：往上墊的時候礫石掉下來埋住頭，一直等著跳高，悶死了
+    #[test]
+    fn knows_when_its_head_is_buried() {
+        use BlockKind::*;
+        for k in [Gravel, Sand, Stone, Dirt] { assert!(chokes(k.into()), "{k:?}"); }
+        for k in [Air, Torch, Water, OakSlab, ShortGrass] { assert!(!chokes(k.into()), "{k:?}"); }
+        assert_eq!(head(Vec3 { x: -500.5, y: -15.38, z: -54.5 }), BlockPos::new(-501, -16, -55));
     }
 
     #[test]

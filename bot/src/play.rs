@@ -18,9 +18,12 @@ const COOK: u32 = 100;
 /// 為了補一把鎬最多花幾步，鎬夠用了就重新算
 const SPARE: u32 = 300;
 
-/// 最近幾步都是走路，卻只在三格以內打轉。高低差旁邊會這樣：站高一格和低一格，想去的地方不一樣
-fn paces(walked: &[(i32, i32)]) -> bool { walked.len() >= LOOP && walked[walked.len() - LOOP..].iter().collect::<BTreeSet<_>>().len() <= 3 }
-const LOOP: usize = 12;
+/// 最近幾步都是走路，卻只在幾格以內打轉。高低差旁邊會這樣：站高一格和低一格，想去的地方不一樣
+fn paces(walked: &[(i32, i32)]) -> bool {
+    LOOPS.iter().any(|&(steps, cells)| walked.len() >= steps && walked[walked.len() - steps..].iter().collect::<BTreeSet<_>>().len() <= cells)
+}
+/// 走了幾步、踩過的不到幾格算打轉：兩三格間來回，或繞著一棵樹轉圈
+const LOOPS: [(usize, usize); 2] = [(12, 3), (40, 12)];
 
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
@@ -66,11 +69,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let mut log = state.0.lock().unwrap();
         (log.fence.farms, log.fence.lit) = (farmer.farms.clone(), crate::light::load());
     }
+    let mut roamed = false; // 上一步是自己走了一段遠路，不是被傳送
     let mut uncapped = 0; // 到第幾步以前先不要再試著封頭頂
+    let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
+        // 頭被沙子或礫石埋住會悶死，比什麼都急
+        if act::unbury(bot).await? { (job, no) = (None, 0); }
         // 肉和麵包，餓了就吃
         if hungry && !bot.physics()?.is_in_water() && (w.foes.is_empty() || w.sealed()) {
             if act::has_food(bot) { let _ = act::halt(bot, see::block_at(bot.position()?)).await; }
@@ -90,7 +97,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let me = float.unwrap_or(see::block_at(bot.position()?));
         (w.x, w.y, w.z) = (me.x - home.x + c, me.z - home.z + c, me.y);
         (w.steps, w.ticks) = (step, TICKS.load(Relaxed) - begin);
-        if w.index(w.x, w.y).is_none() { return Err("一下子跑到很遠的地方，可能是被傳送了".into()); }
+        // 真的發生過：繞路走了 36 格，被當成傳送，裝備快齊了卻自己離線
+        let far = std::mem::take(&mut roamed);
+        if w.index(w.x, w.y).is_none() && !far { return Err("一下子跑到很遠的地方，可能是被傳送了".into()); }
         let (dx, dz) = w.follow();
         (home.x, home.z) = (home.x + dx, home.z + dz);
         see::update(bot, &fence, &mut w)?;
@@ -260,7 +269,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             match did {
                 Ok(Next::Rest) => {}
                 Ok(Next::Act(a)) => (bench, why) = (Some(a), "種田"),
-                Ok(Next::Did(_)) => { (job, no) = (None, 0); continue; }
+                Ok(Next::Did(_)) => { roamed = true; (job, no) = (None, 0); continue; }
                 Err(e) => { println!("        {e}"); (job, no) = (None, 0); continue; }
             }
         }
@@ -287,6 +296,30 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
+        // 在地底遇到精英怪，或血剩一半以下，就把自己圍起來回血。硬打會輸，真的發生過
+        let near = w.foes.iter().filter(|f| (f.z - w.z).abs() <= 3).map(|f| (f.x - w.x, f.y - w.y)).filter(|d| d.0.abs().max(d.1.abs()) <= 6).min_by_key(|d| d.0.abs() + d.1.abs());
+        if let Some((dx, dy)) = near && w.mouth.is_some() && float.is_none() && step >= walls && w.inv[DIRT] + w.inv[COBBLE] >= 9 && (bot.health()? <= 10. || act::elite(bot)?) {
+            let first = (0..4).max_by_key(|&d| DIRS[d].0 * dx + DIRS[d].1 * dy).unwrap_or(0);
+            {
+                let mut log = state.0.lock().unwrap();
+                log.doing = "保命：把自己圍起來".into();
+                println!("[{}] 第 {} 步  把自己圍起來  血 {:.1} 座標 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z);
+            }
+            match act::shell(bot, me, first).await {
+                Ok((put, shut)) => {
+                    // 記住是自己放的，之後才能挖掉
+                    for p in &put { w.placed(p.x - me.x + w.x, p.z - me.z + w.y, p.y); }
+                    println!("        放了 {} 塊，{}", put.len(), if shut { "四面都堵住了" } else { "還有洞" });
+                    if shut {
+                        match act::mend(bot).await { Ok(()) => println!("        血回到 {:.1}", bot.health()?), Err(e) => println!("        {e}") }
+                    }
+                    if put.is_empty() { walls = step + 4; }
+                    // 堵住了，或怪物還打不到，就重新看一次。不然往下走去打
+                    if shut && !put.is_empty() || !put.is_empty() && act::close(bot)?.is_none() { (job, no) = (None, 0); continue; }
+                }
+                Err(e) => { println!("        沒圍成：{e}"); walls = step + 4; }
+            }
+        }
         // 怪物已經貼上來就先打，除非躲得掉。AI 只看得到正前後左右的，斜的會漏掉
         if float.is_none() && let Some(at) = act::close(bot)? && act::stand(a, act::strong(bot)?, act::creeper(bot)?, at.y >= me.y + 2) {
             {
@@ -316,6 +349,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let far = 12 * ((turns - 1) % 3 + 1);
             println!("[{}] 第 {} 步  在原地打轉，往別的方向走 {far} 格", online(&state.0.lock().unwrap()), step + 1);
             state.0.lock().unwrap().doing = "換個方向走".into();
+            roamed = true;
             if let Err(e) = crate::go::detour(bot, &fence, rng.below(360) as f64, far as f64).await { println!("        {e}"); }
             (job, no) = (None, 0);
             continue;
@@ -379,7 +413,11 @@ mod tests {
         let back: Vec<_> = (0..12).map(|n| (-383, -80 - n % 2)).collect();
         assert!(paces(&back));
         assert!(!paces(&back[..11]), "才剛開始");
-        assert!(!paces(&(0..12).map(|n| (n, 0)).collect::<Vec<_>>()), "一直往前走");
+        assert!(!paces(&(0..60).map(|n| (n, 0)).collect::<Vec<_>>()), "一直往前走");
+        // 真的發生過：繞著同一棵樹走了 5 分鐘，一圈 10 格
+        let ring = [(-253, -75), (-254, -75), (-255, -75), (-255, -76), (-255, -77), (-255, -78), (-254, -78), (-253, -78), (-253, -77), (-253, -76)];
+        let round: Vec<_> = (0..40).map(|n| ring[n % 10]).collect();
+        assert!(paces(&round) && !paces(&round[..39]));
     }
 
     #[test]

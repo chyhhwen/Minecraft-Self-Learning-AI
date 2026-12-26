@@ -1,7 +1,7 @@
 //! 快泳：頭潛進水裡按衝刺，趴平往前游，比浮在水面快一倍。
 //! Azalea 還沒做這個，所以照遊戲的規則自己補。按著衝刺和前進、頭又在水裡，就會開始。
 use crate::{act::{self, Try}, go::wet};
-use azalea::{BlockPos, Vec3, WalkDirection, block::BlockState, prelude::*};
+use azalea::{BlockPos, SprintDirection, Vec3, WalkDirection, block::BlockState, prelude::*};
 use azalea::app::App;
 use azalea::bot::direction_looking_at;
 use azalea::core::tick::GameTick;
@@ -21,7 +21,7 @@ pub fn under(at: impl Fn(BlockPos) -> Option<BlockState>, p: Vec3) -> bool {
 pub fn plugin(app: &mut App) {
     app.add_systems(GameTick, paddle
         .in_set(azalea::physics::PhysicsSystems)
-        .after(azalea::movement::local_player_ai_step)
+        .after(azalea::physics::fluids::update_swimming)
         .before(azalea::physics::ai_step));
 }
 
@@ -55,49 +55,45 @@ pub fn look(at: Vec3, to: BlockPos) -> (f32, f32) {
     (direction_looking_at(at, to.center_bottom()).y_rot(), (deep * 60.).clamp(-35., 35.) as f32)
 }
 
-fn sprint(bot: &Client, on: bool) -> azalea::Result<()> {
-    bot.query_self::<&mut ClientMovementState, _>(|mut s| s.trying_to_sprint = on)?;
-    Ok(())
-}
-
 /// 沿著一直線的水面格子快泳，回傳游過了幾格。空氣或飽食不夠就不游，回傳 0
 pub async fn dash(bot: &Client, cells: &[BlockPos]) -> Try<usize> {
     let air = || bot.query_self::<&AirSupply, _>(|a| **a);
     if cells.len() < LONG || bot.hunger()?.food <= 6 || air()? < FULL { return Ok(0); }
     let end = cells[cells.len() - 1 - REST];
     let did = async {
-        let hp = bot.health()?;
         let mut t = 0;
-        // 游太久、掉血、空氣少了，或快到了，就上來
-        while t < 200 && bot.health()? >= hp && air()? > LOW {
+        // 游太久、空氣少了，或快到了，就上來。被怪物打的時候不停，游走比較安全
+        while t < 200 && air()? > LOW {
             let at = bot.position()?;
             if (end.center_bottom() - at).horizontal_distance() < 0.7 { break; }
             // 只看直線上前面 3 格，被水流推歪才會慢慢回來
             let near = nearest(cells, at);
+            // 潛了一秒半還沒趴平游起來，就別再沉下去。真的發生過，沉到水底慢慢走，被打死
+            if t == 30 && !bot.query_self::<&Sprinting, _>(|s| **s)? { println!("        快泳沒有游起來"); break; }
             if (cells[near].center_bottom() - at).horizontal_distance() > 1.5 { break; }
             let (yaw, pitch) = look(at, cells[(near + 3).min(cells.len() - 1)]);
             bot.set_direction(yaw, pitch);
             bot.set_jumping(false);
-            sprint(bot, true)?;
-            bot.walk(WalkDirection::Forward);
+            bot.sprint(SprintDirection::Forward); // 不能再叫 walk，它會把衝刺取消
             bot.wait_ticks(1).await;
             t += 1;
         }
-        Try::Ok(())
+        Try::Ok(t)
     }.await;
     // 不管怎樣都要放開衝刺，把頭浮出水面
     let up = async {
-        sprint(bot, false)?;
+        bot.walk(WalkDirection::Forward); // 取消衝刺
         for _ in 0..60 {
             let (eye, at) = (bot.eye_position()?, bot.position()?);
-            if !{ let world = bot.world()?; let world = world.read(); under(|p| world.get_block_state(p), eye) } { return Ok(()); }
+            if !{ let world = bot.world()?; let world = world.read(); under(|p| world.get_block_state(p), eye) } { return Try::Ok(()); }
             let to = cells[(nearest(cells, at) + 1).min(cells.len() - 1)];
             act::press(bot, (Some(direction_looking_at(at, to.center_bottom()).y_rot()), true));
             bot.wait_ticks(1).await;
         }
         Err("游完浮不上來".into())
     }.await;
-    did.and(up)?;
+    if did? == 0 { return Ok(0); }
+    up?;
     let n = nearest(cells, bot.position()?) + 1;
     println!("        快泳 {n} 格");
     Ok(n)
@@ -111,7 +107,7 @@ fn nearest(cells: &[BlockPos], at: Vec3) -> usize {
 mod tests {
     use super::*;
     use crate::act::tests::flat;
-    use azalea::{entity::Jumping, pathfinder::simulation::{SimulatedPlayerBundle, Simulation}, registry::builtin::BlockKind};
+    use azalea::{movement::{StartSprintEvent, StartWalkEvent}, entity::Jumping, pathfinder::simulation::{SimulatedPlayerBundle, Simulation}, registry::builtin::BlockKind};
 
     /// 14 格長的水池，用真的物理跑：要比浮著游快，全程不撞到池邊，最後頭要出水
     #[test]
@@ -132,8 +128,10 @@ mod tests {
                     let (yaw, pitch) = if go { look(p, end) } else { (-90., 0.) };
                     let mut me = sim.app.world_mut().entity_mut(sim.entity);
                     me.insert(LookDirection::new(yaw, pitch));
-                    { let mut keys = me.get_mut::<ClientMovementState>().unwrap(); keys.move_direction = WalkDirection::Forward; keys.trying_to_sprint = go; }
                     **me.get_mut::<Jumping>().unwrap() = !go;
+                    // 跟 bot.sprint、bot.walk 送的一樣
+                    let entity = sim.entity;
+                    if go { sim.app.world_mut().write_message(StartSprintEvent { entity, direction: SprintDirection::Forward }); } else { sim.app.world_mut().write_message(StartWalkEvent { entity, direction: WalkDirection::Forward }); }
                     sim.tick();
                     t += 1;
                     if *sim.component::<Sprinting>() { flat += 1; }

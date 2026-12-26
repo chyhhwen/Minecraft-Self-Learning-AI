@@ -358,6 +358,8 @@ impl World {
         if self.inv[DIRT] > 0 { return; }
         if a == CAP { self.mine.push((self.x, self.y, self.z + 2)); } else if self.roof.is_none() { self.mine.push((self.x, self.y, self.z)); }
     }
+    /// 記住這一格是自己放的
+    pub fn placed(&mut self, x: i32, y: i32, z: i32) { self.mine.push((x, y, z)); }
     /// 有東西可以墊
     fn fill(&self) -> bool { self.inv[DIRT] + self.inv[COBBLE] >= 1 }
     /// 從這裡一直往上墊會被擋住，要換個地方
@@ -945,6 +947,10 @@ mod tests {
         assert_eq!((w.at(62, 48), w.follow()), (Block::Stone, (0, 0)), "還不用搬");
         w.x = 73;
         assert_eq!((w.follow(), w.x, w.y), ((25, 0), 48, 48));
+        // 一次走出整張圖也搬得回來
+        let mut v = w.clone();
+        v.x = 48 + 60;
+        assert_eq!((v.index(v.x, v.y), v.follow(), v.x), (None, (60, 0), 48));
         assert_eq!((w.at(37, 48), w.age(37, 48), w.age(90, 48), w.mine[0]), (Block::Stone, Some(0), None, (36, 48, 5)));
     }
 

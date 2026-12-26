@@ -66,7 +66,7 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     }
     let mut seen = vec![];
     for cow in cows {
-        let at = block_at(cow.position()?);
+        let Ok(at) = cow.position().map(block_at) else { continue }; // 剛好消失了
         if fence.out(at) || close(at, &built) { continue; } // 別人家旁邊的可能是養的
         let d = at - me;
         let far = d.x.abs().max(d.z.abs());
@@ -80,11 +80,12 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     let night = w.night();
     let mut seen = vec![];
     for (foe, kind) in foes(bot)? {
-        let at = block_at(foe.position()?);
+        // 剛好消失就當牠不在。真的發生過，裝備快齊了，卻因為讀不到一隻怪物的位置就結束整場
+        let (Ok(at), Ok(what)) = (foe.position().map(block_at), foe.kind()) else { continue };
         let d = at - me;
         if d.x.abs() > SIGHT || d.z.abs() > SIGHT || d.y.abs() > SIGHT / 2 { continue; }
         // 蜘蛛白天不會主動打人，沉屍白天只打水裡的人
-        if !night && match foe.kind()? { EntityKind::Spider | EntityKind::CaveSpider => true, EntityKind::Drowned => !bot.physics()?.is_in_water(), _ => false } { continue; }
+        if !night && match what { EntityKind::Spider | EntityKind::CaveSpider => true, EntityKind::Drowned => !bot.physics()?.is_in_water(), _ => false } { continue; }
         let world = bot.world()?;
         let world = world.read();
         if threat(|p| world.get_block_state(p), me, at) { seen.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
@@ -116,12 +117,12 @@ fn exposed(b: Option<Block>, p: BlockPos, at: impl Fn(BlockPos) -> Option<BlockS
     let open = || [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)].into_iter().any(|n| at(n).is_some_and(space));
     if ore && !open() { Some(Block::Stone) } else { b }
 }
-/// 前後左右 eyes 格內的東西，5 格內有哪些人蓋的方塊
 /// 扣掉自己插的火把
 pub fn theirs(mut built: Vec<BlockPos>, fence: &Fence) -> Vec<BlockPos> {
     built.retain(|p| !fence.lit.contains(p));
     built
 }
+/// 前後左右 eyes 格內的東西，5 格內有哪些人蓋的方塊
 pub fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, eyes: i32, farms: &[Farm]) -> Vec<BlockPos> {
     let r = eyes + 1 + HOME;
     (-r..=r).flat_map(|x| (-3 - HOME..=6 + HOME).flat_map(move |y| (-r..=r).map(move |z| me + BlockPos::new(x, y, z)))).filter(|&p| at(p).is_some_and(made) && !farms.iter().any(|f| f.has(p))).collect()
@@ -161,7 +162,8 @@ pub fn foes(bot: &Client) -> azalea::Result<Vec<(EntityRef, Kind)>> {
     use EntityKind::*;
     let mut all = vec![];
     for e in near::<With<AbstractMonster>>(bot)? {
-        let kind = match e.kind()? {
+        let Ok(kind) = e.kind() else { continue };
+        let kind = match kind {
             EntityKind::Creeper => Kind::Creeper,
             Skeleton | Stray | Bogged | Parched | Pillager | Witch => Kind::Archer,
             Enderman | ZombifiedPiglin | Piglin => continue,
