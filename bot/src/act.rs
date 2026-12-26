@@ -450,8 +450,8 @@ pub fn has_food(bot: &Client) -> bool { count(bot, &food()).is_ok_and(|n| n > 0)
 
 /// 有食物又吃得下就吃一個，回傳有沒有吃到
 pub async fn eat(bot: &Client) -> Try<bool> {
-    let (food, now) = (bot.hunger()?.food, bot.direction()?);
-    if food > 17 || !has_food(bot) { return Ok(false); }
+    let (full, now) = (bot.hunger()?.food, bot.direction()?);
+    if full > 17 || !has_food(bot) { return Ok(false); }
     // 點到方塊的話，遊戲會當成要用那個方塊，不會吃。找一個伸手碰不到東西的方向，樹下就不能往上看
     let mut look = [-90., -45., 0.].into_iter().flat_map(|x| YAW.map(|y| LookDirection::new(y, x)));
     let reach = bot.attributes()?.block_interaction_range.calculate();
@@ -460,7 +460,7 @@ pub async fn eat(bot: &Client) -> Try<bool> {
     bot.set_direction(d.y_rot(), d.x_rot());
     bot.wait_ticks(2).await;
     bot.start_use_item();
-    let ate = swallowed(bot, food).await;
+    let ate = swallowed(bot, full).await;
     bot.set_direction(now.y_rot(), now.x_rot());
     ate
 }
@@ -656,7 +656,7 @@ pub fn count(bot: &Client, what: &Kinds) -> azalea::Result<i32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use azalea::core::position::ChunkPos;
     use azalea::entity::{Jumping, Physics};
@@ -667,7 +667,7 @@ mod tests {
 
     /// 平坦草地，再擺上這些方塊。座標以腳站的那格為準：東、上、南。
     /// 方塊實際放在 PartialChunkStorage，ChunkStorage 只是指過去，兩個都要留著
-    fn flat(put: &[(i32, i32, i32, BlockKind)]) -> (PartialChunkStorage, ChunkStorage) {
+    pub fn flat(put: &[(i32, i32, i32, BlockKind)]) -> (PartialChunkStorage, ChunkStorage) {
         let (mut near, mut chunks) = (PartialChunkStorage::default(), ChunkStorage::default());
         near.set(&ChunkPos::new(0, 0), Some(Chunk::default()), &mut chunks);
         for x in 0..16 { for z in 0..16 { chunks.set_block_state(BlockPos::new(x, 69, z), BlockKind::GrassBlock.into()); } }

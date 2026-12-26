@@ -11,6 +11,8 @@ use mc_self_learn::{task::{self, Near}, world::*};
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/farms.txt");
 /// 一場最多花幾步去準備種田，找不到草或水就算了
 const STEPS: u32 = 400;
+/// 種好之後至少留幾步，回來收成和做麵包用
+const LATER: u32 = 150;
 /// 有幾顆種子才開始開田，一塊田剛好種 6 株
 const SEEDS: i32 = 6;
 /// 身上有幾份食物就夠了
@@ -96,8 +98,9 @@ impl Farmer {
         for f in self.near(me).collect::<Vec<_>>() {
             let ages = ages(bot, f)?;
             let ripe = ages.iter().filter(|&&a| a == 7).count() as i32;
-            let gaps = f.far(me) <= 16 && self.left > 0 && seeds > 0 && self.hoe(bot) && empty(bot, f)? > 0;
-            if ripe >= BREAD || gaps {
+            let gaps = f.far(me) <= 16 && seeds > 0 && self.hoe(bot) && empty(bot, f)? > 0;
+            if (ripe >= BREAD || gaps) && self.left > 0 {
+                self.left -= 1;
                 if w.mouth.is_some() { return Ok(roam()); } // 先回到地面
                 return self.visit(bot, fence, me, f).await;
             }
@@ -150,8 +153,10 @@ impl Farmer {
         for (a, y) in [(2, 0), (-2, 0), (2, 1), (-2, 1), (2, -1), (-2, -1)] {
             if go::hop(bot, fence, f.at(a, 0).up(y), 3).await.is_ok() { break; }
         }
+        if grown >= BREAD as usize || matches!(did, Ok(1..)) { self.left = self.left.max(LATER); }
         match did {
-            Ok(got) => { if got > 0 { self.left = self.left.max(60); } } // 留步數做麵包
+            Ok(_) => {}
+            Err(e) if safe(bot).is_err() => return Err(e), // 等怪物走了再來
             Err(e) => { self.bad.push(f.spot); self.left = self.left.saturating_sub(50); return Err(e); }
         }
         if grown < BREAD as usize { self.bad.push(f.spot); }
@@ -179,9 +184,7 @@ fn is(bot: &Client, p: BlockPos, k: BlockKind) -> azalea::Result<bool> { Ok(Bloc
 
 /// 怪物靠近就先停手
 fn safe(bot: &Client) -> Try {
-    let me = bot.position()?;
-    let close = see::foes(bot)?.into_iter().any(|(e, _)| e.position().is_ok_and(|p| p.distance_to(me) < SIGHT as f64 && (p.y - me.y).abs() < 6.));
-    if close { Err("有怪物，先不種田".into()) } else { Ok(()) }
+    if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err("有怪物，先不種田".into()) }
 }
 
 /// 站在田中間：收成熟的、翻土、種下去。回傳收了幾株
@@ -285,4 +288,91 @@ async fn pick(bot: &Client, fence: &Fence, grass: BlockPos) -> Try {
     bot.walk(azalea::WalkDirection::None);
     bot.set_jumping(false);
     act::halt(bot, see::block_at(bot.position()?)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::act::{sight, tests::flat};
+    use azalea::Vec3;
+    use azalea::registry::holder::{default::{VANILLA_REGISTRY_CONTENTS, VANILLA_TAGS}, recipe::RecipeData};
+    use std::collections::HashMap;
+
+    /// 腳站的那格是 0 0 0 的平坦草地，再擺上這些方塊
+    fn world(put: &[(i32, i32, i32, BlockKind)]) -> impl Fn(BlockPos) -> Option<BlockState> + use<> {
+        let put: HashMap<_, _> = put.iter().map(|&(x, y, z, k)| (BlockPos::new(x, y, z), k)).collect();
+        move |p| Some(put.get(&p).copied().unwrap_or(match p.y { 0.. => BlockKind::Air, -1 => BlockKind::GrassBlock, _ => BlockKind::Dirt }).into())
+    }
+    const ME: BlockPos = BlockPos { x: 0, y: 0, z: 0 };
+
+    /// 站在中間，四周的小麥不管多高，每一格的地都種得到，每一株都收得到
+    #[test]
+    fn reaches_every_plot_from_the_middle() {
+        let eye = Vec3::new(8.5, 71.5575, 8.5); // 農地矮一點
+        let states: Vec<BlockState> = (0..=BlockState::MAX_ID).filter_map(|i| BlockState::try_from(i).ok()).filter(|&s| age(s).is_some()).collect();
+        assert_eq!(states.iter().filter(|&&s| age(s) == Some(7)).count(), 1);
+        assert_eq!(states.len(), 8);
+        for east in [true, false] {
+            let f = Farm { spot: BlockPos::new(8, 70, 8), east };
+            for &tall in &states { for target in f.plots() {
+                let world = flat(&[]);
+                for p in f.plots().into_iter().chain(f.lane()) { world.1.set_block_state(p.down(1), BlockKind::Farmland.into()); }
+                for p in f.plots() { world.1.set_block_state(p, tall); }
+                assert!(sight(&world.1, eye, 4.5, target, false).is_some(), "收不到 {target:?}，{tall:?}");
+                world.1.set_block_state(target, BlockState::AIR);
+                assert!(sight(&world.1, eye, 4.5, target.down(1), true).is_some(), "種不到 {target:?}，旁邊是 {tall:?}");
+            } }
+        }
+    }
+
+    /// 有水才開田；別人家 5 格內、樹下、沒有水的地方都不行
+    #[test]
+    fn picks_a_wet_open_place() {
+        let fence = Fence::default();
+        let lake: Vec<_> = (3..=9).flat_map(|x| (-9..=9).map(move |z| (x, -1, z, BlockKind::Water))).collect();
+        let f = site(world(&lake), &fence, ME, &[]).expect("湖邊可以種");
+        assert!(f.plots().iter().chain(&f.lane()).all(|p| p.x < 3));
+        assert!(site(world(&[]), &fence, ME, &[]).is_none(), "沒有水");
+        assert_ne!(site(world(&lake), &fence, ME, &[f.spot]).unwrap().spot, f.spot, "試過不行就換地方");
+        let mut house = lake.clone();
+        house.push((0, 0, 0, BlockKind::OakPlanks));
+        if let Some(f) = site(world(&house), &fence, ME, &[]) { panic!("離房子太近：{f:?}"); }
+        let mut roof = lake.clone();
+        for x in -9..=9 { for z in -9..=9 { roof.push((x, 4, z, BlockKind::OakLeaves)); } }
+        assert!(site(world(&roof), &fence, ME, &[]).is_none(), "樹下");
+        // 不跟以前的田重疊
+        let old = Fence { farms: vec![f], ..Default::default() };
+        if let Some(g) = site(world(&lake), &old, ME, &[]) { assert!(!g.plots().iter().chain(&g.lane()).any(|&p| f.has(p))); }
+    }
+
+    /// 自己的田不算別人家，別人的田算
+    #[test]
+    fn knows_its_own_field() {
+        let f = Farm { spot: BlockPos::new(2, 0, 0), east: true };
+        let mut put = vec![];
+        for p in f.plots() { put.push((p.x, -1, p.z, BlockKind::Farmland)); put.push((p.x, 0, p.z, BlockKind::Wheat)); }
+        assert!(see::buildings(world(&put), ME, &[f]).is_empty());
+        assert_eq!(see::buildings(world(&put), ME, &[]).len(), 12);
+    }
+
+    #[test]
+    fn remembers_where_it_is() {
+        for f in [Farm { spot: BlockPos::new(-283, 64, 7), east: true }, Farm { spot: BlockPos::new(1, -5, -9), east: false }] {
+            assert_eq!(parse(&format!("{} {} {} {}", f.spot.x, f.spot.y, f.spot.z, f.east as i32)), Some(f));
+        }
+        for bad in ["", "1 2 3", "1 2 x 1"] { assert_eq!(parse(bad), None); }
+    }
+
+    /// 麵包要 3 個小麥，木鋤要 2 片木板和 2 根木棒
+    #[test]
+    fn recipes_match_the_game() {
+        for (what, item, want) in [(ItemKind::Bread, ItemKind::Wheat, BREAD), (ItemKind::WoodenHoe, ItemKind::OakPlanks, 2), (ItemKind::WoodenHoe, ItemKind::Stick, 2)] {
+            let n = match VANILLA_REGISTRY_CONTENTS.recipe.get(what.into()) {
+                Some(RecipeData::CraftingShaped { pattern, .. }) => pattern.pattern.iter().flat_map(|r| r.chars()).filter(|c| pattern.key.iter().any(|(k, i)| k.to_string() == c.to_string() && i.allowed.contains(item, &VANILLA_TAGS))).count(),
+                Some(RecipeData::CraftingShapeless { ingredients, .. }) => ingredients.iter().filter(|i| i.allowed.contains(item, &VANILLA_TAGS)).count(),
+                _ => panic!("{what:?}"),
+            };
+            assert_eq!(n as i32, want, "{what:?} 的 {item:?}");
+        }
+    }
 }
