@@ -216,15 +216,23 @@ pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act:
 pub async fn hop_by(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> act::Try { leap(bot, fence, to, most, by, true).await }
 /// 去找怪物的時候用：路上要游泳就不去，在水裡沒辦法打
 pub async fn chase(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try { leap(bot, fence, to, most, 0, false).await }
+/// 從 me 走到離 to 這麼多格以內的路，不挖東西。蓋東西選站的地方也用這個，才不會選到走不到的
+pub fn route(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, by: i32) -> Option<Vec<Move>> {
+    reach(at, fence, doors, me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by)
+}
+/// 同上，走到 done 說可以的地方。to 只用來決定找多遠
+pub fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> {
+    let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { ajar(at(p), p, doors).map(railing) };
+    // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
+    plan(get, me + BlockPos::new(1000, 0, 1000), me, to, done)
+}
 async fn leap(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32, swim: bool) -> act::Try {
     let me = see::block_at(bot.position()?);
     let doors = crate::build::posterns();
     let path = {
         let world = bot.world()?;
         let world = world.read();
-        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors).map(railing) };
-        // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
-        plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by).ok_or("找不到路")?
+        route(|p| world.get_block_state(p), fence, &doors, me, to, by).ok_or("找不到路")?
     };
     if !swim && path.iter().any(|m| m.way == Way::Swim) { return Err("要游泳，不去".into()); }
     tread(bot, &path[..most.min(path.len())], false).await

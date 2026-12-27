@@ -9,6 +9,7 @@ mod blaze;
 mod boxes;
 mod build;
 mod claim;
+mod coin;
 mod dig;
 mod end;
 mod farm;
@@ -142,6 +143,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             ClientboundGamePacket::UpdateAttributes(u) if bot.minecraft_id().is_ok_and(|me| me == u.entity_id) => {
                 if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MaxHealth) { *MOST.lock().unwrap() = most(a.base, &a.modifiers) as f32; }
             }
+            ClientboundGamePacket::TabList(t) => coin::hear(&format!("{}\n{}", t.header, t.footer)),
             ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
             ClientboundGamePacket::BossEvent(e) => match &e.operation {
                 Operation::Add(a) => *magic::FOE.lock().unwrap() = Some(a.progress),

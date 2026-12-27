@@ -112,6 +112,12 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             continue;
         }
         // 從家往地底挖狩獵點，躲在石頭裡用火球打普通怪練等級，最多幾分鐘
+        // aim:小的角落和大的角落，六個數字用逗號隔開。只選領地範圍、看價錢，不買
+        if let Some(n) = what.strip_prefix("aim:") {
+            let n: Vec<i32> = n.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>()?;
+            crate::claim::aim(bot, &n.try_into().map_err(|_| "要六個數字")?).await?;
+            continue;
+        }
         if let Some(m) = what.strip_prefix("hunt:") {
             let exp = || crate::menu::RPG.lock().unwrap().lines.join("　");
             read(bot).await?;

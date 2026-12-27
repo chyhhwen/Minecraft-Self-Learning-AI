@@ -21,7 +21,7 @@ type Plan = BTreeMap<(i32, i32, i32), String>;
 const HIGH: i32 = 12;
 const DEEP: i32 = 6;
 /// 設計圖，和只要算一次的：用到哪些材料、哪幾格的樹要砍到多低、哪幾格有東西。整個帝國有兩萬多格，每放一塊都重算的話會卡住
-struct Draft { plan: Plan, ours: HashSet<String>, woods: Vec<((i32, i32), i32)>, spots: Vec<(i32, i32)>, /** 要整平的地方 */ level: Vec<(i32, i32)> }
+struct Draft { plan: Plan, ours: HashSet<String>, woods: Vec<((i32, i32), i32)>, spots: Vec<(i32, i32)>, /** 要整平的地方 */ level: Vec<(i32, i32)>, /** 每個大門：下半格在哪裡、外面是哪邊 */ doors: Vec<((i32, i32, i32), (i32, i32))> }
 impl std::ops::Deref for Draft { type Target = Plan; fn deref(&self) -> &Plan { &self.plan } }
 impl From<Plan> for Draft {
     fn from(plan: Plan) -> Draft {
@@ -36,7 +36,13 @@ impl From<Plan> for Draft {
         // 莊園外面的要整地：高出來的土坡挖掉，低的地方填平，連旁邊兩格，才走得過去、站得住。莊園裡是照原本的地形蓋的
         let home = |x: i32, z: i32| (0..estate::SIZE).contains(&(x - estate::CORE.0)) && (0..estate::SIZE).contains(&(z - estate::CORE.1));
         let level = spots.iter().filter(|c| !home(c.0, c.1)).flat_map(|&(x, z)| round(x, z, 2)).filter(|c| !home(c.0, c.1)).collect::<HashSet<_>>().into_iter().collect();
-        Draft { ours, spots, level, woods: near.into_iter().map(|c| (c, 14)).chain(field.into_iter().map(|c| (c, 2))).collect(), plan }
+        // 門外是設計圖上沒有東西的那一邊。兩邊都是屋裡的門就不管
+        let doors = plan.iter().filter(|(_, w)| kind(w).ends_with("_door") && prop(w, "half") == Some("lower")).filter_map(|(&(x, y, z), w)| {
+            let ways = if matches!(prop(w, "facing"), Some("north" | "south")) { [(0, 1), (0, -1)] } else { [(1, 0), (-1, 0)] };
+            let mut out = ways.into_iter().filter(|d| !plan.contains_key(&(x + d.0, y, z + d.1)));
+            out.next().filter(|_| out.next().is_none()).map(|d| ((x, y, z), d))
+        }).collect();
+        Draft { ours, spots, level, doors, woods: near.into_iter().map(|c| (c, 14)).chain(field.into_iter().map(|c| (c, 2))).collect(), plan }
     }
 }
 
@@ -154,7 +160,8 @@ fn cell(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockPo
     let have = at(p)?;
     // 要種東西的地方只要清空，種是 farm.rs 的事
     if kind(want) == "wheat" { return (see::solid(have).is_some() && !foreign(have, want, &plan.ours)).then_some((-1000 - y, p, Need::Clear)); }
-    if want == "air" && have.is_air() || fits(have, want) { return None; }
+    // 流過來的水不用管，源頭沒了就會乾。真的發生過：蓋在舊田上，屋裡都是水，每一格都算沒做完
+    if want == "air" && (have.is_air() || crate::go::wet(have)) || fits(have, want) { return None; }
     if foreign(have, want, &plan.ours) { return None; }
     // 上面有牆或土坡壓著的，看不到也碰不到，原本的土留著就好。真的發生過：石頭路埋在坡下的 37 塊一直算沒蓋好，就不蓋下一樣了
     if y == -1 && !kind(want).starts_with("oak_fence") && at(p.up(1)).is_some_and(|s| s.is_collision_shape_full()) { return None; }
@@ -183,6 +190,7 @@ fn queue(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Draft, from:
         .filter(|&p| { let c = p - from; !plan.contains_key(&(c.x, c.y, c.z)) && at(p).is_some_and(|s| BlockKind::from(s).to_str().ends_with("_leaves")) }).collect();
     all.extend(leafy.into_iter().map(|p| (-1000 - (p.y - from.y), p, Need::Clear)));
     all.extend(trees(at, plan, from));
+    all.extend(plan.doors.iter().flat_map(|&(door, out)| stoop(at, plan, from, door, out)).map(|p| (-1000 - (p.y - from.y), p, Need::Clear)));
     for &(x, z) in &plan.level {
         let spot = |y: i32| from + BlockPos::new(x, y, z);
         let free = |y: i32| !plan.contains_key(&(x, y, z));
@@ -198,6 +206,63 @@ fn queue(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Draft, from:
     all.sort_by_key(order);
     all
 }
+
+/// 門口被土坡或舊田埋住的話，要挖掉哪些才走得出去：門前面一格，再往旁邊或往前一階一階上去。
+/// 真的發生過：附魔區的門外就是坡，蓋好了也進不去
+fn stoop(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockPos, (x, y, z): (i32, i32, i32), out: (i32, i32)) -> Vec<BlockPos> {
+    let earthy = |s: BlockState| soil(s) || matches!(BlockKind::from(s), BlockKind::Farmland | BlockKind::Wheat);
+    let full = |c: (i32, i32, i32)| at(from + BlockPos::new(c.0, c.1, c.2)).is_some_and(|s| see::solid(s).is_some() && !crate::go::wet(s));
+    let ours = |c: (i32, i32, i32)| at(from + BlockPos::new(c.0, c.1, c.2)).is_some_and(earthy) && (c == (x, y + 1, z) || !plan.contains_key(&c));
+    // 一條路要挖哪些；路上有不能挖的就不行
+    let side = |d: (i32, i32)| -> Option<Vec<(i32, i32, i32)>> {
+        let mut all: Vec<(i32, i32, i32)> = vec![(x, y + 1, z)];
+        for k in 0..5 { let c = (x + out.0 + d.0 * k, z + out.1 + d.1 * k); for h in k..k + if k == 0 { 2 } else { 3 } { all.push((c.0, y + h, c.1)); } }
+        all.retain(|&c| full(c));
+        all.iter().all(|&c| ours(c)).then_some(all)
+    };
+    let ways = [out, (out.1, out.0), (-out.1, -out.0)];
+    // 有一邊本來就走得通就不用挖
+    ways.into_iter().filter_map(side).min_by_key(|a| a.len()).unwrap_or_default().into_iter().map(|(a, b, c)| from + BlockPos::new(a, b, c)).collect()
+}
+/// 蓋在水上的話，水的源頭在哪裡。本來就要有水的不算
+fn springs(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockPos) -> Vec<BlockPos> {
+    let source = |s: BlockState| BlockKind::from(s) == BlockKind::Water && s.to_trait().property_map().get("level").is_some_and(|l| *l == "0");
+    let mut all: Vec<BlockPos> = plan.iter().filter(|((_, y, _), w)| *y >= 0 && !matches!(kind(w), "water" | "wheat" | "farmland")).map(|(&(x, y, z), _)| from + BlockPos::new(x, y, z)).filter(|&p| at(p).is_some_and(source)).collect();
+    all.sort_by_key(|p| (-p.y, p.x, p.z));
+    all
+}
+/// 從 eye 看得到這格水的哪一點，水桶撈得到。流動的水不會擋住
+fn dips(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, eye: Vec3, w: BlockPos) -> Option<Vec3> {
+    [0.5, 0.2, 0.8, 0.05, 0.95].into_iter().flat_map(|a| [0.5, 0.2, 0.8, 0.05, 0.95].into_iter().flat_map(move |c| [0.8, 0.5, 0.2].map(move |h| Vec3::new(w.x as f64 + a, w.y as f64 + h, w.z as f64 + c))))
+        .find(|&q| eye.distance_to(q) < 4.2 && crate::magic::clear(at, eye, q))
+}
+/// 用空水桶把蓋在底下的水撈走。回傳有沒有撈到
+async fn drain(bot: &Client, fence: &Fence, w: BlockPos) -> Try<bool> {
+    if act::count(bot, &ItemKind::Bucket.into())? == 0 { return Ok(false); }
+    let me = see::block_at(bot.position()?);
+    let path = {
+        let world = bot.world()?;
+        let world = world.read();
+        let at = |p| world.get_block_state(p);
+        crate::go::reach(at, fence, &posterns(), me, w, |p| (p - w).length_squared() < 30 && dips(at, p.center_bottom().up(1.62), w).is_some())
+    };
+    let Some(path) = path else { return Ok(false) };
+    crate::go::tread(bot, &path, false).await?;
+    act::halt(bot, see::block_at(bot.position()?)).await?;
+    let point = { let world = bot.world()?; let world = world.read(); dips(|p| world.get_block_state(p), bot.eye_position()?, w) }.ok_or("看不到那格水")?;
+    bot.hold(ItemKind::Bucket)?;
+    act::face(bot, point).await?;
+    act::use_held(bot)?;
+    for _ in 0..20 { bot.wait_ticks(1).await; if !springs_at(bot, w)? { println!("        把底下的水撈走了，在 {} {} {}", w.x, w.y, w.z); bot.wait_ticks(100).await; return Ok(true); } }
+    Err("水沒撈起來".into())
+}
+fn springs_at(bot: &Client, w: BlockPos) -> azalea::Result<bool> { Ok(BlockKind::from(act::block(bot, w)?) == BlockKind::Water && act::block(bot, w)?.to_trait().property_map().get("level").is_some_and(|l| *l == "0")) }
+/// 這塊田被設計圖上的東西壓住了嗎
+fn buried(plan: &Draft, from: BlockPos, f: &crate::farm::Farm) -> bool {
+    f.plots().into_iter().flat_map(|p| [p, p.down(1)]).any(|p| { let c = p - from; plan.get(&(c.x, c.y, c.z)).is_some_and(|w| !matches!(kind(w), "wheat" | "farmland" | "water")) })
+}
+/// 走不到的地方。記成墊了 -1 格，next 就不會再選
+fn lost(base: BlockPos) -> (Perch, BlockPos) { (Perch { base, high: -1 }, base) }
 
 /// 天然的土和石頭，整地的時候可以挖掉
 fn soil(s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Dirt | BlockKind::GrassBlock | BlockKind::CoarseDirt | BlockKind::Podzol | BlockKind::Sand | BlockKind::RedSand | BlockKind::Sandstone | BlockKind::Gravel | BlockKind::Clay | BlockKind::Stone | BlockKind::Andesite | BlockKind::Diorite | BlockKind::Granite | BlockKind::Tuff) }
@@ -283,7 +348,7 @@ fn next(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me: BlockPos, left:
     let walk = flood(at, me, near);
     let mut columns: HashMap<(i32, i32), Vec<(BlockPos, i32)>> = HashMap::new();
     // 只從地面開始墊。站到樹上或屋頂上的話，會下不來
-    for (&p, &n) in walk.iter().filter(|(p, _)| p.y <= from.y + 2 || at(p.down(1)).is_some_and(earth)) { columns.entry((p.x, p.z)).or_default().push((p, n)); }
+    for (&p, &n) in walk.iter().filter(|(p, _)| (p.y <= from.y + 2 || at(p.down(1)).is_some_and(earth)) && !bad.contains(&lost(**p))) { columns.entry((p.x, p.z)).or_default().push((p, n)); }
     let empty = |p| at(p).is_some_and(|s| see::solid(s).is_none());
     let (mut seen, mut tried) = (vec![], 0);
     for &(target, need) in left {
@@ -647,9 +712,8 @@ pub async fn plan_next(bot: &Client) -> Try<Option<(&'static str, &'static str)>
     let Some((want, _)) = estate::wish_from(&t, &site.done, life, ok) else { return Ok(None) };
     if !within(&site, want, &claim::load()) {
         println!("        想加{}，要先畫領地", want.name());
-        // 這個時代的一次畫好，比一樣一樣畫塊數少
-        let era: Vec<Part> = PARTS.into_iter().filter(|p| p.era() <= want.era() && !site.done.contains(p)).collect();
-        if let Err(e) = claim::cover(bot, site.from, &changes(&site, &era), &changes(&site, &[want])).await { println!("        領地沒畫成：{e}"); }
+        let whole: Vec<_> = estate::design(&t, &PARTS).into_keys().collect();
+        if let Err(e) = claim::cover(bot, site.from, &whole, &changes(&site, &[want])).await { println!("        領地沒畫成：{e}"); }
     }
     let claims = claim::load();
     let Some((p, why)) = estate::wish_from(&t, &site.done, life, |p| ok(p) && within(&site, p, &claims)) else { return Ok(None) };
@@ -751,9 +815,17 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
     let plan = site.draft();
     let from = site.from;
-    let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+    let mut farms = crate::farm::load();
+    let had = farms.len();
+    farms.retain(|f| !buried(&plan, from, f));
+    if farms.len() < had { println!("        有 {} 塊舊田在房子底下，不要了", had - farms.len()); crate::farm::save(&farms); }
+    let fence = Fence { lit: crate::light::load(), farms, ..Default::default() };
+    // 趁還在工作台旁邊，先做一個空水桶
+    let sunk = { let world = bot.world()?; let world = world.read(); !springs(|p| world.get_block_state(p), &plan, from).is_empty() };
+    if sunk && act::count(bot, &ItemKind::Bucket.into())? == 0 && act::count(bot, &ItemKind::IronIngot.into())? >= 3 && let Err(e) = make(bot, "bucket", 1).await { println!("        空水桶沒做成：{e}"); }
     let begin = std::time::Instant::now();
     let want = |p: BlockPos| wanted(&plan, from, p).to_string();
+    let (mut tried, mut drains) = (-1, 0); // 做到第幾件的時候試過撈水、撈了幾次
     // 在屋子裡面嗎，在外圍籬笆裡面嗎
     let (t, fenced) = (Taste::new(site.seed, site.east), !posterns().is_empty());
     let side = |p: BlockPos| { let d = p - from; let d = (d.x, d.y, d.z); (estate::indoors(&t, d), fenced && estate::enclosed(d)) };
@@ -778,6 +850,20 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         };
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
         if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪，先不蓋了，做了 {did} 件"); return Ok(total); }
+        if sunk && did != tried && drains < 6 {
+            tried = did;
+            let w = { let world = bot.world()?; let world = world.read(); springs(|p| world.get_block_state(p), &plan, from).first().copied() };
+            if let Some(w) = w { match drain(bot, &fence, w).await {
+                Ok(true) => { drains += 1; later.clear(); bad.clear(); continue; }
+                Ok(false) => {}
+                Err(e) => { println!("        撈水：{e}"); drains += 1; }
+            } }
+        }
+        // 先確定真的走得到，走不到就換地方站，不用走過去才知道
+        if let Ok((perch, _)) = &perch && crate::nether::apart(me, perch.base) <= 8 {
+            let way = { let world = bot.world()?; let world = world.read(); crate::go::route(|p| world.get_block_state(p), &fence, &posterns(), me, perch.base, 0) };
+            if way.is_none() { bad.insert(lost(perch.base)); continue; }
+        }
         let (perch, left) = match perch { Ok(p) => p, Err(left) => {
             if !left.is_empty() {
                 println!("        先跳過 {} 件：{}", left.len(), left.iter().take(6).map(|(p, n)| format!("{n:?} {} {} {} {}", p.x, p.y, p.z, kind(&want(*p)))).collect::<Vec<_>>().join("、"));
@@ -824,7 +910,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             for _ in 0..perch.high { act::up(bot).await?; }
             Try::Ok(())
         }.await;
-        if let Err(e) = &went { println!("        站不到 {:?}：{e}", perch.feet()); }
+        if let Err(e) = &went { println!("        站不到 {:?}：{e}", perch.feet()); bad.insert(lost(perch.base)); }
         let mut all = queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from);
         // 站在同一個地方，做得到的一直做
         while went.is_ok() && see::block_at(bot.position()?) == perch.feet() {
@@ -1008,6 +1094,49 @@ mod tests {
             println!("  漏 {} {} {}：{:?}", d.x - 342, d.y + 64, d.z - 80, (-2..=2).map(|y| (at(p.up(y)).map(BlockKind::from), plan.get(&(d.x, d.y + y, d.z)).cloned())).collect::<Vec<_>>());
         }
         assert!(out.is_empty());
+    }
+    /// 現在真的樣子：NOW 是網頁的 /blocks 存下來的檔，ME 是人在哪裡（64 高的那種座標）。
+    /// 門口挖得開、底下的水撈得到，撈完蓋得完，而且她走得進去
+    #[test]
+    fn finishes_what_stands_there_now() {
+        let (Ok(file), Ok(me)) = (std::env::var("NOW"), std::env::var("ME")) else { return };
+        let raw = std::fs::read(file).unwrap();
+        let cut = raw.iter().position(|b| *b == b'\n').unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&raw[..cut]).unwrap();
+        let (w, h) = (v["w"].as_i64().unwrap() as i32, v["h"].as_i64().unwrap() as i32);
+        let a: Vec<i32> = v["at"].as_array().unwrap().iter().map(|n| n.as_i64().unwrap() as i32).collect();
+        let kinds: Vec<Option<BlockState>> = v["names"].as_array().unwrap().iter().map(|s| estate::state(s.as_str().unwrap().trim_end())).collect();
+        // 搬到 0 附近，座標才放得進小的地圖
+        let to = |x: i32, y: i32, z: i32| BlockPos::new(x - a[0], y, z - a[2]);
+        let (mut near, mut chunks) = (PartialChunkStorage::new(8), ChunkStorage::default());
+        for x in 0..7 { for z in 0..7 { near.set(&ChunkPos::new(x, z), Some(Chunk::default()), &mut chunks); } }
+        for y in 0..h { for z in 0..w { for x in 0..w {
+            let i = cut + 1 + ((y * w + z) * w + x) as usize * 2;
+            if let Some(s) = kinds[u16::from_le_bytes([raw[i], raw[i + 1]]) as usize] { chunks.set_block_state(BlockPos::new(x, a[1] + y, z), s); }
+        } } }
+        let n: Vec<i32> = me.split_whitespace().map(|n| n.parse().unwrap()).collect();
+        let mut site = Site::load().unwrap();
+        site.from = to(site.from.x, site.from.y, site.from.z);
+        let (from, plan) = (site.from, site.draft());
+        let mut me = to(n[0], n[1], n[2]);
+        let at = |p| chunks.get_block_state(p);
+        let real = |p: BlockPos| (p.x + a[0], p.y, p.z + a[2]);
+        let fence = Fence::default();
+        for &(d, out) in &plan.doors { let s = stoop(at, &plan, from, d, out); if !s.is_empty() { println!("門 {d:?} 外面 {out:?}，要挖 {:?}", s.iter().map(|&p| real(p)).collect::<Vec<_>>()); } }
+        for p in plan.doors.iter().flat_map(|&(d, out)| stoop(at, &plan, from, d, out)).collect::<Vec<_>>() { chunks.set_block_state(p, BlockState::AIR); }
+        for w in springs(at, &plan, from) {
+            let path = crate::go::reach(at, &fence, &[], me, w, |p| (p - w).length_squared() < 30 && dips(at, p.center_bottom().up(1.62), w).is_some());
+            println!("水在 {:?}，從 {:?} 撈", real(w), path.as_ref().and_then(|p| p.last()).map(|m| real(m.to)));
+            assert!(path.is_some(), "撈不到");
+            chunks.set_block_state(w, BlockState::AIR);
+        }
+        // 源頭沒了，流過來的也會乾
+        for &(x, y, z) in plan.keys() { let p = from + BlockPos::new(x, y, z); if at(p).is_some_and(crate::go::wet) && kind(wanted(&plan, from, p)) != "water" { chunks.set_block_state(p, BlockState::AIR); } }
+        let before = todo(at, &plan, from).len();
+        let (did, climbed, left) = erect(&chunks, &plan, from, &mut me);
+        println!("還有 {before} 件以上，做了 {did} 件，墊 {climbed} 格，剩 {:?}", left.iter().map(|(p, n)| (real(*p), *n, wanted(&plan, from, *p).to_string())).collect::<Vec<_>>());
+        // 四面都被牆和土坡蓋住的牆角看不到，差一根就算了
+        assert!(left.len() <= 1);
     }
     /// 田只開在領地裡沒有要蓋東西的地方
     #[test]

@@ -22,6 +22,8 @@ async fn dream(bot: &Client) -> Try {
 pub async fn settle(bot: &Client) -> Try {
     act::unbury(bot).await?;
     build::inspect(bot).await?;
+    // 缺錢的話，挖回來的先賣掉再放箱子
+    if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
     dream(bot).await?;
     if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
@@ -36,7 +38,7 @@ pub async fn settle(bot: &Client) -> Try {
     let lack = tally(&build::todo_now(bot)?, &stock::with(&stock::bag(bot)?, &boxes::all())).2;
     if let Err(e) = kiln(bot, lack.get("glass").copied().unwrap_or(0)).await { println!("        熔爐：{e}"); }
     // 要去挖蓋東西的石頭，鎬要帶夠
-    if lack.keys().any(|k| k.contains("cobble")) && let Err(e) = craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32)].into()).await { println!("        石鎬沒帶夠：{e}"); }
+    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some()) && let Err(e) = craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32)].into()).await { println!("        石鎬沒帶夠：{e}"); }
     if let Some(table) = build::table() {
         go_to(bot, table).await?;
         if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {
@@ -170,7 +172,7 @@ impl Ledger {
         let have = stock::with(&stock::bag(bot)?, &self.boxes);
         let (left, ready, lack) = tally(&self.need, &have);
         // 背包滿了也不要把還缺的丟掉
-        *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).collect();
+        *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::short().is_some())).collect();
         self.lack = lack;
         let raw = |k: &str| self.lack.get(k).copied().unwrap_or(0) as u32;
         let glass = have.get("obsidian").copied().unwrap_or(0);
@@ -178,7 +180,7 @@ impl Ledger {
         Ok(Life {
             far, out: if home.is_some() { now - self.out.min(now) } else { 0 }, stay: 0,
             left, ready,
-            lack: [raw("oak_log"), raw("cobblestone") + raw("cobbled_deepslate"), if build::planned("地獄傳送門") { 0 } else { (crate::nether::FRAME - glass).max(0) as u32 }],
+            lack: [raw("oak_log"), raw("cobblestone") + raw("cobbled_deepslate") + if crate::coin::short().is_some() { crate::coin::HAUL as u32 } else { 0 }, if build::planned("地獄傳送門") { 0 } else { (crate::nether::FRAME - glass).max(0) as u32 }],
             meals: act::count(bot, &act::food())? as u32, wheat: n(ItemKind::Wheat)?, seeds: n(ItemKind::WheatSeeds)?,
             ripe: self.ripe, crops: self.crops, fresh, delve: miner.ready(bot, now, me)?, deep: miner.busy(now),
         })
@@ -197,8 +199,9 @@ fn tally(need: &[String], have: &Pile) -> (u32, u32, Pile) {
     ((sure.values().sum::<i32>() + some) as u32, ready as u32, lack)
 }
 impl Ledger {
-    /// 缺得比較多的那種石頭，和缺幾個
+    /// 缺得比較多的那種石頭，和缺幾個。缺錢的話去石頭那層，花崗岩和閃長岩都在那裡
     pub fn rock(&self) -> Option<(ItemKind, i32)> {
+        if crate::coin::short().is_some() { return Some((ItemKind::Cobblestone, crate::coin::HAUL.max(self.lack.get("cobblestone").copied().unwrap_or(0)))); }
         [("cobblestone", ItemKind::Cobblestone), ("cobbled_deepslate", ItemKind::CobbledDeepslate)].into_iter().filter_map(|(k, i)| Some((i, *self.lack.get(k)?))).max_by_key(|a| a.1)
     }
 }

@@ -92,6 +92,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/boxes.rs`：新家的分類箱，放東西和拿東西
 - `bot/src/stock.rs`：配方表，算出要拿什麼、先做什麼、還缺什麼原料
 - `bot/src/claim.rs`：自己畫領地，會花金幣
+- `bot/src/coin.rs`：買地的金幣不夠時，自己挖花崗岩和閃長岩來賣
 - `bot/src/build.rs`：量地、照設計圖蓋。用 `mc-bot menu` 的 `estate`（選下一樣，會自己畫領地花金幣）、`raise:秒數`（照圖蓋）、`make:東西=幾個`、`stone:幾個`、`slate:幾個`（到地底挖）這些指令
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，跟玩家聊天
 - `bot/src/light.rs`：地底太黑就插火把

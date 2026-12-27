@@ -9,7 +9,7 @@ const GAP: Duration = Duration::from_secs(90);
 static LAST: Mutex<Option<(Instant, Mood)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Mood { Start, Scared, Hurt, Won, Magic, Hungry, Made, Lost, Home, Robbed, Gone, Broken, Short, Rebuilt, Taller, Changed, Solid, Trapped }
+pub enum Mood { Start, Scared, Hurt, Won, Magic, Hungry, Made, Lost, Home, Robbed, Gone, Broken, Short, Rebuilt, Taller, Changed, Solid, Trapped, Poor }
 impl Mood {
     fn lines(self) -> &'static [&'static str] {
         match self {
@@ -25,6 +25,7 @@ impl Mood {
             Mood::Gone => &["【大喊】我的房子呢？！！整間不見了！！！我要蓋回來！！！", "【大喊】我家怎麼變成空地了啊啊啊！！！"],
             Mood::Broken => &["我家牆壁怎麼破了，誰弄的啦", "房子有洞，好冷，先補起來"],
             Mood::Short => &["想修房子，可是石頭不夠…再去挖一點"],
+            Mood::Poor => &["金幣不夠買地…去挖花崗岩來賣好了", "想買地，錢包空空的，先去賺錢"],
             Mood::Rebuilt => &["房子修好了，又有家了", "蓋好了，這次不要再弄壞喔"],
             Mood::Taller => &["【大喊】我家怎麼突然變這麼高？！！誰幫我加蓋的！！！", "【大喊】等等！！我的房子長高了？！我走錯家了嗎！！"],
             Mood::Changed => &["牆壁怎麼換材料了，這還是我家嗎", "外表變得不一樣了，誰裝潢的"],
@@ -66,6 +67,7 @@ fn feel(hp: f32, food: u32, night: bool, last: Option<Mood>) -> &'static str {
         Some(Mood::Gone) => "崩潰",
         Some(Mood::Broken) => "生氣",
         Some(Mood::Short) => "無奈",
+        Some(Mood::Poor) => "想賺大錢",
         Some(Mood::Rebuilt) => "安心",
         Some(Mood::Taller) => "嚇一跳",
         Some(Mood::Solid) => "無言",

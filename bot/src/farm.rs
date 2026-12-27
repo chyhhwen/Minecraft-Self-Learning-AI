@@ -71,7 +71,7 @@ fn parse(line: &str) -> Option<Farm> {
     let [x, y, z, east] = n[..] else { return None };
     Some(Farm { spot: BlockPos::new(x, y, z), east: east == 1 })
 }
-fn save(farms: &[Farm]) {
+pub fn save(farms: &[Farm]) {
     let text: String = farms.iter().map(|f| format!("{} {} {} {}\n", f.spot.x, f.spot.y, f.spot.z, f.east as i32)).collect();
     if let Err(e) = std::fs::write(FILE, text) { println!("        田的位置存不起來：{e}"); }
 }

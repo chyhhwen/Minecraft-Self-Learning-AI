@@ -1,8 +1,8 @@
-//! 自己畫領地：下一樣要蓋的東西超出領地，就把差的那幾塊地畫起來。一格 0.01 金幣，不夠就先不蓋。
+//! 自己畫領地：下一樣要蓋的東西超出領地，就把差的那幾塊地畫起來。一格 0.01 金幣，不夠就先去賺（coin.rs）。
 //! 畫好的領地記在 runs/claim.txt，一行一塊：西北角底下和東南角上面的 x y z
 use crate::act::Try;
-use azalea::{BlockPos, prelude::*};
-use std::{collections::BTreeSet, sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}}};
+use azalea::{BlockPos, Vec3, prelude::*};
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/claim.txt");
 /// 一塊領地，兩個角都算在裡面
@@ -18,62 +18,56 @@ fn read(s: &str) -> Vec<Area> { s.lines().filter_map(|l| l.split_whitespace().fi
 fn hull(all: &[At]) -> Area { all.iter().fold([i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN], |a, &(x, y, z)| [a[0].min(x), a[1].min(y), a[2].min(z), a[3].max(x), a[4].max(y), a[5].max(z)]) }
 fn both(a: &Area, b: &Area) -> Area { [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2]), a[3].max(b[3]), a[4].max(b[4]), a[5].max(b[5])] }
 fn meet(a: &Area, b: &Area) -> bool { (0..3).all(|k| a[k] <= b[k + 3] && b[k] <= a[k + 3]) }
-/// a 扣掉 b 以後剩下的，切成幾塊
-fn cut(a: Area, b: &Area) -> Vec<Area> {
+/// 伺服器規定一個人最多幾塊領地
+const LIMIT: usize = 10;
+/// 已經有 have 這幾塊，還要再畫哪幾塊才包得住 cells，不能跟自己的疊在一起。
+/// 先用最少的塊數包住全部，再一刀一刀切掉空的地方，每次切最省的一刀，切到 room 塊為止
+fn split(have: &[Area], cells: &[At], room: usize) -> Vec<Area> {
+    let need: Vec<At> = cells.iter().copied().filter(|&c| !have.iter().any(|a| has(a, c))).collect();
+    if need.is_empty() || room == 0 { return vec![]; }
+    let tight = |a: &Area| -> Option<Area> { let v: Vec<At> = need.iter().copied().filter(|&c| has(a, c)).collect(); (!v.is_empty()).then(|| hull(&v)) };
+    let mut best: Option<Vec<Area>> = None;
+    for order in [[2, 0, 1], [2, 1, 0], [0, 2, 1], [0, 1, 2], [1, 0, 2], [1, 2, 0]] {
+        let mut all = vec![hull(&need)];
+        for h in have { all = all.into_iter().flat_map(|p| cut_by(p, h, order)).filter_map(|p| tight(&p)).collect(); }
+        while all.len() < room {
+            let mut top: Option<(i32, usize, Area, Area)> = None;
+            for (i, a) in all.iter().enumerate() {
+                // 每一層最外面到哪裡，從兩頭累加，一次算完每一刀
+                let inside: Vec<At> = need.iter().copied().filter(|&c| has(a, c)).collect();
+                for k in 0..3 {
+                    let of = |c: &At| [c.0, c.1, c.2][k];
+                    let n = (a[k + 3] - a[k] + 1) as usize;
+                    let mut row: Vec<Option<Area>> = vec![None; n];
+                    for c in &inside { let r = &mut row[(of(c) - a[k]) as usize]; let one = hull(&[*c]); *r = Some(r.map_or(one, |o| both(&o, &one))); }
+                    let add = |x: Option<Area>, y: Option<Area>| match (x, y) { (Some(x), Some(y)) => Some(both(&x, &y)), (x, y) => x.or(y) };
+                    let mut low = vec![None; n]; let mut high = vec![None; n];
+                    for m in 0..n { low[m] = add(if m > 0 { low[m - 1] } else { None }, row[m]); }
+                    for m in (0..n).rev() { high[m] = add(if m + 1 < n { high[m + 1] } else { None }, row[m]); }
+                    for m in 1..n { if let (Some(x), Some(y)) = (low[m - 1], high[m]) { let save = size(a) - size(&x) - size(&y); if top.as_ref().is_none_or(|t| save > t.0) { top = Some((save, i, x, y)); } } }
+                }
+            }
+            let Some((save, i, x, y)) = top else { break };
+            if save <= 0 { break; }
+            all[i] = x; all.push(y);
+        }
+        if all.len() <= room && best.as_ref().is_none_or(|b| all.iter().map(size).sum::<i32>() < b.iter().map(size).sum::<i32>()) { best = Some(all); }
+    }
+    best.unwrap_or_default()
+}
+/// a 扣掉 b 以後剩下的，照 order 的順序切成幾塊
+fn cut_by(a: Area, b: &Area, order: [usize; 3]) -> Vec<Area> {
     if !meet(&a, b) { return vec![a]; }
     let (mut left, mut all) = (a, vec![]);
-    // 先切南北和東西，最後才切上下，這樣切出來的塊數少
-    for k in [2, 0, 1] {
+    for k in order {
         if left[k] < b[k] { let mut p = left; p[k + 3] = b[k] - 1; all.push(p); left[k] = b[k]; }
         if left[k + 3] > b[k + 3] { let mut p = left; p[k] = b[k + 3] + 1; all.push(p); left[k + 3] = b[k + 3]; }
     }
     all
 }
-/// 已經有 have 這幾塊領地，還要再畫哪幾塊才包得住 cells。畫的地不能跟自己的疊在一起
-pub fn more(have: &[Area], cells: &[At]) -> Vec<Area> {
-    let mut left: BTreeSet<At> = cells.iter().copied().filter(|&c| !have.iter().any(|a| has(a, c))).collect();
-    // 連在一起的算一堆
-    let mut all: Vec<Area> = vec![];
-    while let Some(first) = left.pop_first() {
-        let (mut group, mut n) = (vec![first], 0);
-        while n < group.len() {
-            let (x, y, z) = group[n];
-            n += 1;
-            for a in -2..=2 { for b in -2..=2 { for c in -2..=2 { if let Some(p) = left.take(&(x + a, y + b, z + c)) { group.push(p); } } } }
-        }
-        all.push(hull(&group));
-    }
-    // 合成一塊不會多花太多的就合起來，領地才不會太多塊
-    loop {
-        let mut best: Option<(i32, usize, usize, Area)> = None;
-        for i in 0..all.len() { for j in 0..i {
-            let one = both(&all[i], &all[j]);
-            let extra = cost(have, cells, &one) - cost(have, cells, &all[i]) - cost(have, cells, &all[j]);
-            if extra <= SPLIT && best.is_none_or(|(e, ..)| extra < e) { best = Some((extra, i, j, one)); }
-        } }
-        let Some((_, i, j, one)) = best else { break };
-        all.remove(i);
-        all[j] = one;
-    }
-    let mut done: Vec<Area> = vec![];
-    for a in all { let taken: Vec<Area> = have.iter().chain(&done).copied().collect(); done.extend(carve(&taken, cells, &a)); }
-    done
-}
-/// 多畫幾格以內寧可合成一塊
-const SPLIT: i32 = 6_000;
-/// a 扣掉已經有的，只留裡面真的有要蓋東西的，再縮到剛好
-fn carve(have: &[Area], cells: &[At], a: &Area) -> Vec<Area> {
-    let mut all = vec![*a];
-    for h in have { all = all.into_iter().flat_map(|p| cut(p, h)).collect(); }
-    all.into_iter().filter_map(|p| { let inside: Vec<At> = cells.iter().copied().filter(|&c| has(&p, c)).collect(); (!inside.is_empty()).then(|| hull(&inside)) }).collect()
-}
-fn cost(have: &[Area], cells: &[At], a: &Area) -> i32 { carve(have, cells, a).iter().map(size).sum() }
-
-/// 一格幾金幣，和一場最多花多少。整個帝國算起來大約 1,170
+/// 一格幾金幣
 const PRICE: f64 = 0.01;
-const MOST: f64 = 1_500.;
-/// 這場已經花了幾格，和沒畫成過一次就先不再試
-static SPENT: Mutex<i32> = Mutex::new(0);
+/// 沒畫成過一次，這場就先不再試。只是錢不夠的不算
 static OFF: AtomicBool = AtomicBool::new(false);
 
 /// 問伺服器的時候，把聊天裡的回答記下來
@@ -98,16 +92,47 @@ fn priced(said: &[String], cells: i32) -> bool { let want = cells as f64 * PRICE
 /// 伺服器說的就是這一塊嗎：兩個角的座標都要有
 fn described(said: &[String], a: &Area) -> bool { let all: Vec<f64> = said.iter().flat_map(|l| numbers(l)).collect(); a.iter().all(|&n| all.contains(&(n as f64))) }
 
-/// 畫一塊。先看是不是以前就畫好了；價錢對了才付錢；畫完再問一次，確定真的是自己要的那塊
+/// 面對 way（0 到 5 是西、下、北、東、上、南），下跟方向有關的指令
+async fn towards(bot: &Client, way: usize, what: &str) -> Try<Vec<String>> {
+    let mut d = [0.; 3];
+    d[way % 3] = if way < 3 { -10. } else { 10. };
+    crate::act::face(bot, bot.eye_position()? + Vec3::new(d[0], d[1], d[2])).await?;
+    bot.wait_ticks(5).await;
+    Ok(ask(bot, what).await)
+}
+/// 選好 a 這一塊，回傳伺服器說的座標和價錢。這個伺服器不能直接打座標：
+/// 先選腳下那一格，推到 a 裡面，再往六個方向拉到剛好。選取不用錢
+async fn select(bot: &Client, a: &Area) -> Try<Vec<String>> {
+    let me = crate::see::block_at(bot.position()?);
+    let mut at = [me.x, me.y, me.z];
+    ask(bot, "/res select 0 0 0").await;
+    for k in 0..3 {
+        let to = at[k].clamp(a[k], a[k + 3]);
+        if to != at[k] { towards(bot, if to < at[k] { k } else { k + 3 }, &format!("/res select shift {}", (to - at[k]).abs())).await?; }
+        at[k] = to;
+    }
+    for k in 0..3 {
+        if at[k] > a[k] { towards(bot, k, &format!("/res select expand {}", at[k] - a[k])).await?; }
+        if at[k] < a[k + 3] { towards(bot, k + 3, &format!("/res select expand {}", a[k + 3] - at[k])).await?; }
+    }
+    let mut said = ask(bot, "/res select coords").await;
+    said.extend(ask(bot, "/res select cost").await);
+    Ok(said)
+}
+/// 只選不買，看伺服器選的對不對
+pub async fn aim(bot: &Client, a: &Area) -> Try {
+    let said = select(bot, a).await?;
+    println!("  要選 {a:?}：座標{}，價錢{}", if described(&said, a) { "對" } else { "不對" }, if priced(&said, size(a)) { "對" } else { "不對" });
+    Ok(())
+}
+/// 畫一塊。先看是不是以前就畫好了；座標和價錢都對了才付錢；畫完再問一次，確定真的是自己要的那塊
 async fn draw(bot: &Client, a: &Area, name: &str) -> Try {
     if !described(&ask(bot, &format!("/res info {name}")).await, a) {
-        let [x, y, z, u, v, w] = a;
-        let mut said = ask(bot, &format!("/res select coords {x} {y} {z} {u} {v} {w}")).await;
-        said.extend(ask(bot, "/res select cost").await);
+        let said = select(bot, a).await?;
+        if !described(&said, a) { return Err("選到的不是要的那塊，先不付錢".into()); }
         if !priced(&said, size(a)) { return Err(format!("看不到價錢是 {:.2} 金幣，先不付錢", size(a) as f64 * PRICE).into()); }
         ask(bot, &format!("/res create {name}")).await;
         if !described(&ask(bot, &format!("/res info {name}")).await, a) { return Err("沒畫成，可能是金幣不夠，或跟別人的重疊".into()); }
-        *SPENT.lock().unwrap() += size(a);
     }
     let mut all = load();
     all.push(*a);
@@ -116,58 +141,60 @@ async fn draw(bot: &Client, a: &Area, name: &str) -> Try {
     crate::trace::mark(&format!("畫了一塊領地，{:.2} 金幣", size(a) as f64 * PRICE));
     Ok(())
 }
-/// 把 wide 這些格子都畫進領地。一次畫不了那麼大的話，至少把 least 畫好
-pub async fn cover(bot: &Client, from: BlockPos, wide: &[At], least: &[At]) -> Try {
+/// 整個帝國要畫的領地裡，蓋 cells 會用到、還沒畫的是哪幾塊。all 是帝國全部的格子
+fn wants(have: &[Area], all: &[At], cells: &[At]) -> Vec<Area> {
+    // 只看最早那塊來分，每次算出來才會一樣
+    let Some(first) = have.first() else { return vec![] };
+    split(std::slice::from_ref(first), all, LIMIT - 1).into_iter().filter(|a| !have.contains(a) && cells.iter().any(|&c| has(a, c))).collect()
+}
+/// 把 cells 這些格子畫進領地。all 是整個帝國，先一起分好，塊數才不會超過
+pub async fn cover(bot: &Client, from: BlockPos, all: &[At], cells: &[At]) -> Try {
     if OFF.load(Relaxed) { return Err("這場試過了，沒畫成".into()); }
     let real = |all: &[At]| all.iter().map(|&(x, y, z)| (x + from.x, y + from.y, z + from.z)).collect::<Vec<At>>();
-    let mut why = Ok(());
-    for cells in [real(wide), real(least)] {
-        let new = more(&load(), &cells);
-        let cost = new.iter().map(size).sum::<i32>();
-        println!("        要再畫 {} 塊領地，一共 {:.2} 金幣", new.len(), cost as f64 * PRICE);
-        why = async {
-            if (*SPENT.lock().unwrap() + cost) as f64 * PRICE > MOST { return Err(format!("一場最多花 {MOST} 金幣").into()); }
-            for a in new { let name = format!("estate{}", load().len() + 1); draw(bot, &a, &name).await?; }
-            Ok(())
-        }.await;
-        if let Err(e) = &why { println!("        {e}"); } else { return Ok(()); }
-    }
-    OFF.store(true, Relaxed);
-    why
+    let new = wants(&load(), &real(all), &real(cells));
+    let cost = new.iter().map(size).sum::<i32>();
+    println!("        要再畫 {} 塊領地，一共 {:.2} 金幣", new.len(), cost as f64 * PRICE);
+    if !new.is_empty() { crate::coin::enough(bot, cost as f64 * PRICE).await?; }
+    let did = async {
+        if load().len() + new.len() > LIMIT { return Err(format!("領地最多 {LIMIT} 塊").into()); }
+        for a in new { let name = format!("estate{}", load().len() + 1); draw(bot, &a, &name).await?; }
+        Ok(())
+    }.await;
+    if did.is_err() { OFF.store(true, Relaxed); }
+    did
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::estate::{self, Life, Part, Taste};
-    /// 一個時代一個時代畫：全部包得住、不會疊在一起，整個帝國的錢在上限以內
+    /// 照她蓋的順序一樣一樣畫：全部包得住、不會疊在一起、不超過 10 塊，錢也沒有變多
     #[test]
     fn claims_the_whole_empire() {
         for east in [true, false] {
             let t = Taste::new(2, east);
-            let (mut have, mut done, mut gold): (Vec<Area>, Vec<Part>, i32) = (vec![[28, -7, 25, 68, 11, 65]], vec![], 0);
-            for era in 0..4 {
-                while let Some((p, _)) = estate::wish(&t, &done, Life { food: 20, ..Default::default() }) { if p.era() > era { break; } done.push(p); }
+            let all: Vec<At> = estate::design(&t, &estate::PARTS).into_keys().collect();
+            let (mut have, mut done, mut era): (Vec<Area>, Vec<Part>, usize) = (vec![[28, -7, 25, 68, 11, 65]], vec![], 0);
+            while let Some((p, _)) = estate::wish(&t, &done, Life { food: 20, ..Default::default() }) {
+                if p.era() > era { era = p.era(); println!("{}以前：{} 塊，{:.2} 金幣", estate::ERAS[era], have.len(), have[1..].iter().map(size).sum::<i32>() as f64 * PRICE); }
+                done.push(p);
                 let cells: Vec<At> = estate::design(&t, &done).into_keys().collect();
-                let new = more(&have, &cells);
-                let n: i32 = new.iter().map(size).sum();
-                println!("{}：{} 塊，{:.2} 金幣", estate::ERAS[era], new.len(), n as f64 * PRICE);
-                gold += n;
-                for a in new { assert!(!have.iter().any(|b| meet(&a, b)), "{a:?} 疊在一起"); have.push(a); }
-                assert!(cells.iter().all(|&c| have.iter().any(|a| has(a, c))));
+                for a in wants(&have, &all, &cells) { assert!(!have.iter().any(|b| meet(&a, b)), "{a:?} 疊在一起"); have.push(a); }
+                assert!(cells.iter().all(|&c| have.iter().any(|a| has(a, c))), "{p:?} 沒包住");
             }
-            println!("一共 {} 塊，{:.2} 金幣", have.len() - 1, gold as f64 * PRICE);
-            assert!((gold as f64) * PRICE < MOST);
+            let gold = have[1..].iter().map(size).sum::<i32>() as f64 * PRICE;
+            println!("一共 {} 塊，再花 {gold:.2} 金幣", have.len());
+            assert!(have.len() <= LIMIT && gold < 1_300., "比上次算的貴很多");
         }
     }
     #[test]
     fn cuts_around_what_it_has() {
         let (a, b) = ([0, 0, 0, 9, 9, 9], [3, -1, 3, 5, 5, 5]);
-        let all = cut(a, &b);
+        let all = cut_by(a, &b, [2, 0, 1]);
         assert_eq!(all.iter().map(size).sum::<i32>(), 1000 - 3 * 6 * 3);
         for (i, p) in all.iter().enumerate() { assert!(!meet(p, &b) && all[..i].iter().all(|q| !meet(p, q))); }
-        assert_eq!(cut(a, &[20, 0, 0, 30, 9, 9]), [a]);
-        assert!(cut(b, &[-5, -5, -5, 20, 20, 20]).is_empty());
+        assert_eq!(cut_by(a, &[20, 0, 0, 30, 9, 9], [2, 0, 1]), [a]);
+        assert!(cut_by(b, &[-5, -5, -5, 20, 20, 20], [2, 0, 1]).is_empty());
     }
     /// 價錢或座標對不上就不付錢。各種寫法的數字都看得懂
     #[test]

@@ -19,6 +19,13 @@ const FLOOR: i32 = 8;
 /// 要帶幾塊補牆的方塊
 const BLOCKS: i32 = 48;
 const HOME: &str = "太危險，先回家";
+/// 精英怪這麼近就回家，隔著石頭也一樣，牠們的技能會穿牆
+const NEAR: f64 = 6.;
+/// 隔著石頭的精英怪這麼近，就換個方向挖，不要靠過去。
+/// 真的發生過：以前 10 格內有就回家，地底到處都是，1 分半就回來了
+const SHY: f64 = 10.;
+/// 一趟最多繞開幾次
+const DODGES: u32 = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Post { f: BlockPos, b: BlockPos, c: BlockPos, win: BlockPos, d: (i32, i32) }
@@ -67,13 +74,30 @@ fn view(at: impl Fn(BlockPos) -> Option<BlockState>, p: &Post) -> usize {
 enum Next { Post(Post, Vec<Move>), Go(Vec<Move>) }
 struct Mole { way: usize, bad: Vec<BlockPos> }
 impl Mole {
-    /// sound 是聽到怪物在哪裡
-    fn next(&mut self, at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, sound: Option<BlockPos>) -> Option<Next> {
+    /// 往離 foe 遠的那邊挖一段
+    fn away(&mut self, at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, foe: BlockPos) -> Option<Next> {
+        let d = me - foe;
+        let mut ways: Vec<usize> = (0..4).collect();
+        ways.sort_by_key(|&w| -(DIRS[w].0 * d.x + DIRS[w].1 * d.z));
+        self.bad.push(foe);
+        ways.into_iter().take(3).find_map(|w| {
+            let d = DIRS[w];
+            let path = go::seek(at, me, me, after(me, d, dig::LEG), |p| (p.x - me.x) * d.0 + (p.z - me.z) * d.1 >= dig::LEG && (p.y - me.y).abs() <= 4 && p.distance_squared_to(foe) > me.distance_squared_to(foe), &Rules { dig: WIDE, room: 12, cave: 30, mouth: 80, shun: &|at, p| nether::beside(at, p) })?;
+            self.way = w;
+            Some(Next::Go(path))
+        })
+    }
+    /// sound 是聽到怪物在哪裡，marks 是附近聽得到的怪物身體在哪裡
+    fn next(&mut self, at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, sound: Option<BlockPos>, marks: &[Vec3]) -> Option<Next> {
         let seek = |goal: BlockPos, wide: i32, done: &dyn Fn(BlockPos) -> bool| go::seek(at, me, me, goal, done, &Rules { dig: wide, room: 12, cave: 30, mouth: 80, shun: &|at, p| nether::beside(at, p) });
         let r = |n: i32| -n..=n;
         let mut near: Vec<BlockPos> = r(WIDE).flat_map(|x| r(8).flat_map(move |y| r(WIDE).map(move |z| me + BlockPos::new(x, y, z)))).filter(|p| p.y < 56 && !self.bad.iter().any(|b| nether::apart(*b, *p) <= 6 && (b.y - p.y).abs() <= 4)).collect();
         near.sort_by_key(|p| (p.distance_squared_to(sound.unwrap_or(me)), p.x, p.z));
-        let mut good: Vec<(usize, Post)> = near.into_iter().flat_map(|p| posts(at, p)).take(80).map(|p| (view(at, &p), p)).filter(|p| p.0 >= VIEW).collect();
+        let mut good: Vec<(usize, Post)> = near.into_iter().flat_map(|p| posts(at, p)).take(80).map(|p| (view(at, &p), p)).filter(|p| p.0 >= VIEW).map(|(n, p)| {
+            // 開了窗馬上就有得打的先去。真的發生過：只挑看得最廣的，守了兩分多鐘，怪物都在別的地方
+            let open = |q: BlockPos| if q == p.win || q == p.f.up(1) { Some(BlockState::AIR) } else { at(q) };
+            (n + 200 * marks.iter().filter(|m| RANGE.contains(&m.distance_to(eye(p.f))) && magic::clear(open, eye(p.f), **m)).count(), p)
+        }).collect();
         good.sort_by_key(|p| std::cmp::Reverse(p.0));
         // 看得最廣的先試，路上不能走進洞穴
         for (_, p) in good.into_iter().take(4) {
@@ -129,7 +153,7 @@ fn look(bot: &Client, p: &Post) -> azalea::Result<Look> {
     let all = foes(bot, eye(p.f))?;
     let sees = |f: &Foe| open && magic::clear(at, eye(p.f), f.body);
     // 精英怪的技能會穿牆，所以很近的不管看不看得到都算
-    let elite = all.iter().any(|f| f.elite && (f.far < 10. || f.far < act::HORDE && sees(f)));
+    let elite = all.iter().any(|f| f.elite && (f.far < NEAR || f.far < act::HORDE && sees(f)));
     let heard = all.iter().any(|f| !f.elite && f.kind != Kind::Creeper && f.far < EAR);
     let marks = all.into_iter().filter(|f| !f.elite && f.far < 32. && sees(f)).collect();
     Ok(Look { open, elite, heard, marks })
@@ -263,12 +287,20 @@ pub async fn trip(bot: &Client, fence: &Fence, minutes: u64) -> Try {
     let did = tokio::time::timeout(Duration::from_secs(minutes * 60 + 120), async {
         nether::down(bot, fence).await?;
         let mut mole = Mole { way: (begin.elapsed().subsec_nanos() % 4) as usize, bad: vec![] };
-        let mut fails = 0;
+        let (mut fails, mut dodges) = (0, 0);
         while Instant::now() < until {
             let me = see::block_at(bot.position()?);
-            if bot.health()? < *crate::MOST.lock().unwrap() * 0.8 || !act::elites(bot, 10.)?.is_empty() { return Err(HOME.into()); }
-            let sound = foes(bot, me.center())?.into_iter().find(|f| !f.elite && f.kind != Kind::Creeper && f.far < EAR).map(|f| see::block_at(f.body));
-            let next = { let world = chunks(bot)?; let at = |p| world.get_block_state(p); let built = nether::others(at, me, WIDE, fence); mole.next(|p| go::spare(at, fence, &built, p), me, sound) }.ok_or("四面都挖不過去")?;
+            if bot.health()? < *crate::MOST.lock().unwrap() * 0.8 { println!("        血剩 {:.1}", bot.health()?); return Err(HOME.into()); }
+            let elite = act::elites(bot, SHY)?.into_iter().min_by_key(|p| p.distance_squared_to(me));
+            if let Some(p) = elite {
+                let far = p.center().distance_to(me.center());
+                println!("        精英怪在 {} {} {}，{far:.1} 格", p.x, p.y, p.z);
+                dodges += 1;
+                if far < NEAR || dodges > DODGES { return Err(HOME.into()); }
+            }
+            let near: Vec<Vec3> = foes(bot, me.center())?.into_iter().filter(|f| !f.elite && f.kind != Kind::Creeper && f.far < EAR).map(|f| f.body).collect();
+            let sound = near.first().map(|&b| see::block_at(b));
+            let next = { let world = chunks(bot)?; let at = |p| world.get_block_state(p); let built = nether::others(at, me, WIDE, fence); let at = |p| go::spare(at, fence, &built, p); match elite { Some(foe) => mole.away(at, me, foe), None => mole.next(at, me, sound, &near) } }.ok_or("四面都挖不過去")?;
             let (path, post) = match next { Next::Post(p, path) => (path, Some(p)), Next::Go(path) => (path, None) };
             let to = path.last().map_or(me, |m| m.to);
             println!("        在 {} {} {}，挖到 {} {} {}{}{}", me.x, me.y, me.z, to.x, to.y, to.z, if sound.is_some() { "，聽到怪物" } else { "" }, if post.is_some() { "，當狩獵點" } else { "" });
@@ -313,7 +345,7 @@ mod tests {
     fn hides_beside_the_window() {
         let me = BlockPos::new(0, 24, 0);
         let mut m = Mole { way: 0, bad: vec![] };
-        let Some(Next::Post(p, path)) = m.next(cave, me, None) else { panic!("找得到") };
+        let Some(Next::Post(p, path)) = m.next(cave, me, None, &[]) else { panic!("找得到") };
         assert_eq!(path.last().unwrap().to, p.f);
         assert_eq!(dig::bare(cave, me, &path), 0);
         let at = dug(&p);
@@ -334,12 +366,31 @@ mod tests {
         let solid = |p: BlockPos| Some(if p.y >= 64 { BlockKind::Air } else { BlockKind::Stone }.into());
         let me = BlockPos::new(0, 40, 0);
         let mut m = Mole { way: 0, bad: vec![] };
-        let Some(Next::Go(path)) = m.next(solid, me, None) else { panic!() };
+        let Some(Next::Go(path)) = m.next(solid, me, None, &[]) else { panic!() };
         assert!(path.last().unwrap().to.y <= 32);
-        let Some(Next::Go(path)) = m.next(solid, me, Some(BlockPos::new(0, 40, -14))) else { panic!() };
+        let Some(Next::Go(path)) = m.next(solid, me, Some(BlockPos::new(0, 40, -14)), &[]) else { panic!() };
         assert!(path.last().unwrap().to.z <= -8, "往聲音那邊");
         let wet = |p: BlockPos| if p.x > 5 { Some(BlockKind::Lava.into()) } else { solid(p) };
         assert!((-9..9).flat_map(|z| (0..9).map(move |x| BlockPos::new(x, 40, z))).all(|p| posts(wet, p).is_empty()), "岩漿旁邊不開窗");
+    }
+    /// 隔著石頭有精英怪就往另一邊挖，每一步都離牠更遠；開窗就看得到怪物的地方先選
+    #[test]
+    fn digs_away_from_elites_and_picks_a_window_with_prey() {
+        let solid = |p: BlockPos| Some(if p.y >= 64 { BlockKind::Air } else { BlockKind::Stone }.into());
+        let me = BlockPos::new(0, 40, 0);
+        for foe in [BlockPos::new(8, 40, 0), BlockPos::new(-7, 42, 2), BlockPos::new(1, 38, -8)] {
+            let Some(Next::Go(path)) = (Mole { way: 0, bad: vec![] }).away(solid, me, foe) else { panic!("{foe:?}") };
+            let mut far = me.distance_squared_to(foe);
+            for m in &path { assert!(m.to.distance_squared_to(foe) >= far - 9, "{foe:?} {path:?}"); far = far.max(m.to.distance_squared_to(foe)); }
+            assert!(far > me.distance_squared_to(foe));
+        }
+        let me = BlockPos::new(0, 24, 0);
+        for z in [-6., 6.] {
+            let prey = Vec3::new(14., 20.9, z);
+            let mut m = Mole { way: 0, bad: vec![] };
+            let Some(Next::Post(p, _)) = m.next(cave, me, None, &[prey]) else { panic!("找得到") };
+            assert!(magic::clear(dug(&p), eye(p.f), prey), "看不到 {prey:?}：{p:?}");
+        }
     }
     /// 平常 30 分鐘去一次，沒去成早點再試，受重傷就隔久一點
     #[test]
@@ -377,7 +428,7 @@ mod tests {
             let mut dug: HashSet<BlockPos> = [me, me.up(1)].into();
             for step in 0..14 {
                 let begin = Instant::now();
-                let next = m.next(|p| if dug.contains(&p) { Some(BlockState::AIR) } else { world(p, n) }, me, None);
+                let next = m.next(|p| if dug.contains(&p) { Some(BlockState::AIR) } else { world(p, n) }, me, None, &[]);
                 slow = slow.max(begin.elapsed().as_millis());
                 match next {
                     Some(Next::Post(p, path)) => {
