@@ -118,6 +118,13 @@ impl Farmer {
 
     fn near(&self, me: BlockPos) -> impl Iterator<Item = Farm> { self.farms.iter().copied().filter(move |f| f.far(me) <= FAR && !self.bad.contains(&f.spot)) }
 
+    /// 全部的田一共種了幾株。還沒載入的不算
+    fn crops(&self, bot: &Client) -> azalea::Result<usize> {
+        let mut n = 0;
+        for &f in &self.farms { n += ages(bot, f)?.len(); }
+        Ok(n)
+    }
+
     /// 附近有種好的田，正在長。這時不用跑去找動物，走太遠小麥就不長了
     pub fn growing(&self, bot: &Client, me: BlockPos) -> azalea::Result<bool> {
         for f in self.near(me) { if ages(bot, f)?.len() >= BREAD as usize { return Ok(true); } }
@@ -134,7 +141,7 @@ impl Farmer {
         // 在地底就不為了種田爬上來，路上常常有怪物。真的發生過，爬到一半被打死
         if w.mouth.is_some() { return Ok(Next::Rest); }
         // 熟的夠做麵包就回去收；還有空位又有種子就補種
-        let (mut grows, mut crops) = (false, 0);
+        let mut grows = false;
         for f in self.near(me).collect::<Vec<_>>() {
             let ages = ages(bot, f)?;
             let ripe = ages.iter().filter(|&&a| a == 7).count() as i32;
@@ -144,12 +151,12 @@ impl Farmer {
                 return self.visit(bot, fence, me, f).await;
             }
             grows |= ages.len() >= BREAD as usize;
-            crops += ages.len();
         }
-        // 種子有剩，就去最近的那塊田旁邊再開一塊
-        // 有領地的話，離領地太遠就先不開
+        // 種子有剩，就去最近的那塊田旁邊再開一塊。有領地的話，回到領地附近才開。
+        // 真的發生過：只算離自己近的田，走遠一點就以為不夠，走回來又夠了，在家旁邊來回走了 1 分半
         let home = self.land.as_ref().is_none_or(|l| l.far(me) <= FAR);
-        if grows && home && self.wide && self.left > 0 && crops < CROPS && seeds >= SEEDS && self.hoe(bot) && let Some(f) = self.near(me).min_by_key(|f| f.far(me)) {
+        let here = self.land.as_ref().is_none_or(|l| l.far(me) <= LOOK);
+        if grows && here && self.wide && self.left > 0 && seeds >= SEEDS && self.hoe(bot) && self.crops(bot)? < CROPS && let Some(f) = self.near(me).min_by_key(|f| f.far(me)) {
             self.left -= 1;
             if self.land.is_none() && f.far(me) > 4 {
                 act::halt(bot, me).await?;

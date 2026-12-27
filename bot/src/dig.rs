@@ -1,0 +1,482 @@
+//! 從家旁邊往地底挖，找岩漿池做黑曜石。
+//! 整路都在石頭裡走，寧可多挖也不走進洞穴、不挖破洞穴的牆；破了就馬上補，走過的地方也堵起來，怪物才過不來。
+//! 不透視：岩漿露在空氣裡會冒泡，遊戲裡 16 格內都聽得到，聽到了才往那邊挖
+use crate::{act::{self, Try}, go::{self, Move, Rules, Way}, nether::{self, Bank, FRAME}, see::{self, Fence}};
+use azalea::{BlockPos, block::BlockState, prelude::*, registry::builtin::ItemKind};
+use mc_self_learn::world::{Block, DIRS};
+use std::{collections::HashMap, slice::from_ref};
+
+/// 腳站的高度。遊戲裡 y -55 以下的洞穴都裝滿岩漿，在這一層往前挖，池子剛好在腳下一格
+const LEVEL: i32 = -54;
+/// 幾格內聽得到岩漿冒泡
+const EAR: i32 = 16;
+/// 聽到幾格以上才去，太少的不夠做一個門
+const LOUD: i32 = 6;
+/// 一次挖幾格。挖完就讓外面看一下怪物、血和背包
+const LEG: i32 = 8;
+/// 挖開一格石頭算 4，走過洞穴一格算這麼多
+const CAVE: u32 = 30;
+/// 挖破洞穴的牆，每通一格算這麼多。用家附近的地形算過：不算的話一趟平均破 64 格，算 80 剩 0.2 格，時間差不多
+const MOUTH: u32 = 80;
+/// 看得到人的怪物在幾格內就停手，先把自己封起來
+const ALERT: f64 = 12.;
+/// 離現在的位置幾格以內可以挖
+const WIDE: i32 = 12;
+/// 一趟最多幾 tick，20 分鐘
+const LONG: u32 = 24_000;
+/// 洞口往下補幾層，之後才不會有人挖開地面就掉下去
+const LIDS: i32 = 4;
+/// 連續幾次沒做成就不挖了
+const FAILS: u32 = 6;
+
+/// 聽得到的岩漿裡最近的一池，和聽到幾格。bad 是去過不行的
+fn hear(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, bad: &[BlockPos]) -> Option<(BlockPos, i32)> {
+    let r = || -EAR..=EAR;
+    let mut all: Vec<BlockPos> = r().flat_map(|x| r().flat_map(move |y| r().map(move |z| me + BlockPos::new(x, y, z)))).filter(|p| p.distance_squared_to(me) <= EAR * EAR)
+        .filter(|&p| at(p).is_some_and(nether::source) && at(p.up(1)).is_some_and(|s| s.is_air()) && !bad.iter().any(|&b| nether::same(b, p))).collect();
+    all.sort_by_key(|p| (p.distance_squared_to(me), p.x, p.z));
+    all.iter().find_map(|&p| { let n = all.iter().filter(|q| q.y == p.y && nether::apart(**q, p) <= 6).count() as i32; (n >= LOUD).then_some((p, n)) })
+}
+
+/// 接下來要做的：照這條路挖、在這個岸邊做黑曜石，或四面都挖不過去
+enum Next { Go(Vec<Move>), Work(Bank), Stuck }
+
+/// 往地底挖一趟
+pub struct Trip { begin: u32, /** 上一段做完站在哪裡 */ at: BlockPos, /** 現在往哪邊挖，和上次挖得過去的是哪邊 */ way: usize, from: usize, /** 哪幾邊剛試過不行 */ tried: u8, fails: u32, pool: Option<BlockPos>, /** 還缺幾個黑曜石 */ need: i32, bad: Vec<BlockPos>, /** 挖到一半被怪物打斷的岸邊 */ again: Option<Bank>, /** 找好的路還沒走完的部分，和從哪裡接著走 */ rest: (BlockPos, Vec<Move>) }
+impl Trip {
+    /// way 是到了底下先往哪邊挖，pool 是已經知道的池子
+    pub fn new(begin: u32, at: BlockPos, way: usize, pool: Option<BlockPos>) -> Self { Trip { begin, at, way, from: way, tried: 0, fails: 0, pool, need: FRAME, bad: vec![], again: None, rest: (at, vec![]) } }
+    pub fn late(&self, now: u32) -> bool { now >= self.begin + LONG }
+    /// p 有精英怪：附近的池子不去了，也換一邊挖
+    pub fn avoid(&mut self, p: BlockPos) {
+        self.rest.1.clear();
+        if self.pool.is_some_and(|q| nether::apart(p, q) <= 24) { self.skip(); }
+        self.turn();
+    }
+    /// 這一池不要了
+    fn skip(&mut self) { self.bad.extend(self.pool.take()); }
+    /// 這邊不行，先換左右，最後才回頭。回傳還有沒有沒試過的
+    fn turn(&mut self) -> bool {
+        self.tried |= 1 << self.way;
+        let next = [self.from ^ 2, self.from ^ 3, self.from ^ 1].into_iter().find(|w| self.tried >> w & 1 == 0);
+        if let Some(w) = next { self.way = w; }
+        next.is_some()
+    }
+    /// at 是四周的世界，挖不得的地方要先換掉
+    fn next(&mut self, at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos) -> Next {
+        let seek = |goal: BlockPos, dig: i32, done: &dyn Fn(BlockPos) -> bool| go::seek(at, me, me, goal, done, &Rules { dig, room: LEG + 4, cave: CAVE, mouth: MOUTH, shun: &|at, p| nether::beside(at, p) });
+        if let Some(b) = self.again.take().filter(|b| b.stand == me) { return Next::Work(b); }
+        // 找好的路走完才找下一條。每走一段就重找的話，繞路繞到一半又會繞回來，模擬裡 96 趟有 15 趟這樣打轉到時間到
+        let (from, rest) = std::mem::replace(&mut self.rest, (me, vec![]));
+        let known = self.pool.is_some();
+        if self.pool.is_none() { self.pool = hear(at, me, &self.bad).map(|a| a.0); }
+        if from == me && !rest.is_empty() && known == self.pool.is_some() && sound(at, &rest) { return Next::Go(rest); }
+        if let Some(pool) = self.pool.filter(|p| nether::apart(me, *p) <= EAR && (me.y - p.y).abs() <= EAR) {
+            let all = nether::banks(at, pool, true);
+            let few = nether::LEAST.min(self.need).max(1); // 只差兩三個的話，小一點的岸邊也好
+            let most = all.iter().map(|a| a.0).max().unwrap_or(0).min(self.need.max(few));
+            // 先看挖得最多的岸邊。路上會通到洞穴的話，寧可去挖得少一點的
+            let mut best: Option<(usize, Vec<Move>)> = None;
+            for least in [most, few] {
+                let good: HashMap<BlockPos, Bank> = all.iter().filter(|a| a.0 >= least.max(few)).map(|a| (a.1.stand, a.1)).collect();
+                if let Some(b) = good.get(&me) { return Next::Work(*b); }
+                if let Some(path) = seek(pool.up(1), EAR * 2, &|p| good.contains_key(&p)) { let n = bare(at, me, &path); if best.as_ref().is_none_or(|b| n < b.0) { best = Some((n, path)); } }
+                if best.as_ref().is_some_and(|b| b.0 == 0) { break; }
+            }
+            if let Some((_, path)) = best { return Next::Go(path); }
+            self.skip();
+        }
+        // 先到那一層的高度，再往前挖
+        let deep = self.pool.map_or(LEVEL, |p| p.y + 1);
+        if me.y > deep {
+            let to = (me.y - LEG).max(deep);
+            if let Some(path) = seek(me.down(LEG), WIDE, &|p| p.y <= to) { return Next::Go(path); }
+        }
+        if let Some(p) = self.pool { let d = p - me; self.way = (0..4).max_by_key(|&w| DIRS[w].0 * d.x + DIRS[w].1 * d.z).unwrap(); }
+        let level = me.y.max(deep);
+        // 往這邊會碰到洞穴的話，也看看左右，挑最碰不到的
+        let mut best: Option<(usize, usize, Vec<Move>)> = None;
+        loop {
+            let (dx, dz) = DIRS[self.way];
+            let along = |p: BlockPos| (p.x - me.x) * dx + (p.z - me.z) * dz >= LEG;
+            let path = [0, LEG].into_iter().find_map(|off| seek(me + BlockPos::new(dx * LEG, 0, dz * LEG), WIDE, &|p| along(p) && (p.y - level).abs() <= off));
+            if let Some(path) = path { let n = bare(at, me, &path); if best.as_ref().is_none_or(|b| n < b.0) { best = Some((n, self.way, path)); } }
+            if best.as_ref().is_some_and(|b| b.0 == 0) || !self.turn() { break; }
+        }
+        let Some((_, way, path)) = best else { return Next::Stuck };
+        (self.way, self.from, self.tried) = (way, way, 1 << (way ^ 1));
+        Next::Go(path)
+    }
+    /// 做一小段。回傳還要不要繼續挖，want 是身上要有幾個黑曜石
+    pub async fn step(&mut self, bot: &Client, fence: &Fence, want: i32) -> Try<bool> {
+        let more = self.leg(bot, fence, want).await;
+        self.at = see::block_at(bot.position()?);
+        more
+    }
+    async fn leg(&mut self, bot: &Client, fence: &Fence, want: i32) -> Try<bool> {
+        let have = || act::count(bot, &vec![ItemKind::Obsidian].into());
+        let (me, had) = (see::block_at(bot.position()?), have()?);
+        if had >= want { return Ok(false); }
+        self.need = want - had;
+        // 一池挖完了，附近還有以前沒挖完的就先回去
+        if self.pool.is_none() && let Some(p) = nether::known(me, &self.bad) { println!("        回去挖 {} {} {} 那一池", p.x, p.y, p.z); self.pool = Some(p); self.rest.1.clear(); }
+        let knew = self.pool;
+        // 中途被傳送回家的話就算結束，不然會在家門口往下挖
+        if self.at.distance_squared_to(me) > 24 * 24 { return Err("已經不在地底了".into()); }
+        if act::count(bot, &ItemKind::WaterBucket.into())? == 0 { return Err("沒有水了".into()); }
+        let next = {
+            let world = bot.world()?;
+            let world = world.read();
+            let at = |p| world.get_block_state(p);
+            let built = nether::others(at, me, WIDE, fence);
+            self.next(|p| go::spare(at, fence, &built, p), me)
+        };
+        if let Some(p) = knew.filter(|p| self.pool != Some(*p)) { nether::spent(p); }
+        if let Some(p) = self.pool.filter(|p| knew != Some(*p)) { println!("        聽到岩漿冒泡的聲音，在 {} {} {} 附近", p.x, p.y, p.z); }
+        let did = match next {
+            Next::Stuck => return Err("四面都挖不過去".into()),
+            Next::Work(spot) => {
+                nether::note(spot.water.down(1)); // 中途被打斷的話，下一趟直接挖回來
+                // 真的發生過：挖到池子邊才發現背包滿了，撿不起來，還把池子當成挖完了
+                if had == 0 && act::full(bot)? { act::tidy(bot, self.way, me).await?; }
+                if had == 0 && act::full(bot)? { return Err("背包滿了，先回家放東西".into()); }
+                let did = nether::harvest(bot, fence, spot, want).await;
+                // 只是有怪物或受傷的話，等一下再來
+                self.again = did.as_ref().is_err_and(scary).then_some(spot);
+                if have()? == had && self.again.is_none() { println!("        這一池挖不到了，再找別的"); nether::forget(spot.water); self.skip(); }
+                did
+            }
+            Next::Go(path) => {
+                let leg = &path[..path.len().min(LEG as usize)];
+                let to = leg.last().map_or(me, |m| m.to);
+                println!("        在 {} {} {}，挖到 {} {} {}", me.x, me.y, me.z, to.x, to.y, to.z);
+                let did = tokio::select! { d = bore(bot, &path) => d, d = alarm(bot) => d };
+                act::press(bot, (None, false));
+                // 別人的領地挖不動，換一邊
+                if did.as_ref().is_err_and(|e| e.to_string() == act::DENIED) { self.turn(); }
+                if did.is_ok() { plug(bot, leg).await?; self.rest = (to, path[leg.len()..].to_vec()); }
+                did
+            }
+        };
+        let Err(e) = did else { self.fails = 0; return Ok(true) };
+        println!("        {e}");
+        self.fails += 1;
+        if scary(&e) { hide(bot).await?; }
+        if self.fails >= FAILS { Err(format!("連續 {FAILS} 次沒做成").into()) } else { Ok(true) }
+    }
+}
+/// 是因為有怪物或受傷才停的，不是做不到
+fn scary(e: &Box<dyn std::error::Error + Send + Sync>) -> bool { [act::DISTURBED, nether::WOUNDED].contains(&&*e.to_string()) }
+/// 被打，或附近有怪物看得到人，就結束。
+/// 真的發生過：第一隻苦力怕炸到以後還照原路挖，4 秒內又炸兩次，死了
+async fn alarm(bot: &Client) -> Try {
+    let hp = bot.health()?;
+    loop {
+        bot.wait_ticks(2).await;
+        if bot.health()? < hp - 0.9 { return Err(nether::WOUNDED.into()); }
+        if crate::magic::seen(bot)?.first().is_some_and(|f| f.0 <= ALERT) { return Err(act::DISTURBED.into()); }
+    }
+}
+/// 把四面和頭頂封起來，怪物來的那面先封，在裡面吃東西回血。封不住就傳送回家
+async fn hide(bot: &Client) -> Try {
+    let me = see::block_at(bot.position()?);
+    let d = crate::magic::seen(bot)?.first().map_or(me, |f| f.2) - me;
+    let (put, shut) = act::shell(bot, me, (0..4).max_by_key(|&w| DIRS[w].0 * d.x + DIRS[w].1 * d.z).unwrap()).await?;
+    println!("        把自己封起來，放了 {} 塊，{}，血 {:.1}", put.len(), if shut { "四面都堵住了" } else { "還有洞" }, bot.health()?);
+    if shut && act::mend(bot).await.is_ok() { return Ok(()); }
+    if go::retreat(bot).await? { return Err("躲不掉，傳送回家了".into()); }
+    Err("躲不掉，也不能傳送".into())
+}
+/// 這條路還能走：要挖的還在，其他的還空著，腳下是實的，旁邊沒有流出岩漿
+fn sound(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, path: &[Move]) -> bool {
+    let full = |p: BlockPos| at(p).is_some_and(|s| see::solid(s).is_some());
+    path.iter().all(|m| !nether::beside(at, m.to) && full(m.to.down(1)) && m.dig.iter().all(|&p| full(p)) && go::clear(at, &m.dig, |_| false).is_some()
+        && (m.way == Way::Down || [m.to, m.to.up(1)].iter().all(|p| m.dig.contains(p) || !full(*p))))
+}
+/// 照 path 走會暴露在洞穴裡幾次：挖破幾格牆，加上在洞穴裡走幾步
+fn bare(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, path: &[Move]) -> usize {
+    let mut from = me;
+    path.iter().map(|m| { let n = if m.way == Way::Walk && m.dig.is_empty() { 1 } else { go::mouths(&at, from, if m.way == Way::Down { from_ref(&m.to) } else { &m.dig }).len() }; from = m.to; n }).sum()
+}
+/// 做完 path 的第一步，身邊通到洞穴、要補起來的格子。後面要走的不補；本來就在洞穴裡走的也不補，快點走過去比較安全。
+/// 底下是岩漿的也不補：怪物走不過來，補了反而把等一下要用的岸邊堵住，模擬裡會在池子旁邊一直繞
+fn leaks(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, path: &[Move]) -> Vec<BlockPos> {
+    let [m, rest @ ..] = path else { return vec![] };
+    if m.way == Way::Walk && m.dig.is_empty() { return vec![]; }
+    let mut all = go::mouths(&at, from, &[&m.dig[..], &[m.to, m.to.up(1)]].concat());
+    let lava = |q: BlockPos| (1..8).map(|n| q.down(n)).find_map(|p| at(p).filter(|s| !s.is_air())).is_some_and(nether::source);
+    all.retain(|&q| !lava(q) && !rest.iter().any(|n| q == n.to || q == n.to.up(1)));
+    all
+}
+/// 照 path 挖 LEG 步，挖破洞穴的牆就馬上補
+async fn bore(bot: &Client, path: &[Move]) -> Try {
+    for (n, m) in path.iter().enumerate().take(LEG as usize) {
+        let from = see::block_at(bot.position()?);
+        let leaks = { let world = bot.world()?; let world = world.read(); leaks(|p| world.get_block_state(p), from, &path[n..]) };
+        go::tread(bot, from_ref(m), false).await?;
+        for p in leaks { act::stuff(bot, p).await?; }
+    }
+    Ok(())
+}
+/// 剛走完 path 的話，把身後堵起來：隧道裡很黑，不堵的話會生怪物，從後面走過來
+async fn plug(bot: &Client, path: &[Move]) -> Try {
+    let [.., a, b] = path else { return Ok(()) };
+    if b.way != Way::Walk || a.to.y != b.to.y { return Ok(()); }
+    for p in [a.to, a.to.up(1)] { act::stuff(bot, p).await?; }
+    Ok(())
+}
+
+/// 附近哪裡可以往下挖：露天的天然地面，底下 LEG 格都是乾的石頭和土，離蓋的東西 3 格以上。near 是要在哪裡附近，ok 是還要符合什麼
+pub fn hole(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, near: BlockPos, wide: i32, ok: impl Fn(BlockPos) -> bool) -> Option<BlockPos> {
+    let made = see::buildings(at, near, wide, &[]);
+    let clear = |p: BlockPos| at(p).is_some_and(|s| see::solid(s).is_none());
+    let mut all: Vec<BlockPos> = (-wide..=wide).flat_map(|x| (-wide..=wide).map(move |z| (x, z))).filter_map(|(x, z)| (-6..=6).rev().map(|y| near + BlockPos::new(x, y, z)).find(|&p| clear(p) && !clear(p.down(1)))).collect();
+    all.sort_by_key(|p| (p.distance_squared_to(near), p.x, p.z));
+    all.into_iter().filter(|&p| ok(p)).find(|&p| {
+        clear(p.up(1)) && clear(p.up(2)) && see::buried(at, p).is_none() && !made.iter().any(|&m| nether::apart(m, p) <= 3 && (m.y - p.y).abs() <= 6)
+            && (1..=LEG).all(|n| at(p.down(n)).and_then(see::solid).is_some_and(|b| matches!(b, Block::Dirt | Block::Stone)) && go::clear(at, &[p.down(n)], |_| false).is_some())
+    })
+}
+/// 從腳下往下挖，頭低過地面以後就把洞口補起來，補 LIDS 層
+pub async fn enter(bot: &Client) -> Try {
+    let top = see::block_at(bot.position()?);
+    let did = async {
+        for n in 1..=2 + LIDS {
+            act::sink(bot).await?;
+            if n > 2 { act::cap(bot).await?; }
+        }
+        Ok(())
+    }.await;
+    // 沒封好就爬出來，順便把洞填回去
+    if did.is_err() { for _ in 0..12 { if see::block_at(bot.position()?).y >= top.y { break; } act::up(bot).await?; } }
+    did
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azalea::{Vec3, core::position::{ChunkBlockPos, ChunkPos}, physics::collision::BlockWithShape, registry::builtin::BlockKind, world::{Chunk, ChunkStorage}};
+
+    /// 一塊地形，和之後改掉的方塊
+    struct Rock<'a> { base: &'a (dyn Fn(BlockPos) -> Option<BlockState> + Sync), put: HashMap<BlockPos, BlockState> }
+    impl Rock<'_> {
+        fn at(&self, p: BlockPos) -> Option<BlockState> { self.put.get(&p).copied().or_else(|| (self.base)(p)) }
+        fn is(&self, p: BlockPos, k: BlockKind) -> bool { self.at(p).is_some_and(|s| BlockKind::from(s) == k) }
+        fn set(&mut self, p: BlockPos, k: BlockKind) { self.put.insert(p, k.into()); }
+        /// 從 w 倒水：同一層流 7 格，水下面的岩漿變成黑曜石，底下是空的就流下去
+        fn pour(&mut self, w: BlockPos) {
+            let (mut todo, mut n) = (vec![w], 0);
+            let mut wet = std::collections::HashSet::from([w]);
+            while n <= 7 && !todo.is_empty() {
+                let mut next = vec![];
+                for p in std::mem::take(&mut todo) {
+                    if self.at(p.down(1)).is_some_and(nether::source) { self.set(p.down(1), BlockKind::Obsidian); }
+                    if self.at(p.down(1)).is_some_and(|s| s.is_air()) && p != w { continue; }
+                    for (x, z) in DIRS { let q = p + BlockPos::new(x, 0, z); if self.at(q).is_some_and(|s| s.is_air()) && wet.insert(q) { next.push(q); } }
+                }
+                (todo, n) = (next, n + 1);
+            }
+        }
+        /// 站在 w 蹲著，真的看得到又挖得到的黑曜石
+        fn seen(&self, w: BlockPos) -> Vec<BlockPos> {
+            let (mut chunks, mut keep) = (ChunkStorage::default(), vec![]);
+            for a in -1..=1 { for b in -1..=1 {
+                let (x, z) = ((w.x >> 4) + a, (w.z >> 4) + b);
+                let mut c = Chunk::default();
+                for y in -58..-48 { for i in 0..16 { for j in 0..16 { if let Some(s) = self.at(BlockPos::new(x * 16 + i, y + w.y + 54, z * 16 + j)) { c.set_block_state(&ChunkBlockPos::new(i as u8, y + w.y + 54, j as u8), s, -64); } } } }
+                keep.push(chunks.upsert(ChunkPos::new(x, z), c));
+            } }
+            let eye = w.center_bottom() + Vec3::new(0., 1.27, 0.);
+            (-3..=3).flat_map(|a: i32| (-3..=3).map(move |b: i32| (a, b))).filter(|(a, b)| (1..=10).contains(&(a * a + b * b))).map(|(a, b)| w + BlockPos::new(a, -1, b))
+                .filter(|&p| self.is(p, BlockKind::Obsidian) && act::sight(&chunks, eye, 4.5, p, false).is_some()).collect()
+        }
+    }
+    #[derive(Debug, Default, Clone)]
+    struct Told { got: i32, ticks: i32, stone: i32, cave: i32, /** 挖破了幾格洞穴的牆 */ mouths: i32, along: i32, asks: i32, slow: f64, slowest: f64, pools: Vec<(BlockPos, i32, usize, bool)>, end: String, deep: i32 }
+
+    /// 從 top 挖一趟，直到有 want 個黑曜石。每一步都檢查安不安全。自己補的鵝卵石看起來跟石頭一樣（見 go::spare）
+    fn trip(base: &(dyn Fn(BlockPos) -> Option<BlockState> + Sync), top: BlockPos, way: usize, want: i32) -> Told {
+        let mut r = Rock { base, put: HashMap::new() };
+        let (mut me, mut t, mut told) = (top, Trip::new(0, top, way, None), Told::default());
+        for n in 1..=2 + LIDS { me = top.down(n); r.set(me, BlockKind::Air); told.ticks += 16; }
+        for n in 1..=LIDS { r.set(top.down(n), BlockKind::Stone); told.ticks += 8; }
+        while !t.late(told.ticks as u32) {
+            let clock = std::time::Instant::now();
+            t.need = want - told.got;
+            let next = t.next(|p| r.at(p), me);
+            let took = clock.elapsed().as_secs_f64();
+            (told.asks, told.slow, told.slowest) = (told.asks + 1, told.slow + took, told.slowest.max(took));
+            match next {
+                Next::Stuck => { told.end = "挖不過去".into(); return told; }
+                Next::Go(path) => {
+                    let all = path;
+                    let path = &all[..all.len().min(LEG as usize)];
+                    for (n, m) in path.iter().enumerate() {
+                        let dig = if m.way == Way::Down { vec![m.to] } else { m.dig.clone() };
+                        if dig.is_empty() { told.cave += 1; }
+                        told.mouths += go::mouths(|p| r.at(p), me, &dig).len() as i32;
+                        let leaks = leaks(|p| r.at(p), me, &all[n..]);
+                        for p in dig {
+                            for q in [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)] { assert!(r.at(q).is_some_and(|s| azalea::block::fluid_state::FluidState::from(s).kind == azalea::block::fluid_state::FluidKind::Empty), "{p:?} 旁邊有水或岩漿"); }
+                            r.set(p, BlockKind::Air);
+                            (told.stone, told.ticks) = (told.stone + 1, told.ticks + if p.y < 0 { 20 } else { 16 });
+                        }
+                        if m.way == Way::Up { r.set(me, BlockKind::Stone); }
+                        assert!(r.at(m.to.down(1)).is_some_and(|s| see::solid(s).is_some_and(|b| b != Block::Water)), "{:?} 腳下不能站", m.to);
+                        assert!(!nether::beside(|p| r.at(p), m.to), "{:?} 旁邊有岩漿", m.to);
+                        for p in leaks { r.set(p, BlockKind::Stone); told.ticks += 8; }
+                        told.along += (m.way == Way::Walk) as i32;
+                        told.ticks += if m.way == Way::Walk { 8 } else { 3 };
+                        me = m.to;
+                    }
+                    if let [.., a, b] = path && b.way == Way::Walk && a.to.y == b.to.y { for p in [a.to, a.to.up(1)] { r.set(p, BlockKind::Stone); } told.ticks += 10; }
+                    t.rest = (me, all[path.len()..].to_vec());
+                }
+                Next::Work(b) => {
+                    assert_eq!(me, b.stand);
+                    let guess = nether::banks(|p| r.at(p), t.pool.unwrap(), true).iter().find(|a| a.1 == b).unwrap().0;
+                    for p in [b.water.up(1), b.water] { r.set(p, BlockKind::Air); }
+                    r.pour(b.water);
+                    let hot = (-2..=2).any(|x| (-2..=2).any(|z| (-1..=1).any(|y| { let p = b.water + BlockPos::new(x, y, z); r.at(p).is_none_or(nether::source) && !(y == -1 && r.at(p.up(1)).is_some_and(|s| s.is_collision_shape_full())) })));
+                    let seen = if hot { vec![] } else { r.seen(b.water) };
+                    let n = (seen.len() as i32).min(want - told.got);
+                    for p in &seen[..n as usize] { r.set(*p, BlockKind::Air); }
+                    told.pools.push((b.water, guess, seen.len(), hot));
+                    (told.got, told.ticks) = (told.got + n, told.ticks + 260 + n * 205);
+                    if told.got >= want { told.end = "夠了".into(); return told; }
+                    if n == 0 { t.skip(); }
+                }
+            }
+            told.deep = told.deep.min(me.y);
+        }
+        told.end = "太久".into();
+        told
+    }
+
+    /// 地面在 64，底下都是石頭。東邊 40 格外有個裝了岩漿的洞穴，家正下方也有一個空的大洞
+    fn plain(p: BlockPos) -> Option<BlockState> {
+        let hall = (34..50).contains(&p.x) && (-8..8).contains(&p.z) && (-59..-48).contains(&p.y);
+        let hollow = (-6..6).contains(&p.x) && (-6..6).contains(&p.z) && (10..24).contains(&p.y);
+        Some(if p.y >= 64 || hollow { BlockKind::Air } else if hall { if p.y < -54 { BlockKind::Lava } else { BlockKind::Air } } else if p.y < 0 { BlockKind::Deepslate } else { BlockKind::Stone }.into())
+    }
+    /// 從地面挖到做好 10 個黑曜石，每一步都安全（檢查寫在 trip 裡），也繞過底下的大洞，不走進去
+    #[test]
+    fn digs_all_the_way_to_the_lava() {
+        let east = (0..4).find(|&w| DIRS[w].0 == 1).unwrap();
+        let t = trip(&plain, BlockPos::new(0, 64, 0), east, 10);
+        assert_eq!((t.got, t.cave, t.mouths), (10, 0, 0), "{t:?}");
+        assert!(t.stone < 300 && t.deep >= -56, "{t:?}");
+    }
+    /// 直直往東的路旁邊就是一條長長的洞穴：繞開一格挖，不把牆挖破
+    #[test]
+    fn keeps_a_wall_between_the_tunnel_and_a_cave() {
+        let cave = |p: BlockPos| Some(if p.z == 1 && (-54..-50).contains(&p.y) && p.x > 2 { BlockKind::Air } else { BlockKind::Deepslate }.into());
+        let me = BlockPos::new(0, -54, 0);
+        let east = (0..4).find(|&w| DIRS[w].0 == 1).unwrap();
+        let Next::Go(path) = Trip::new(0, me, east, None).next(cave, me) else { panic!("挖得過去") };
+        let mut from = me;
+        for m in &path { assert_eq!(go::mouths(cave, from, &m.dig), [], "{:?}", m.to); from = m.to; }
+        assert!(from.x >= LEG && from.z < 0, "{from:?}");
+    }
+    /// 真的挖破了就補，腳邊的先補。人來的那邊和之後要走的不補
+    #[test]
+    fn patches_holes_into_a_cave() {
+        let p = |x, y, z| BlockPos::new(x, y, z);
+        let at = |q: BlockPos| Some(if q.z == 0 && (0..2).contains(&q.x) && (0..2).contains(&q.y) || q.z < 0 && q.y >= 0 { BlockKind::Air } else { BlockKind::Stone }.into());
+        let step = |x| Move { way: Way::Walk, dig: vec![p(x, 1, 0), p(x, 0, 0)], to: p(x, 0, 0) };
+        assert_eq!(leaks(at, p(1, 0, 0), &[step(2), step(3)]), [p(2, 0, -1), p(2, 1, -1)]);
+        let into = Move { way: Way::Walk, dig: vec![], to: p(2, 0, -1) };
+        assert_eq!(leaks(at, p(1, 0, 0), &[step(2), into.clone()]), [], "要走進去的");
+        assert_eq!(leaks(at, p(2, 0, 0), &[into]), [], "已經在洞穴裡走");
+        let pool = |q: BlockPos| if q.z < 0 && q.y == -1 { Some(BlockKind::Lava.into()) } else { at(q) };
+        assert_eq!(leaks(pool, p(1, 0, 0), &[step(2)]), [], "岩漿池上面");
+    }
+    /// 把自己封起來以後，四面都是自己放的鵝卵石：認得，挖得出去。別人放的就不挖
+    #[test]
+    fn digs_out_of_its_own_shell() {
+        let me = BlockPos::new(700, -54, 700); // 別的測試用不到的地方
+        let shell = |p: BlockPos| Some(if p == me || p == me.up(1) { BlockKind::Air } else if nether::apart(p, me) == 1 && (0..2).contains(&(p.y - me.y)) || p == me.up(2) { BlockKind::Cobblestone } else if p.y < me.y { BlockKind::Bedrock } else { BlockKind::Deepslate }.into());
+        let out = || Trip::new(0, me, 0, None).next(|p| go::spare(shell, &Fence::default(), &[], p), me);
+        assert!(matches!(out(), Next::Stuck), "不知道是誰放的");
+        for p in [me.up(2)].into_iter().chain((-1..=1).flat_map(|x| (-1..=1).flat_map(move |z| [0, 1].map(|y| me + BlockPos::new(x, y, z))))) { act::mark_own(p); }
+        assert!(matches!(out(), Next::Go(_)));
+    }
+    /// 做黑曜石做到一半被怪物打斷，還站在原地就接著做；走開了就重新找
+    #[test]
+    fn goes_back_to_the_same_bank() {
+        let spot = Bank { stand: BlockPos::new(0, -54, 0), water: BlockPos::new(1, -54, 0) };
+        for me in [spot.stand, BlockPos::new(3, -54, 0)] {
+            let mut t = Trip::new(0, me, 0, None);
+            t.again = Some(spot);
+            let next = t.next(plain, me);
+            assert!(matches!(next, Next::Work(b) if b == spot) == (me == spot.stand) && t.again.is_none());
+        }
+    }
+    /// 岩漿露在空氣裡才會冒泡：埋在石頭裡、太遠、太少的都聽不到，去過不行的不再去
+    #[test]
+    fn hears_only_bubbling_lava() {
+        let ear = |x: i32, bad: &[BlockPos]| hear(plain, BlockPos::new(x, -54, 0), bad);
+        assert_eq!((ear(10, &[]), ear(17, &[])), (None, None), "太遠，或只聽到一點點");
+        let (p, n) = ear(24, &[]).expect("10 格外聽得到");
+        assert!((p.x, p.y) == (34, -55) && n >= LOUD);
+        assert_eq!(ear(24, &[p]).map(|a| nether::same(a.0, p)), None, "去過不行的");
+        let shut = |p: BlockPos| plain(p).map(|s| if s.is_air() && p.y < 0 { BlockKind::Deepslate.into() } else { s });
+        assert_eq!(hear(shut, BlockPos::new(24, -54, 0), &[]), None, "埋在石頭裡沒有聲音");
+    }
+    /// 挖不過去先換左右，最後才回頭；四面都不行就說不行
+    #[test]
+    fn turns_before_going_back() {
+        let mut t = Trip::new(0, BlockPos::new(0, 0, 0), 0, None);
+        let ways: Vec<usize> = (0..3).map(|_| { assert!(t.turn()); t.way }).collect();
+        assert_eq!((ways[2], ways.contains(&0), t.turn()), (1, false, false));
+        let mut t = Trip::new(0, BlockPos::new(0, 0, 0), 0, Some(BlockPos::new(20, -55, 0)));
+        t.avoid(BlockPos::new(60, -55, 0));
+        assert!(t.pool.is_some(), "精英怪離池子很遠");
+        t.avoid(BlockPos::new(30, -55, 0));
+        assert!(t.pool.is_none() && t.bad.len() == 1, "池子旁邊有精英怪就不去");
+    }
+    /// 不在房子、水旁邊往下挖，也不挖在樹下和領地外面
+    #[test]
+    fn picks_a_clear_spot() {
+        let world = |p: BlockPos| if p.y == 64 && p.x.abs() <= 2 && p.z.abs() <= 2 { Some(BlockKind::OakPlanks.into()) } else if (60..64).contains(&p.y) && p.x > 7 { Some(BlockKind::Water.into()) } else { plain(p + BlockPos::new(100, 0, 0)) };
+        let p = hole(world, BlockPos::new(0, 65, 0), 12, |_| true).expect("有地方");
+        assert!(p.y == 64 && nether::apart(p, BlockPos::new(0, 64, 0)) > 5 && p.x < 7, "{p:?}");
+        assert!(hole(world, BlockPos::new(0, 65, 0), 12, |p| p.x > 6).is_none(), "只剩水邊");
+    }
+
+    /// 給我看用：ROCK=檔案 cargo test real_rock，在真的地形上從很多地方往四邊各挖一趟。
+    /// 檔案是一個區塊接一個區塊：x、z（各 4 位元組），再來是 y -64 到 90 每一格的方塊編號（各 2 位元組，先 x 再 z 再 y）
+    #[test]
+    fn real_rock() {
+        let Ok(file) = std::env::var("ROCK") else { return };
+        const TALL: usize = 155;
+        let all: HashMap<(i32, i32), Vec<BlockState>> = std::fs::read(file).unwrap().chunks(8 + TALL * 512).map(|c| {
+            let n = |i: usize| i32::from_le_bytes(c[i..i + 4].try_into().unwrap());
+            ((n(0), n(4)), c[8..].chunks(2).map(|b| BlockState::try_from(u16::from_le_bytes([b[0], b[1]]) as u32).unwrap()).collect())
+        }).collect();
+        let base = |p: BlockPos| if p.y > 90 { Some(BlockState::AIR) } else { all.get(&(p.x >> 4, p.z >> 4)).filter(|_| p.y >= -64).map(|c| c[(p.y + 64) as usize * 256 + ((p.z & 15) * 16 + (p.x & 15)) as usize]) };
+        let step = std::env::var("STEP").map_or(20, |n| n.parse().unwrap());
+        let home = BlockPos::new(-294, 64, -36);
+        let mut tops: Vec<BlockPos> = vec![];
+        let wide = std::env::var("WIDE").map_or(3, |n| n.parse().unwrap());
+        for a in -wide..=wide { for b in -wide..=wide {
+            let near = home + BlockPos::new(a * step, 0, b * step);
+            let near = (50..90).rev().map(|y| BlockPos::new(near.x, y, near.z)).find(|p| base(p.down(1)).is_some_and(|s| s.is_collision_shape_full())).unwrap_or(near);
+            match hole(base, near, 24, |_| true) { Some(p) if !tops.contains(&p) => tops.push(p), Some(_) => {} None => println!("{near:?} 附近沒有地方可以挖") }
+        } }
+        tops.truncate(std::env::var("MOST").map_or(99, |n| n.parse().unwrap()));
+        // 深暗之域有伏守者，和礦有多少（伺服器有防透視的話會多得不合理）
+        let mut kinds: HashMap<&str, usize> = HashMap::new();
+        for c in all.values() { for s in &c[..64 * 256] { let k = BlockKind::from(*s).to_str(); if k.contains("sculk") || k.ends_with("_ore") || k.contains("reinforced") { *kinds.entry(k).or_default() += 1; } } }
+        println!("y 0 以下，{} 個區塊：{kinds:?}", all.len());
+        println!("家旁邊會從哪裡挖：{:?}", crate::build::land().map(|l| hole(base, home, 24, |p| l.free(p))));
+        let begin = std::time::Instant::now();
+        let told = act::tests::share(tops.len() * 4, |n| trip(&base, tops[n / 4], n % 4, 10));
+        for (n, t) in told.iter().enumerate() { println!("{:?} 往 {:?} {}：黑曜石 {}，{:.1} 分，挖 {} 塊，橫的 {} 步，洞穴 {} 步，破 {} 格，最深 {}，池子 {:?}", tops[n / 4], DIRS[n % 4], t.end, t.got, t.ticks as f64 / 1200., t.stone, t.along, t.cave, t.mouths, t.deep, t.pools); }
+        let ok: Vec<&Told> = told.iter().filter(|t| t.got >= 10).collect();
+        let mut mins: Vec<f64> = ok.iter().map(|t| t.ticks as f64 / 1200.).collect();
+        mins.sort_by(f64::total_cmp);
+        println!("{} 趟成功 {} 趟，花 {:.1} 秒。成功的中位數 {:.1} 分，最久 {:.1} 分；平均走過洞穴 {:.1} 步，挖破洞穴的牆 {:.1} 格，{} 趟完全沒破", told.len(), ok.len(), begin.elapsed().as_secs_f64(), mins.get(mins.len() / 2).unwrap_or(&0.), mins.last().unwrap_or(&0.), told.iter().map(|t| t.cave).sum::<i32>() as f64 / told.len() as f64, told.iter().map(|t| t.mouths).sum::<i32>() as f64 / told.len() as f64, told.iter().filter(|t| t.mouths == 0).count());
+        println!("找路 {} 次，平均 {:.0} 毫秒，最久 {:.0} 毫秒", told.iter().map(|t| t.asks).sum::<i32>(), told.iter().map(|t| t.slow).sum::<f64>() * 1000. / told.iter().map(|t| t.asks).sum::<i32>() as f64, told.iter().map(|t| t.slowest).fold(0., f64::max) * 1000.);
+    }
+}

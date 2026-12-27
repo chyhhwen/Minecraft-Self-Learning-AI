@@ -2,7 +2,7 @@
 use crate::see::{self, Fence};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::bot::direction_looking_at;
-use azalea::container::handle::ContainerHandle;
+use azalea::container::handle::{ContainerHandle, ContainerHandleRef};
 use azalea::core::direction::Direction;
 use azalea::ecs::query::With;
 use azalea::entity::{LookDirection, metadata::{Item, ItemItem}};
@@ -18,6 +18,7 @@ use azalea::registry::{HolderSet, builtin::{Attribute, MenuKind, MobEffect, Poti
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, EntityRef, SprintDirection, Vec3, WalkDirection};
 use mc_self_learn::world::*;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 pub type Try<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -30,6 +31,8 @@ pub struct Fail { pub why: String, pub shut: Option<BlockPos> }
 const YAW: [f32; 4] = [180., 0., 90., -90.];
 const AXES: [ItemKind; 4] = [ItemKind::DiamondAxe, ItemKind::IronAxe, ItemKind::StoneAxe, ItemKind::WoodenAxe];
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
+/// y 0 以下的石頭很硬，或沒有別的鎬了，鑽石鎬還能用這麼多次以上才拿來挖，不然留著挖黑曜石
+pub const KEEP: u32 = 400;
 
 /// 拿著這個一秒能打多少傷害。看的是伺服器寫在東西上的數字，因為商店賣的木劍可能比鐵劍還強。空手是 2，鐵劍是 9.6
 fn power(i: &impl ItemComponentsExt) -> f64 {
@@ -222,12 +225,13 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
     Ok(n)
 }
 
-/// 背包快滿的時候可以丟掉哪幾格：用不到的石頭和雜物，還有留夠了以後多的鵝卵石和土。不在名單上的都不丟
-fn rubbish(slots: &[(ItemKind, i32)]) -> Vec<usize> {
+/// 背包快滿的時候可以丟掉哪幾格：用不到的石頭和雜物，還有留夠了以後多的鵝卵石和土。不在名單上的都不丟。
+/// 每格是什麼、幾個、有沒有自己的名字。有名字的是伺服器的特殊東西，用打火石、羽毛、腐肉當外觀，不能丟
+fn rubbish(slots: &[(ItemKind, i32, bool)]) -> Vec<usize> {
     use ItemKind::*;
     if slots.iter().filter(|s| s.1 == 0).count() >= ROOM { return vec![]; }
     let (mut stone, mut soil, mut path, mut flint) = (0, 0, 0, 0);
-    slots.iter().enumerate().filter(|&(_, &(k, n))| n > 0 && match see::item(k) {
+    slots.iter().enumerate().filter(|&(_, &(k, n, named))| n > 0 && !named && match see::item(k) {
         Some(COBBLE) => { stone += n; stone - n >= 128 }
         Some(DIRT) => { soil += n; soil - n >= 64 }
         _ if k == Andesite => { path += n; path - n >= 64 } // 石頭路要用安山岩
@@ -239,17 +243,58 @@ fn rubbish(slots: &[(ItemKind, i32)]) -> Vec<usize> {
 /// 背包至少要空幾格，不然合成和撿東西都會失敗
 const ROOM: usize = 4;
 
-/// 背包快滿了就把垃圾往背後丟，回傳丟了哪幾種
-pub async fn tidy(bot: &Client, w: &World, me: BlockPos) -> Try<Vec<&'static str>> {
+/// 伺服器的垃圾桶打不開的話，到這個 tick 以前先不要再試
+static SHUT: AtomicU32 = AtomicU32::new(0);
+/// 用 /trash 打開伺服器的垃圾桶，把背包的這幾格放進去再關掉。東西會永遠消失，不會像丟在地上又撿回來。
+/// 回傳有沒有放進去：剛打過架，或帳號沒有權限就打不開
+pub async fn bin(bot: &Client, junk: &[(usize, ItemKind)]) -> Try<bool> {
+    let now = crate::TICKS.load(Relaxed);
+    if now < SHUT.load(Relaxed) { return Ok(false); }
+    bot.chat("/trash");
+    let mut open = None;
+    for _ in 0..30 {
+        bot.wait_ticks(1).await;
+        if let Ok(o) = bot.get_container() && o.id() != 0 { open = Some(o); break; }
+    }
+    let Some(open) = open else { SHUT.store(now + 1200, Relaxed); return Ok(false) };
+    let did = fill(bot, &open, junk).await;
+    open.send_close();
+    for _ in 0..20 { bot.wait_ticks(1).await; if bot.get_container().is_ok_and(|o| o.id() == 0) { break; } }
+    did
+}
+async fn fill(bot: &Client, open: &ContainerHandleRef, junk: &[(usize, ItemKind)]) -> Try<bool> {
+    bot.wait_ticks(5).await; // 等裡面的東西送來
+    let menu = open.menu()?;
+    let (size, first) = (menu.slots().len() - 36, *menu.player_slots_range().start());
+    let inside = |menu: &Menu| -> Vec<(usize, ItemKind)> { (0..size).filter_map(|i| menu.slot(i).filter(|s| s.is_present()).map(|s| (i, s.kind()))).collect() };
+    // 垃圾桶剛打開是空的。有東西就不是垃圾桶，或是有按鈕，不要亂放
+    if !inside(&menu).is_empty() { return Err("打開的不是空的垃圾桶".into()); }
+    for &(i, k) in junk.iter().take(size) {
+        if menu.slot(first + i).is_none_or(|s| s.kind() != k) { return Err("背包的位置對不上，不丟".into()); }
+        open.shift_click(first + i);
+        bot.wait_ticks(2).await;
+    }
+    bot.wait_ticks(10).await;
+    // 關掉就拿不回來了，不該在裡面的先拿回來
+    for (i, k) in inside(&open.menu()?) { if !junk.iter().any(|j| j.1 == k) { println!("        {} 不是垃圾，拿回來", k.to_str()); open.shift_click(i); bot.wait_ticks(2).await; } }
+    Ok(!inside(&open.menu()?).is_empty())
+}
+
+/// 背包一格都不空，撿不了新的東西
+pub fn full(bot: &Client) -> azalea::Result<bool> { let m = bot.menu()?; Ok(m.player_slots_range().all(|i| m.slot(i).is_some_and(|s| s.is_present()))) }
+/// 背包快滿了就把垃圾丟進伺服器的垃圾桶，打不開就往 dir 的背後丟。回傳丟了哪幾種
+pub async fn tidy(bot: &Client, dir: usize, me: BlockPos) -> Try<Vec<&'static str>> {
     let menu = bot.menu()?;
     let slots: Vec<usize> = menu.player_slots_range().collect();
-    let junk = rubbish(&slots.iter().map(|&i| menu.slot(i).map_or((ItemKind::Air, 0), |s| (s.kind(), s.count()))).collect::<Vec<_>>());
+    let junk = rubbish(&slots.iter().map(|&i| menu.slot(i).map_or((ItemKind::Air, 0, false), |s| (s.kind(), s.count(), crate::menu::title(s).is_some()))).collect::<Vec<_>>());
     if junk.is_empty() { return Ok(vec![]); }
     halt(bot, me).await?;
+    let what: Vec<(usize, ItemKind)> = junk.iter().filter_map(|&n| menu.slot(slots[n]).map(|s| (n, s.kind()))).collect();
+    let names = what.iter().map(|a| a.1.to_str().trim_start_matches("minecraft:")).collect();
+    match bin(bot, &what).await { Ok(true) => { println!("        丟進伺服器的垃圾桶"); return Ok(names); } Ok(false) => {} Err(e) => println!("        垃圾桶：{e}") }
     let now = bot.direction()?;
-    bot.set_direction(YAW[w.dir] + 180., -20.);
+    bot.set_direction(YAW[dir] + 180., -20.);
     bot.wait_ticks(2).await;
-    let names = junk.iter().filter_map(|&n| menu.slot(slots[n])).map(|s| s.kind().to_str().trim_start_matches("minecraft:")).collect();
     let bag = bot.open_inventory()?;
     for n in junk { bag.click(ThrowClick::All { slot: slots[n] as u16 }); }
     bot.wait_ticks(5).await;
@@ -525,18 +570,21 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
         if aim(bot, at, false)?.is_some() { break; }
         let eye = bot.eye_position()?;
         let Some(plant) = veil(&bot.world()?.read().chunks, eye, at) else { break };
-        face(bot, plant.center_bottom()).await?;
+        face(bot, aim(bot, plant, false)?.unwrap_or(plant.center_bottom())).await?;
         bot.start_mining(plant);
         for _ in 0..10 {
             bot.wait_ticks(1).await;
             if block(bot, plant)?.is_air() { break; }
         }
     }
-    let point = aim(bot, at, false)?.ok_or("看不到那個方塊")?;
+    let point = aim(bot, at, false)?.ok_or(UNSEEN)?;
     let before = block(bot, at)?;
     // 石頭和礦拿最好的鎬，木頭拿斧頭；土不要用鎬，會白白磨損
     if BlockKind::from(before) == BlockKind::Obsidian { bot.hold(ItemKind::DiamondPickaxe)?; } // 鐵鎬挖黑曜石什麼都不會掉，鑽石鎬只留著挖這個
-    else if stony(before) { PICKS.iter().any(|&p| bot.hold(p).is_ok()); }
+    else if stony(before) {
+        let gem = || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > KEEP) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
+        let _ = at.y < 0 && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem();
+    }
     else if BlockKind::from(before).to_str().ends_with("_log") { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     face(bot, point).await?;
     let hp = bot.health()?;
@@ -547,23 +595,33 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
         bot.wait_ticks(1).await;
         t += 1;
         // 要挖很久的話，被打或怪物靠過來就先停。很快就挖好的不停，挖洞躲怪物才來得及
-        if t > 20 && (bot.health()? < hp || close(bot)?.is_some()) { return Err(DISTURBED.into()); }
+        if t > 20 && (bot.health()? < hp || close(bot)?.is_some() || bomb(bot)?) { return Err(DISTURBED.into()); }
     }
     bot.wait_ticks(4).await; // 伺服器不同意的話，方塊會變回來
     if block(bot, at)? == before { Err(DENIED.into()) } else { Ok(()) }
 }
 
-/// 往腳下挖一格，掉下去站好
+/// 往腳下挖一格，掉下去站好，再等一下撿東西
 pub async fn down(bot: &Client) -> Try {
+    sink(bot).await?;
+    bot.wait_ticks(10).await; // 東西剛掉的時候撿不起來
+    Ok(())
+}
+/// 往腳下挖一格，掉下去站好
+pub async fn sink(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     walk(bot, at).await?; // 站在正中央才掉得下去
     break_block(bot, at.down(1)).await?;
     while !bot.physics()?.on_ground() || see::block_at(bot.position()?).y >= at.y { bot.wait_ticks(1).await; }
-    bot.wait_ticks(10).await; // 東西剛掉的時候撿不起來
     Ok(())
 }
 
 /// 拿著要墊的東西，跟迷你世界一樣先用土
+/// 這次連線自己放過的土和鵝卵石在哪裡，之後才知道可以挖開
+static OWN: std::sync::Mutex<std::collections::BTreeSet<(i32, i32, i32)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+pub fn mark_own(p: BlockPos) { OWN.lock().unwrap().insert((p.x, p.y, p.z)); }
+/// p 這塊鵝卵石是自己放的
+pub fn own(p: BlockPos, s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Cobblestone | BlockKind::CobbledDeepslate | BlockKind::Blackstone) && OWN.lock().unwrap().contains(&(p.x, p.y, p.z)) }
 fn hold_fill(bot: &Client) -> Try {
     if bot.hold(dirt()).is_err() { bot.hold(items::STONE_TOOL_MATERIALS)?; }
     Ok(())
@@ -571,7 +629,7 @@ fn hold_fill(bot: &Client) -> Try {
 pub fn dirt() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt].into() }
 
 /// 封住頭頂：貼著旁邊的牆，在頭上那格放一塊
-async fn cap(bot: &Client) -> Try {
+pub async fn cap(bot: &Client) -> Try {
     let me = see::block_at(bot.position()?);
     walk(bot, me).await?;
     let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
@@ -581,7 +639,7 @@ async fn cap(bot: &Client) -> Try {
     bot.block_interact(wall);
     for _ in 0..20 {
         bot.wait_ticks(1).await;
-        if see::solid(block(bot, me.up(2))?).is_some() { return Ok(()); }
+        if see::solid(block(bot, me.up(2))?).is_some() { mark_own(me.up(2)); return Ok(()); }
     }
     Err("伺服器沒讓它封起來".into())
 }
@@ -643,13 +701,14 @@ pub async fn up(bot: &Client) -> Try {
     bot.block_interact(at.down(1));
     bot.set_jumping(false);
     while !bot.physics()?.on_ground() { bot.wait_ticks(1).await; }
-    if see::block_at(bot.position()?).y > at.y { Ok(()) } else { Err("伺服器沒讓它墊上去".into()) }
+    if see::block_at(bot.position()?).y > at.y { mark_own(at); Ok(()) } else { Err("伺服器沒讓它墊上去".into()) }
 }
 /// 腳離開那一格了，放方塊才不會卡到自己
 fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }
 
 /// 方塊變回來了，多半是受保護的地方
 pub const DENIED: &str = "伺服器沒讓它挖掉";
+pub const UNSEEN: &str = "看不到那個方塊";
 /// 挖到一半有怪物，不是那一格的問題
 pub const DISTURBED: &str = "有怪物，先不挖";
 
@@ -691,6 +750,8 @@ fn fills(cell: BlockPos, feet: Vec3, width: f64, height: f64) -> bool {
 pub fn plugged(bot: &Client, me: BlockPos) -> azalea::Result<bool> {
     Ok(see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(me.up(2), p, d.width as f64, d.height as f64))))
 }
+/// 看得到人的苦力怕在 8 格內。站著慢慢挖的話，牠走過來就炸了
+fn bomb(bot: &Client) -> azalea::Result<bool> { Ok(crate::magic::seen(bot)?.iter().any(|f| f.3 == Kind::Creeper && f.0 < 8.)) }
 /// 6 格內有苦力怕，不能站著不動
 pub fn creeper(bot: &Client) -> azalea::Result<bool> {
     let me = bot.position()?;
@@ -710,28 +771,27 @@ fn sides(me: BlockPos, first: usize) -> Vec<BlockPos> {
     all.push(me.up(2));
     all
 }
+/// 在 at 放一塊土或鵝卵石。已經有東西，或怪物站在那裡就不放。回傳有沒有放成
+pub async fn stuff(bot: &Client, at: BlockPos) -> Try<bool> {
+    let hard = || -> azalea::Result<bool> { Ok(!block(bot, at)?.is_collision_shape_empty()) };
+    if hard()? || see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(at, p, d.width as f64, d.height as f64))) { return Ok(false); }
+    let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
+    let Some((wall, point)) = grip(&bot.world()?.read().chunks, eye, reach, at) else { return Ok(false) };
+    hold_fill(bot)?;
+    face(bot, point).await?;
+    bot.block_interact(wall);
+    for _ in 0..8 { bot.wait_ticks(1).await; if hard()? { mark_own(at); return Ok(true); } }
+    Ok(false)
+}
 /// 用土或鵝卵石把自己圍起來，怪物來的那面先堵。回傳放了哪些，和四面是不是都堵住了。
 /// 頭頂旁邊沒有東西可以貼的話就空著，牆有兩格高，怪物爬不進來
 pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPos>, bool)> {
     let _ = tokio::time::timeout(Duration::from_secs(1), walk(bot, me)).await;
     press(bot, (None, false));
-    let hard = |p| -> azalea::Result<bool> { Ok(!block(bot, p)?.is_collision_shape_empty()) };
     let mut put = vec![];
-    for at in sides(me, first) {
-        if hard(at)? { continue; }
-        if see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(at, p, d.width as f64, d.height as f64))) { continue; }
-        let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
-        let Some((wall, point)) = grip(&bot.world()?.read().chunks, eye, reach, at) else { continue };
-        hold_fill(bot)?;
-        face(bot, point).await?;
-        bot.block_interact(wall);
-        for _ in 0..8 {
-            bot.wait_ticks(1).await;
-            if hard(at)? { put.push(at); break; }
-        }
-    }
+    for at in sides(me, first) { if stuff(bot, at).await? { put.push(at); } }
     let mut shut = true;
-    for at in &sides(me, first)[..8] { shut &= hard(*at)?; }
+    for at in &sides(me, first)[..8] { shut &= !block(bot, *at)?.is_collision_shape_empty(); }
     Ok((put, shut))
 }
 /// 一次掉這麼多才是被打。中毒一次只掉 1 滴，不能因為這樣就跑出去：真的發生過，牆圍好了，自己挖開走出去被打死
@@ -753,6 +813,11 @@ pub async fn mend(bot: &Client) -> Try {
 }
 /// 精英怪多近就要躲
 pub const WARY: f64 = 20.;
+/// 出門找東西的時候，精英怪還在這麼遠以外就繞開，再近就逃
+pub const CLOSE: f64 = 14.;
+/// 這麼近有過得來的精英怪，就不用魔法打任何怪物，牠們 30 格內都會追過來。
+/// 真的發生過：隔著 19 格打一隻，旁邊 18 隻一起追來；打起來以後不能傳送，被追了 50 格打死
+pub const HORDE: f64 = 32.;
 /// 裝備齊、血夠、會用魔法，附近也沒有過得來的精英怪：普通怪物打得贏，不用看到就躲
 pub fn bold(bot: &Client) -> azalea::Result<bool> {
     Ok(bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && bot.hunger()?.food >= 12 && crate::magic::learned() && lacks(bot)?.is_empty() && menace(bot, 24.)?.is_empty())
@@ -1229,14 +1294,18 @@ pub fn aim(bot: &Client, at: BlockPos, top: bool) -> azalea::Result<Option<Vec3>
     Ok(sight(&bot.world()?.read().chunks, eye, reach, at, top))
 }
 
-/// 一個方塊可以看的點：正中央和六個面
-fn spots(at: BlockPos) -> [Vec3; 7] {
-    let (c, h) = (at.center(), 0.49);
-    [c, c.up(h), c.north(h), c.south(h), c.east(h), c.west(h), c.down(h)]
+/// 一個方塊可以看的點：照它真正的形狀，每一塊的正中央和六個面。
+/// 真的發生過：落葉只有一小片，看格子正中央會看到底下的土，那塊田就一直種不成
+fn spots(chunks: &ChunkStorage, at: BlockPos) -> Vec<Vec3> {
+    let points = |c: Vec3, x: f64, y: f64, z: f64| [c, c.up(y), c.north(z), c.south(z), c.east(x), c.west(x), c.down(y)];
+    let shape = chunks.get_block_state(at).map(|s| s.outline_shape(at).to_aabbs()).unwrap_or_default();
+    if shape.is_empty() { return points(at.center(), 0.49, 0.49, 0.49).into(); }
+    let low = Vec3::new(at.x as f64, at.y as f64, at.z as f64);
+    shape.iter().flat_map(|b| { let half = (b.max - b.min) * 0.49; points(low + b.get_center(), half.x, half.y, half.z) }).collect()
 }
 /// 從 eye 看 at 的正中央和六個面，哪一點沒被擋住
 pub fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bool) -> Option<Vec3> {
-    spots(at).into_iter().find(|&p| {
+    spots(chunks, at).into_iter().find(|&p| {
         let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
         !hit.miss && hit.block_pos == at && (!top || hit.direction == Direction::Up)
     })
@@ -1245,7 +1314,7 @@ pub fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bo
 /// 從 eye 看 at，被哪一格落葉或草擋住。身體穿得過去的才算，水和岩漿不算。
 /// 每個面都要看：斜著看地上那格的正中央，會先碰到旁邊的地，看不到蓋在上面的落葉
 fn veil(chunks: &ChunkStorage, eye: Vec3, at: BlockPos) -> Option<BlockPos> {
-    spots(at).into_iter().find_map(|p| {
+    spots(chunks, at).into_iter().find_map(|p| {
         let hit = pick_block(direction_looking_at(eye, p), eye, chunks, eye.distance_to(p));
         let s = chunks.get_block_state(hit.block_pos)?;
         (!hit.miss && hit.block_pos != at && !s.is_air() && s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty).then_some(hit.block_pos)
@@ -1426,9 +1495,13 @@ pub mod tests {
         // 真的發生過：36 格全滿，木板做不出來
         let mut bag = vec![(Andesite, 64), (Andesite, 22), (Granite, 60), (Diamond, 64), (IronIngot, 64), (WheatSeeds, 6), (Beef, 2), (IronSword, 1), (Bucket, 1), (StonePickaxe, 1), (OakLog, 3), (GrayConcrete, 1), (Dirt, 5)];
         bag.extend([(Cobblestone, 64); 4]);
-        assert_eq!(rubbish(&bag), [1, 2, 15, 16], "安山岩留一組鋪路");
+        let junk = |bag: &[(ItemKind, i32)], named: bool| rubbish(&bag.iter().map(|&(k, n)| (k, n, named)).collect::<Vec<_>>());
+        assert_eq!(junk(&bag, false), [1, 2, 15, 16], "安山岩留一組鋪路");
+        // 伺服器的特殊素材是用打火石、羽毛、腐肉當外觀，只看種類會丟掉
+        assert!(junk(&bag, true).is_empty() && junk(&[(Feather, 3), (RottenFlesh, 2), (Sand, 1)], true).is_empty());
+        assert_eq!(junk(&[(Feather, 3), (RottenFlesh, 2), (Sand, 1)], false), [0, 1, 2]);
         bag.extend([(Air, 0); ROOM]);
-        assert!(rubbish(&bag).is_empty(), "還有空位");
+        assert!(junk(&bag, false).is_empty(), "還有空位");
     }
 
     /// AI 只數原木、木板、石頭的總數，所以算進去的每一種，配方都要真的收
@@ -1551,6 +1624,8 @@ pub mod tests {
         for s in (0..=BlockState::MAX_ID).filter_map(|id| BlockState::try_from(id).ok()).filter(|&s| BlockKind::from(s) == LeafLitter) {
             let world = flat(&[]);
             world.1.set_block_state(floor.up(1), s);
+            // 只有一小片的也要點得到，站在中間偏一點點也一樣
+            for (x, z) in [(0., 0.), (0.11, 0.), (-0.11, 0.), (0., 0.11), (0., -0.11), (1., 0.), (1., 1.), (-2., 1.)] { assert!(sight(&world.1, eye + Vec3::new(x, 0., z), 4.5, floor.up(1), false).is_some(), "偏 {x} {z} 點不到 {s:?}"); }
             if sight(&world.1, eye, 4.5, floor, false).is_some() { continue; }
             blocked += 1;
             assert_eq!(veil(&world.1, eye, floor), Some(floor.up(1)), "{s:?}");

@@ -20,7 +20,7 @@ const ROOM: i32 = 24;
 pub enum Way { Walk, Down, Up, Swim }
 /// 走一步：先挖掉 dig（照順序），再到 to
 #[derive(Clone, Debug)]
-pub struct Move { way: Way, dig: Vec<BlockPos>, to: BlockPos }
+pub struct Move { pub way: Way, pub dig: Vec<BlockPos>, pub to: BlockPos }
 
 /// 指令是 go 就走過去，是 way 就只印出打算怎麼走。做完就離線
 pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
@@ -79,11 +79,14 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
         }).ok_or("四面都走不出去")?
     };
-    // 邊走邊看，精英怪靠近就停。真的發生過：一次走 20 格不看四周，走完才發現精英怪在 4 格外，被打死了
+    // 邊走邊看，精英怪靠近就停。真的發生過：一次走 20 格不看四周，走完才發現精英怪在 4 格外，被打死了。
+    // 出發時就在附近、還不算近的，只要沒有更靠近就繼續走開，不然會走一步停一步
+    let start = bot.position()?;
+    let wary = act::menace(bot, act::WARY)?.first().map(|f| f.center_bottom().distance_to(start)).filter(|&d| d > act::CLOSE).map_or(act::WARY, |d| d - 1.5);
     let watch = async {
         loop {
             bot.wait_ticks(5).await;
-            match act::menace(bot, act::WARY) { Ok(all) if all.is_empty() => {} Ok(_) => return Err(SPOTTED.into()), Err(e) => return Err(e.into()) }
+            match act::menace(bot, wary) { Ok(all) if all.is_empty() => {} Ok(_) => return Err(SPOTTED.into()), Err(e) => return Err(e.into()) }
             if alert > 0. && crate::magic::seen(bot)?.first().is_some_and(|f| (crate::magic::least(f.3, false)..=alert).contains(&f.0)) { return Err(SPOTTED.into()); }
         }
     };
@@ -110,7 +113,11 @@ fn away(me: BlockPos, foe: BlockPos) -> f64 { ((me.z - foe.z) as f64).atan2((me.
 /// 在地面上往怪物的反方向衝刺 far 格左右，正後方不通就偏一點。不挖東西
 pub async fn flee(bot: &Client, fence: &Fence, foes: &[BlockPos], far: f64) -> act::Try {
     let path = escape(bot, fence, foes, far)?.ok_or("沒有路可以逃")?;
-    let did = follow(bot, &path, true).await;
+    tread(bot, &path, true).await
+}
+/// 照 path 走，走完或中途不行都停下來
+pub async fn tread(bot: &Client, path: &[Move], fast: bool) -> act::Try {
+    let did = follow(bot, path, fast).await;
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     did
@@ -142,18 +149,20 @@ pub async fn tunnel(bot: &Client, fence: &Fence, foes: &[BlockPos]) -> act::Try 
         let world = world.read();
         burrow(|p| world.get_block_state(p), fence, me, foes, foe).ok_or("沒有地方可以挖出去")?
     };
-    let did = follow(bot, &path, true).await;
-    bot.walk(WalkDirection::None);
-    bot.set_jumping(false);
-    did
+    tread(bot, &path, true).await
 }
 fn burrow(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, fence: &Fence, me: BlockPos, foes: &[BlockPos], foe: BlockPos) -> Option<Vec<Move>> {
     let built = see::theirs(see::buildings(at, me, DIG, &fence.farms), fence);
-    let get = |p: BlockPos| if fence.out(p) || shun(p, foes, 1) { Some(BlockKind::Cactus.into()) }
-        else if see::close(p, &built) && at(p).is_some_and(|s| see::solid(s).is_some()) { Some(BlockKind::Bedrock.into()) } else { at(p) };
+    let get = |p: BlockPos| if shun(p, foes, 1) { Some(BlockKind::Cactus.into()) } else { spare(at, fence, &built, p) };
     let (dx, dz) = (me.x - foe.x, me.z - foe.z);
     let goal = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe), 10.);
     plan(get, me, me, goal, |p| (p.x - me.x).abs().max((p.z - me.z).abs()) >= 10 && (p.x - me.x) * dx + (p.z - me.z) * dz > 0)
+}
+
+/// 找路挖東西時看到的世界：不能去的地方當成仙人掌，別人蓋的東西旁邊當成挖不動的，自己補的鵝卵石當成天然的石頭。
+/// 最後那個很重要：把自己封起來以後，四面都是鵝卵石，不認得就挖不出去
+pub fn spare(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, built: &[BlockPos], p: BlockPos) -> Option<BlockState> {
+    if fence.out(p) { Some(BlockKind::Cactus.into()) } else if see::close(p, built) && at(p).is_some_and(|s| see::solid(s).is_some()) { Some(BlockKind::Bedrock.into()) } else { at(p).map(|s| if act::own(p, s) { BlockKind::Stone.into() } else { s }) }
 }
 
 /// 太遠的地方還沒載入，找不到路。所以一段一段走，走到剩 LEG 格以內。路上不挖東西
@@ -206,10 +215,7 @@ async fn leap(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32, s
         plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by).ok_or("找不到路")?
     };
     if !swim && path.iter().any(|m| m.way == Way::Swim) { return Err("要游泳，不去".into()); }
-    let did = follow(bot, &path[..most.min(path.len())], false).await;
-    bot.walk(WalkDirection::None);
-    bot.set_jumping(false);
-    did
+    tread(bot, &path[..most.min(path.len())], false).await
 }
 
 /// 頭在水裡就先游到水面。上不去就馬上放棄，離線才不會繼續扣血
@@ -342,7 +348,7 @@ async fn follow(bot: &Client, path: &[Move], fast: bool) -> act::Try {
             for &p in &m.dig { act::break_block(bot, p).await?; }
             match m.way {
                 Way::Walk => act::walk(bot, m.to).await,
-                Way::Down => act::down(bot).await,
+                Way::Down => act::sink(bot).await,
                 Way::Up => act::up(bot).await,
                 Way::Swim => return swim(bot, m.to).await,
             }
@@ -353,29 +359,70 @@ async fn follow(bot: &Client, path: &[Move], fast: bool) -> act::Try {
     Ok(())
 }
 
+/// 這些格子要清空，得挖掉哪些。只挖天然的，或 own 說是自己放的；旁邊有水或岩漿、上面有沙子會掉下來的都不行
+pub fn clear(at: impl Fn(BlockPos) -> Option<BlockState>, cells: &[BlockPos], own: impl Fn(BlockPos) -> bool) -> Option<Vec<BlockPos>> {
+    let kind = |p| at(p).map_or(Some(Block::Water), see::solid);
+    let dig: Vec<BlockPos> = cells.iter().copied().filter(|&p| kind(p).is_some()).collect();
+    dig.iter().all(|&p| {
+        let natural = matches!(kind(p), Some(Block::Stone | Block::Dirt | Block::Coal | Block::Iron | Block::Diamond));
+        let loose = !dig.contains(&p.up(1)) && at(p.up(1)).is_some_and(|s| matches!(s.into(), BlockKind::Gravel | BlockKind::Sand | BlockKind::RedSand));
+        (natural || own(p)) && !loose && [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)].iter().all(|&n| kind(n) != Some(Block::Water))
+    }).then_some(dig)
+}
+
+/// 找路最多記住幾格方塊
+const MEMO: i64 = 1_000_000;
+/// 站在 from 挖開 dig 以後，旁邊本來就空著的格子，也就是通到洞穴的口。同一格可能出現兩次
+fn holes(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, dig: &[BlockPos]) -> impl Iterator<Item = BlockPos> {
+    dig.iter().flat_map(|&p| [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)]).filter(move |q| *q != from && *q != from.up(1) && !dig.contains(q) && at(*q).is_some_and(|s| see::solid(s).is_none()))
+}
+/// 同上，每格只算一次，低的在前，堵的時候才有東西可以貼
+pub fn mouths(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, dig: &[BlockPos]) -> Vec<BlockPos> {
+    let mut all: Vec<BlockPos> = holes(at, from, dig).collect();
+    all.sort_by_key(|q| (q.y, q.x, q.z));
+    all.dedup();
+    all
+}
+
+/// 找路的規矩
+pub struct Rules<'a> {
+    /// 離起點幾格以內可以挖，和最遠看到起點、終點的幾格外
+    pub dig: i32, pub room: i32,
+    /// 走過本來就空著的地方要多算幾格。地底的洞穴有怪物，寧可多挖幾格繞過去。不是 0 就也不游泳
+    pub cave: u32,
+    /// 挖破洞穴的牆，每通一格多算幾格。真的發生過：沿著洞穴旁邊挖，三隻苦力怕從破口看到人，4 秒內炸死
+    pub mouth: u32,
+    /// 不能站的地方。前面那個是用來看方塊的
+    pub shun: &'a dyn Fn(&dyn Fn(BlockPos) -> Option<BlockState>, BlockPos) -> bool,
+}
 /// 找最省力的路，走到 done 說可以的地方。start 是最早的位置，只能在它附近挖；goal 只用來決定找多遠
 fn plan(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: BlockPos, goal: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> {
+    seek(at, start, from, goal, done, &Rules { dig: DIG, room: ROOM, cave: 0, mouth: 0, shun: &|_, _| false })
+}
+pub fn seek(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: BlockPos, goal: BlockPos, done: impl Fn(BlockPos) -> bool, rules: &Rules) -> Option<Vec<Move>> {
     use BlockKind::*;
+    // 同一格會問很多次，問過的記下來。目標太遠的話格子太多，就不記
+    let edge = |a: i32, b: i32| (a.min(b) - rules.room - 3, (a - b).abs() + 2 * rules.room + 7);
+    let [(x0, w), (y0, h), (z0, d)] = [edge(from.x, goal.x), edge(from.y, goal.y), edge(from.z, goal.z)];
+    let size = w as i64 * h as i64 * d as i64;
+    let seen = std::cell::RefCell::new(vec![None; if size <= MEMO { size as usize } else { 0 }]);
+    let at = |p: BlockPos| {
+        let (x, y, z) = (p.x - x0, p.y - y0, p.z - z0);
+        if size > MEMO || !(0..w).contains(&x) || !(0..h).contains(&y) || !(0..d).contains(&z) { return at(p); }
+        let i = ((y * d + z) * w + x) as usize;
+        let known = seen.borrow()[i];
+        known.unwrap_or_else(|| { let s = at(p); seen.borrow_mut()[i] = Some(s); s })
+    };
     let kind = |p| at(p).map_or(Some(Block::Water), see::solid); // 沒載入的當成過不去
     let is = |p, any: &[BlockKind]| at(p).is_some_and(|s| any.contains(&s.into()));
-    let near = |p: BlockPos, d: i32| [-1, 1].iter().flat_map(|&n| [p + BlockPos::new(n * d, 0, 0), p.up(n * d), p + BlockPos::new(0, 0, n * d)]).collect::<Vec<_>>();
-    // 這些格子要清空，得挖掉哪些。清不掉就是 None
-    let open = |cells: &[BlockPos]| -> Option<Vec<BlockPos>> {
-        let dig: Vec<BlockPos> = cells.iter().copied().filter(|&p| kind(p).is_some()).collect();
-        dig.iter().all(|&p| {
-            let natural = matches!(kind(p), Some(Block::Stone | Block::Dirt | Block::Coal | Block::Iron | Block::Diamond));
-            let mine = (p.x, p.z) == (start.x, start.z) && p.y < start.y && is(p, &[Cobblestone, CobbledDeepslate]);
-            let loose = !dig.contains(&p.up(1)) && is(p.up(1), &[Gravel, Sand, RedSand]);
-            (natural || mine) && !loose
-                && (p.x - start.x).abs() <= DIG && (p.z - start.z).abs() <= DIG
-                && near(p, 1).iter().all(|&n| kind(n) != Some(Block::Water))
-        }).then_some(dig)
-    };
+    let close = |p: BlockPos| (p.x - start.x).abs() <= rules.dig && (p.z - start.z).abs() <= rules.dig;
+    // 這些格子要清空，得挖掉哪些。清不掉就是 None。自己腳下那根鵝卵石柱可以挖
+    let open = |cells: &[BlockPos]| clear(&at, cells, |p| (p.x, p.z) == (start.x, start.z) && p.y < start.y && is(p, &[Cobblestone, CobbledDeepslate])).filter(|dig| dig.iter().all(|&p| close(p)));
     let floor = |p: BlockPos| kind(p.down(1)).is_some_and(|b| b != Block::Water);
     // 水面：身體在水裡，頭在外面
     let float = |p: BlockPos| at(p).is_some_and(wet) && kind(p.up(1)).is_none();
     let from = (0..4).map(|n| from.up(n)).find(|&p| float(p)).filter(|_| at(from).is_some_and(wet)).unwrap_or(from);
-    let inside = |p: BlockPos| [(p.x, from.x, goal.x), (p.y, from.y, goal.y), (p.z, from.z, goal.z)].iter().all(|&(v, a, b)| (a.min(b) - ROOM..=a.max(b) + ROOM).contains(&v));
+    let inside = |p: BlockPos| [(p.x, from.x, goal.x), (p.y, from.y, goal.y), (p.z, from.z, goal.z)].iter().all(|&(v, a, b)| (a.min(b) - rules.room..=a.max(b) + rules.room).contains(&v));
 
     let mut best: HashMap<BlockPos, (u32, Option<(BlockPos, Move)>)> = HashMap::from([(from, (0, None))]);
     let mut todo = BinaryHeap::from([Reverse((0u32, (from.x, from.y, from.z)))]);
@@ -393,21 +440,24 @@ fn plan(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: Bloc
             for up in [0, 1, -1] {
                 let to = BlockPos::new(x + dx, y + up, z + dz);
                 let clear = kind(to.up(1)).is_none() && (up < 1 || kind(me.up(2)).is_none()) && (up > -1 || kind(to.up(2)).is_none());
-                if clear && (float(to) || float(me) && floor(to) && kind(to).is_none()) { ways.push((3, Move { way: Way::Swim, dig: vec![], to })); }
+                if clear && rules.cave == 0 && (float(to) || float(me) && floor(to) && kind(to).is_none()) { ways.push((3, Move { way: Way::Swim, dig: vec![], to })); }
                 if !floor(to) || float(me) { continue; }
                 let cells = match up { 1 => vec![me.up(2), to.up(1), to], 0 => vec![to.up(1), to], _ => vec![to.up(2), to.up(1), to] };
                 if let Some(dig) = open(&cells) { ways.push((1, Move { way: Way::Walk, dig, to })); }
             }
         }
         // 往下挖和往上墊，不在起點附近就不要用
-        if (x - start.x).abs() <= DIG && (z - start.z).abs() <= DIG && !float(me) {
+        if close(me) && !float(me) {
             // down 自己會挖腳下那格
             if floor(me.down(1)) && open(&[me.down(1)]).is_some_and(|d| d.len() == 1) { ways.push((5, Move { way: Way::Down, dig: vec![], to: me.down(1) })); }
             if let Some(dig) = open(&[me.up(2)]) { ways.push((4, Move { way: Way::Up, dig, to: me.up(1) })); }
         }
         for (c, m) in ways {
-            let (to, cost) = (m.to, cost + c + 4 * m.dig.len() as u32);
-            if !inside(to) || best.get(&to).is_some_and(|b| b.0 <= cost) { continue; }
+            let (to, mut cost) = (m.to, cost + c + 4 * m.dig.len() as u32 + if m.way == Way::Walk && m.dig.is_empty() { rules.cave } else { 0 });
+            let known = best.get(&to).map_or(u32::MAX, |b| b.0);
+            if !inside(to) || known <= cost || (rules.shun)(&at, to) { continue; }
+            if rules.mouth > 0 { cost += rules.mouth * holes(&at, me, if m.way == Way::Down { std::slice::from_ref(&to) } else { &m.dig }).count() as u32; }
+            if known <= cost { continue; }
             best.insert(to, (cost, Some((me, m))));
             todo.push(Reverse((cost, (to.x, to.y, to.z))));
         }

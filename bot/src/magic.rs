@@ -96,6 +96,8 @@ async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
     let (begin, mut calm, mut n) = (Instant::now(), 0, 0);
     let mut stuck = 0; // 到第幾 tick 以前先不要再試著跑
     while begin.elapsed() < LONG {
+        // 打起來就不能傳送，精英怪靠過來就先收手
+        if !act::menace(bot, act::WARY)?.is_empty() { println!("        精英怪來了，不打了"); break; }
         let foes = seen(bot)?;
         let Some(&(far, at, ..)) = foes.first() else {
             calm += 1;

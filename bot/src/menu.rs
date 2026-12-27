@@ -68,21 +68,35 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 // 到看過最近的岩漿池做黑曜石，做到身上有幾個
                 "obsidian" => match crate::nether::load().into_iter().min_by_key(|(p, _)| bot.position().map_or(0, |m| p.distance_squared_to(crate::see::block_at(m)))) { Some((p, _)) => crate::nether::obsidian(bot, &fence, p, n).await, None => Err("還不知道哪裡有岩漿".into()) },
                 "stone" => crate::build::quarry(bot, n).await,
+                // 從家旁邊往地底挖，找岩漿做黑曜石，最多做幾段
+                "delve" => async {
+                    let mut m = crate::nether::Miner::new(0);
+                    for _ in 0..n {
+                        if !crate::see::look(bot, &fence)?.foes.is_empty() || bot.health()? <= crate::act::HURT { crate::go::retreat(bot).await?; return Err("有怪物或受傷，先回家".into()); }
+                        if bot.hunger()?.food < 18 && crate::act::has_food(bot) { crate::act::eat(bot).await?; }
+                        crate::act::tidy(bot, 0, crate::see::block_at(bot.position()?)).await?;
+                        if !m.step(bot, &fence, 0).await? { break; }
+                    }
+                    Ok(())
+                }.await,
                 "glass" => crate::build::glass(bot, n).await,
                 "up" => { for _ in 0..n { crate::act::up(bot).await?; } Ok(()) }
                 "down" => { for _ in 0..n { crate::act::down(bot).await?; } Ok(()) }
                 _ => Err("沒有這個指令".into()),
             };
-            if ["farm", "ranch", "obsidian", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
+            if ["farm", "ranch", "obsidian", "delve", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
                 match did { Ok(()) => println!("  做好了 {what}，血 {:.1}", bot.health()?), Err(e) => return Err(format!("{what} 沒做成：{e}").into()) }
                 continue;
             }
         }
         // 看四周地面有沒有岩漿，記進 runs/lava.txt，不動東西
         if what == "lava" {
-            let mut s = crate::nether::Scout::default();
+            let mut s = crate::nether::Scout::load();
+            let had = s.count();
             for _ in 0..20 { s.look(bot)?; bot.wait_ticks(1).await; }
-            println!("  看了 {} 個區塊，知道的岩漿池：{:?}", s.count(), crate::nether::load());
+            println!("  多看了 {} 個區塊，一共 {} 個，知道的岩漿池：{:?}", s.count() - had, s.count(), crate::nether::load());
+            println!("  附近的岩漿有幾格：y 0 以下、0 到 49、50 以上 {:?}", crate::nether::depths(bot)?);
+            for (p, n) in crate::nether::buried(bot)?.into_iter().take(12) { println!("  地底的池子 {} {} {}，{n} 格", p.x, p.y, p.z); }
             continue;
         }
         // 用打火石點著傳送門
@@ -112,6 +126,13 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
         // 穿上最好的護甲，跟玩的時候一樣
         if what == "wear" { println!("  穿上 {} 件", crate::act::wear(bot, crate::see::block_at(bot.position()?)).await?); continue; }
+        // toss:東西 是把背包裡這種東西全部丟進伺服器的垃圾桶，會永遠消失。有名字的不丟
+        if let Some(k) = what.strip_prefix("toss:") {
+            let menu = bot.menu()?;
+            let all: Vec<_> = menu.player_slots_range().enumerate().filter_map(|(n, i)| menu.slot(i).filter(|s| s.is_present() && title(s).is_none() && s.kind().to_str().trim_start_matches("minecraft:") == k).map(|s| (n, s.kind()))).collect();
+            println!("  {k} 有 {} 格，丟進垃圾桶：{:?}", all.len(), crate::act::bin(bot, &all).await);
+            continue;
+        }
         if let Some(what) = what.strip_prefix("take:") { crate::home::take(bot, what).await?; continue; }
         if what == "store" { crate::home::store(bot).await?; continue; }
         // 印出家裡和門口有哪些方塊，座標從屋子中間算
@@ -208,7 +229,7 @@ async fn opened(bot: &Client, title: &str) -> Try {
     }
     Err(format!("「{title}」沒有打開").into())
 }
-/// 快速拿回第 n 個墓碑的東西：傳過去，旁邊有精英怪就馬上回家，沒有就兩三秒拿完回家。
+/// 快速拿回第 n 個墓碑的東西：傳過去，旁邊有精英怪或苦力怕就馬上回家，沒有就兩三秒拿完回家。
 /// 真的發生過：站著慢慢拿，拿到一半又被打死
 async fn loot(bot: &Client, n: usize) -> Try {
     bot.chat("/graves");
@@ -230,8 +251,9 @@ async fn loot(bot: &Client, n: usize) -> Try {
         if head.is_some() { break; }
     }
     bot.wait_ticks(3).await; // 等旁邊的怪物送來
-    let near = crate::act::elites(bot, 10.)?;
-    if !near.is_empty() { bot.chat("/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {} 隻精英怪，先回家", near.len()).into()); }
+    let me = bot.position()?;
+    let near = crate::act::elites(bot, 10.)?.len() + crate::see::foes(bot)?.iter().filter(|(e, k)| *k == mc_self_learn::world::Kind::Creeper && e.position().is_ok_and(|p| p.distance_to(me) < 8.)).count();
+    if near > 0 { bot.chat("/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {near} 隻精英怪或苦力怕，先回家").into()); }
     let head = head.ok_or("身邊沒有墓碑")?;
     let d = azalea::bot::direction_looking_at(bot.eye_position()?, head.center());
     bot.set_direction(d.y_rot(), d.x_rot());

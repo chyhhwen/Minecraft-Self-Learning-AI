@@ -1,10 +1,10 @@
 //! 進地獄前的準備：記下看過的岩漿池、做打火石和鑽石鎬、著火用水桶自救、澆水做黑曜石。
 //! 岩漿很危險：不踩到池子上，只站在岸邊伸手挖；水一直留著，挖開的洞才不會露出底下的岩漿
-use crate::{act::{self, Try}, boxes, build, go, see::{self, Fence}};
+use crate::{act::{self, Try}, boxes, build, dig::{self, Trip}, go, see::{self, Fence}};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::entity::metadata::{Item, ItemItem, OnFire};
 use azalea::core::position::{ChunkBlockPos, ChunkPos};
-use azalea::{BlockPos, ecs::query::With, physics::collision::BlockWithShape, prelude::*};
+use azalea::{BlockPos, Vec3, WalkDirection, bot::direction_looking_at, ecs::query::With, physics::collision::BlockWithShape, prelude::*};
 use azalea::registry::builtin::{BlockKind, ItemKind};
 use azalea::world::{Chunk, ChunkStorage, palette::Palette};
 use std::collections::HashSet;
@@ -24,7 +24,10 @@ pub const FRAME: i32 = 10;
 
 fn lava(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Lava }
 /// 不會流的岩漿，澆水才會變成黑曜石
-fn source(s: BlockState) -> bool { lava(s) && s.to_trait().property_map().get("level").is_some_and(|l| *l == "0") }
+pub fn source(s: BlockState) -> bool { lava(s) && s.to_trait().property_map().get("level").is_some_and(|l| *l == "0") }
+fn glassy(s: BlockState) -> bool { BlockKind::from(s) == BlockKind::Obsidian }
+/// 挖得到黑曜石的：岩漿，或上次澆過水、還沒挖完的
+fn rich(s: BlockState) -> bool { source(s) || glassy(s) }
 fn firm(s: BlockState) -> bool { s.is_collision_shape_full() }
 fn open(s: BlockState) -> bool { s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty }
 const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -46,24 +49,60 @@ pub fn load() -> Vec<(BlockPos, i32)> {
     }).collect()
 }
 fn save(all: &[(BlockPos, i32)]) { std::fs::write(FILE, all.iter().map(|(p, n)| format!("{} {} {} {n}\n", p.x, p.y, p.z)).collect::<String>()).ok(); }
-/// 記住一格岩漿。跟已經知道的池子很近就算同一個，記比較大的數字。回傳是不是新的池子
+/// 很近，算同一個池子
+pub fn same(p: BlockPos, q: BlockPos) -> bool { apart(p, q) <= SAME && (q.y - p.y).abs() <= 6 }
+/// 記住一格岩漿。跟已經知道的池子很近就算同一個，記比較大的數字；記成 0 的是不能用的，不改。回傳是不是新的池子
 fn keep(all: &mut Vec<(BlockPos, i32)>, p: BlockPos, n: i32) -> bool {
-    let near = |q: BlockPos| (q.x - p.x).abs().max((q.z - p.z).abs()) <= SAME && (q.y - p.y).abs() <= 6;
-    if let Some(a) = all.iter_mut().find(|a| near(a.0)) { a.1 = a.1.max(n); return false; }
+    if let Some(a) = all.iter_mut().find(|a| same(a.0, p)) { if a.1 > 0 { a.1 = a.1.max(n); } return false; }
     all.push((p, n));
     true
 }
+/// p 這附近有夠大的池子
+pub fn note(p: BlockPos) { let mut all = load(); keep(&mut all, p, FRAME); save(&all); }
+/// 記住的池子裡還沒挖完、離 me 最近的。bad 是這趟去過不行的
+pub fn known(me: BlockPos, bad: &[BlockPos]) -> Option<BlockPos> {
+    load().into_iter().filter(|(p, n)| *n >= FRAME && p.y < DEEP && apart(*p, me) <= BACK && !bad.iter().any(|&b| same(b, *p))).map(|a| a.0).min_by_key(|p| (apart(*p, me), p.x, p.z))
+}
+/// 在地底，這麼近的池子才回頭去挖
+const BACK: i32 = 64;
+/// 記住的這一池已經沒有好挖的岸邊了
+pub fn spent(p: BlockPos) { if load().iter().any(|a| a.1 > 0 && same(a.0, p)) { forget(p); } }
+/// p 這附近的池子挖完了或不能用，以後不去
+pub fn forget(p: BlockPos) {
+    let mut all = load();
+    all.retain(|a| !same(a.0, p));
+    all.push((p, 0));
+    save(&all);
+}
+
+/// 找過岩漿的區塊，下一場不用再看：一行一個，x z
+const LOOKED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/looked.txt");
+/// 多看了這麼多個就存一次
+const SAVE: usize = 20;
+type Chunks = HashSet<(i32, i32)>;
 
 /// 玩的時候順便留意地面上的岩漿。看過哪些區塊記下來，走到哪就把附近還沒看過的看完，不會漏掉。
 /// 以前是跟著人走的一個框慢慢掃，人走得比掃的快，真的看到的只有經過的 15%
 #[derive(Default)]
-pub struct Scout { seen: HashSet<(i32, i32)> }
+pub struct Scout { pub seen: Chunks, /** 已經存了幾個 */ kept: usize }
 impl Scout {
-    /// 這一場看過幾個區塊
+    /// 接著以前看過的
+    pub fn load() -> Self {
+        let seen: Chunks = std::fs::read_to_string(LOOKED).unwrap_or_default().lines().filter_map(|l| { let (x, z) = l.split_once(' ')?; Some((x.parse().ok()?, z.parse().ok()?)) }).collect();
+        Scout { kept: seen.len(), seen }
+    }
+    fn save(&mut self) {
+        let mut all: Vec<_> = self.seen.iter().collect();
+        all.sort();
+        if let Err(e) = std::fs::write(LOOKED, all.iter().map(|(x, z)| format!("{x} {z}\n")).collect::<String>()) { println!("        看過的地方存不起來：{e}"); }
+        self.kept = self.seen.len();
+    }
+    /// 一共看過幾個區塊
     pub fn count(&self) -> usize { self.seen.len() }
     pub fn look(&mut self, bot: &Client) -> azalea::Result<()> {
         let me = see::block_at(bot.position()?);
         let found = { let world = bot.world()?; let world = world.read(); self.scan(&world.chunks, me) };
+        if self.count() >= self.kept + SAVE { self.save(); }
         if found.is_empty() { return Ok(()); }
         let mut all = load();
         for (p, n) in found { if keep(&mut all, p, n) { println!("        看到岩漿池：{} {} {}，至少 {n} 格", p.x, p.y, p.z); } }
@@ -85,6 +124,42 @@ impl Scout {
     }
 }
 
+/// 四周 4 個區塊內，不管蓋住沒有，y 0 以下、0 到 49、50 以上各有幾格岩漿。只用來確認伺服器送來的資料認得出岩漿
+pub fn depths(bot: &Client) -> azalea::Result<[usize; 3]> {
+    let (me, world) = (see::block_at(bot.position()?), bot.world()?);
+    let world = world.read();
+    let (low, mut n) = (world.chunks.min_y(), [0; 3]);
+    for a in -4..=4 { for b in -4..=4 {
+        let Some(chunk) = world.chunks.get(&ChunkPos::new((me.x >> 4) + a, (me.z >> 4) + b)) else { continue };
+        let chunk = chunk.read();
+        for y in low..low + chunk.sections.len() as i32 * 16 { for x in 0..16 { for z in 0..16 {
+            if chunk.get_block_state(&ChunkBlockPos::new(x, y, z), low).is_some_and(source) { n[match y { ..0 => 0, 0..50 => 1, _ => 2 }] += 1; }
+        } } }
+    } }
+    Ok(n)
+}
+
+/// 四周 4 個區塊內地底的岩漿池：上面是空氣、夠做一個門的，高的在前。只用來看，玩的時候不用
+pub fn buried(bot: &Client) -> azalea::Result<Vec<(BlockPos, i32)>> {
+    let (me, world) = (see::block_at(bot.position()?), bot.world()?);
+    let world = world.read();
+    let (low, mut all) = (world.chunks.min_y(), Vec::<(BlockPos, i32)>::new());
+    for a in -4..=4 { for b in -4..=4 {
+        let at = ChunkPos::new((me.x >> 4) + a, (me.z >> 4) + b);
+        let Some(chunk) = world.chunks.get(&at) else { continue };
+        let chunk = chunk.read();
+        let get = |x, y, z| chunk.get_block_state(&ChunkBlockPos::new(x, y, z), low);
+        for y in low..low + chunk.sections.len() as i32 * 16 - 1 { for x in 0..16 { for z in 0..16 {
+            if !get(x, y, z).is_some_and(source) || !get(x, y + 1, z).is_some_and(|s| s.is_air()) { continue; }
+            let p = BlockPos::new(at.x * 16 + x as i32, y, at.z * 16 + z as i32);
+            match all.iter_mut().find(|q| q.0.y == y && apart(q.0, p) <= SAME) { Some(q) => q.1 += 1, None => all.push((p, 1)) }
+        } } }
+    } }
+    all.retain(|a| a.1 >= FRAME);
+    all.sort_by_key(|a| -a.0.y);
+    Ok(all)
+}
+
 /// 走到家裡的工作台前面，太遠會點不到
 async fn table(bot: &Client) -> Try {
     let front = build::table().ok_or("沒有工作台")?.south(1);
@@ -97,6 +172,11 @@ pub async fn tools(bot: &Client) -> Try<Vec<&'static str>> {
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
     let mut did = vec![];
     if !act::lacks(bot)?.is_empty() || act::gems(bot, of(ItemKind::Diamond)? as u32)?.is_some() { return Ok(did); }
+    // 往地底挖一趟，上半段大約用掉半把石鎬。真的發生過：挖到一半鎬壞了，用手挖，箱子裡明明有 20 把
+    if see::lasts(bot, ItemKind::StonePickaxe)? + see::lasts(bot, ItemKind::IronPickaxe)? < 100 && boxes::holds("stone_pickaxe") > 0 {
+        boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "stone_pickaxe", 1).await?;
+        did.push("準備（從箱子拿了備用的石鎬）");
+    }
     // 背包滿了，做好的東西會沒地方放，材料又退回來
     if of(ItemKind::DiamondPickaxe)? > 0 && of(ItemKind::FlintAndSteel)? > 0 { return Ok(did); }
     let full = { let m = bot.menu()?; m.player_slots_range().filter(|&i| m.slot(i).is_none_or(|s| !s.is_present())).count() < 2 };
@@ -124,8 +204,8 @@ const AGAIN: u32 = 12_000;
 const SOON: u32 = 600;
 /// 池子離家多遠以內才去
 const TRIP: i32 = 500;
-/// 找岩漿的時候先走到離家多遠，每換三個方向再走遠一點。看得到更前面 128 格，所以不用走到 TRIP
-const OUT: (i32, i32) = (170, 60);
+/// 找岩漿最遠走到離家多遠。看得到更前面 128 格，所以不用走到 TRIP
+const EDGE: i32 = TRIP - WIDE * 16;
 /// 接下來去哪個池子：夠大、離家不遠的裡面最近的
 fn pick(all: &[(BlockPos, i32)], home: BlockPos, me: BlockPos) -> Option<BlockPos> {
     let far = |a: BlockPos, b: BlockPos| (a.x - b.x).abs().max((a.z - b.z).abs());
@@ -136,14 +216,27 @@ pub fn searching(bot: &Client) -> azalea::Result<bool> {
     if act::count(bot, &vec![ItemKind::Obsidian].into())? + boxes::holds("obsidian") >= FRAME || build::planned("地獄傳送門") { return Ok(false); }
     Ok(build::door().is_some_and(|h| pick(&load(), h, h).is_none()))
 }
-/// 出門往哪個方向走：找岩漿的時候一直往同一邊，走不遠或太遠了才換一邊
-pub struct Course { way: f64, legs: u32, mark: Option<BlockPos>, bad: Vec<BlockPos>, /** 走到夠遠幾次了 */ trips: i32 }
+/// 橫的或直的比較遠的那個
+pub fn apart(a: BlockPos, b: BlockPos) -> i32 { (a.x - b.x).abs().max((a.z - b.z).abs()) }
+/// 從 me 往 way 一直走有多划算：最多平均走一格能多看到幾個沒看過的區塊。不走到離家 EDGE 以外
+fn worth(seen: &Chunks, me: BlockPos, home: BlockPos, way: f64) -> f64 {
+    let (c, s) = (way.to_radians().cos(), way.to_radians().sin());
+    let (mut new, mut best) = (Chunks::new(), 0f64);
+    for n in 1..=48 {
+        let d = n as f64 * 16.;
+        let p = BlockPos::new(me.x + (c * d).round() as i32, me.y, me.z + (s * d).round() as i32);
+        if apart(p, home) > EDGE { break; }
+        for a in -WIDE..=WIDE { for b in -WIDE..=WIDE { let k = ((p.x >> 4) + a, (p.z >> 4) + b); if !seen.contains(&k) { new.insert(k); } } }
+        best = best.max(new.len() as f64 / (d + 80.));
+    }
+    best
+}
+/// 出門往哪個方向走：往沒看過的地方最多的那邊一直走，被擋住或有精英怪就換一邊
+pub struct Course { way: f64, legs: u32, mark: Option<BlockPos>, bad: Vec<BlockPos>, /** 在哪裡、往幾度走被擋住過 */ shut: Vec<(BlockPos, f64)>, /** 說過都看過了 */ told: bool }
 impl Course {
-    pub fn new(way: f64) -> Self { Course { way, legs: 0, mark: None, bad: vec![], trips: 0 } }
+    pub fn new(way: f64) -> Self { Course { way, legs: 0, mark: None, bad: vec![], shut: vec![], told: false } }
     /// 換一邊。每次轉 137.5 度，幾次以後四面八方都會走到
     pub fn turn(&mut self) { self.way = (self.way + 137.5) % 360.; (self.legs, self.mark) = (0, None); }
-    /// 這一趟走到離家多遠
-    fn out(&self) -> i32 { (OUT.0 + self.trips / 3 * OUT.1).min(TRIP - WIDE * 16) }
     /// 這裡遇到過精英怪，記住最近 6 個地方，不往那邊走
     pub fn avoid(&mut self, p: BlockPos) {
         if self.bad.iter().any(|b| b.distance_squared_to(p) < 100) { return; }
@@ -152,56 +245,126 @@ impl Course {
         self.turn();
     }
     /// 往 way 走 20 格或 40 格會不會碰到精英怪待的地方
-    fn risky(&self, me: BlockPos, way: f64) -> bool {
+    pub fn risky(&self, me: BlockPos, way: f64) -> bool {
         let (c, s) = (way.to_radians().cos(), way.to_radians().sin());
         [20., 40.].iter().any(|d| self.bad.iter().any(|b| ((me.x as f64 + c * d) - b.x as f64).hypot((me.z as f64 + s * d) - b.z as f64) < 30.))
     }
-    /// 這一段往幾度走，東邊是 0。離家太遠就往回走
-    pub fn next(&mut self, me: BlockPos, home: BlockPos) -> f64 {
-        let far = |a: BlockPos, b: BlockPos| (a.x - b.x).abs().max((a.z - b.z).abs());
-        if far(me, home) > self.out() {
-            // 剛走到這麼遠才算一趟，回頭的路上不重複算
-            if self.legs > 0 { self.trips += 1; self.turn(); }
-            return ((home.z - me.z) as f64).atan2((home.x - me.x) as f64).to_degrees();
-        }
+    /// 不久前在這附近往那邊走，被擋住了
+    fn blocked(&self, me: BlockPos, way: f64) -> bool {
+        self.shut.iter().any(|&(p, w)| apart(p, me) < 40 && ((way - w + 540.).rem_euclid(360.) - 180.).abs() < 30.)
+    }
+    /// 16 個方向裡走得通、又沒有精英怪的，從現在的方向開始排
+    fn open(&self, me: BlockPos) -> Vec<(usize, f64)> {
+        (0..16).map(|k| (self.way + k as f64 * 22.5) % 360.).enumerate().filter(|&(_, w)| !self.risky(me, w) && !self.blocked(me, w)).collect()
+    }
+    /// 這一段往幾度走，東邊是 0。seen 是看過的區塊
+    pub fn next(&mut self, me: BlockPos, home: BlockPos, seen: &Chunks) -> f64 {
         self.legs += 1;
-        // 走了 5 段還沒離開這附近，大概被湖或山擋住。換一邊以後要從 1 開始數，不然下一段又換一邊
-        if self.legs % 5 == 1 { if self.mark.is_some_and(|m| far(m, me) < 30) { self.turn(); self.legs = 1; } self.mark = Some(me); }
-        for _ in 0..8 { if !self.risky(me, self.way) { break; } self.turn(); }
+        // 走了 5 段還沒離開這附近，大概被湖或山擋住，記住這邊不通，只記最近 6 次
+        if self.legs % 5 == 1 {
+            if self.mark.is_some_and(|m| apart(m, me) < 30) { self.shut.push((me, self.way)); if self.shut.len() > 6 { self.shut.remove(0); } }
+            self.mark = Some(me);
+        }
+        // 挑最划算的。原本的方向多算一點，才不會一直換來換去
+        let good = self.open(me).into_iter().map(|(k, w)| (worth(seen, me, home, w) * if k == 0 { 1.5 } else { 1. }, w)).max_by(|a, b| a.0.total_cmp(&b.0));
+        match good {
+            Some((v, w)) if v > 0. => self.way = w,
+            // 都看過了，或四面都不行：太遠就回頭，不然就到處走走
+            _ if apart(me, home) > EDGE => return ((home.z - me.z) as f64).atan2((home.x - me.x) as f64).to_degrees(),
+            _ => {
+                if good.is_some() && !self.told { self.told = true; println!("        離家 {TRIP} 格內能看的都看過了，沒有露天的岩漿池"); }
+                if self.legs % 5 == 1 { let legs = self.legs; self.turn(); (self.legs, self.mark) = (legs, Some(me)); }
+                if let Some(&(_, w)) = self.open(me).first() { self.way = w; }
+            }
+        }
         self.way
     }
 }
-/// 裝備和工具都有了，就去看過的岩漿池做黑曜石
-#[derive(Default)]
-pub struct Miner { next: u32 }
+/// 裝備和工具都有了，就去做黑曜石：看過露天的池子就走過去，不然從家旁邊往地底挖
+pub struct Miner { next: u32, trip: Option<Trip>, /** 下一趟在底下先往哪邊挖 */ way: usize }
+/// 離家這麼近才開始往下挖，不然等下次回家再說
+const NEAR: i32 = 40;
+/// 比這個低的池子是在地底聽到的，要從上面挖下去
+const DEEP: i32 = 40;
 impl Miner {
+    pub fn new(way: usize) -> Self { Miner { next: 0, trip: None, way } }
+    /// 正在地底挖，先不要回家，也不要做別的
+    pub fn busy(&self, now: u32) -> bool { self.trip.as_ref().is_some_and(|t| !t.late(now)) }
+    /// p 有精英怪，離開那附近
+    pub fn avoid(&mut self, p: BlockPos) { if let Some(t) = &mut self.trip { t.avoid(p); } }
     /// 回傳有沒有做
     pub async fn step(&mut self, bot: &Client, fence: &Fence, now: u32) -> Try<bool> {
         let of = |k: ItemKind| act::count(bot, &vec![k].into());
+        let begin = crate::TICKS.load(Relaxed);
+        let want = FRAME - boxes::holds("obsidian");
+        // 一次只挖一小段，中間讓外面看怪物、吃東西、丟垃圾
+        if let Some(trip) = &mut self.trip {
+            let did = if trip.late(now) { Err("挖太久了".into()) } else {
+                tokio::time::timeout(Duration::from_secs(450), trip.step(bot, fence, want)).await.unwrap_or_else(|_| Err("這一段做太久".into()))
+            };
+            bot.set_crouching(false);
+            if matches!(did, Ok(true)) { return Ok(true); }
+            if did.is_ok() { crate::manor::TASKS.fetch_add(1, Relaxed); } // 完成一件事了，回家可以想下一樣要蓋什麼
+            println!("        地底這趟結束：{}，身上有 {} 個黑曜石", did.map_or_else(|e| e.to_string(), |_| "黑曜石夠了".into()), of(ItemKind::Obsidian)?);
+            (self.trip, self.next) = (None, now + (crate::TICKS.load(Relaxed) - begin) + AGAIN);
+            return Ok(true);
+        }
         if now < self.next || of(ItemKind::DiamondPickaxe)? == 0 || of(ItemKind::Bucket)? + of(ItemKind::WaterBucket)? == 0 { return Ok(false); }
         // 已經蓋好門，或黑曜石夠了就不用再去
-        if of(ItemKind::Obsidian)? + boxes::holds("obsidian") >= FRAME || build::planned("地獄傳送門") { return Ok(false); }
+        if of(ItemKind::Obsidian)? >= want || build::planned("地獄傳送門") { return Ok(false); }
         let (Some(home), me) = (build::door(), see::block_at(bot.position()?)) else { return Ok(false) };
-        let Some(pool) = pick(&load(), home, me) else { return Ok(false) };
-        let begin = crate::TICKS.load(Relaxed);
-        println!("        去岩漿池 {} {} {} 做黑曜石", pool.x, pool.y, pool.z);
+        let pool = pick(&load(), home, me);
+        let below = me.y < 0; // 人已經在地底深處，例如挖到一半斷線，就從這裡接著挖
+        if pool.is_none() && !below && apart(me, home) > NEAR { return Ok(false); }
+        match pool { Some(p) => println!("        去岩漿池 {} {} {} 做黑曜石", p.x, p.y, p.z), None => println!("        不知道哪裡有岩漿，從家旁邊往地底挖") }
         act::halt(bot, me).await?;
         let work = async {
+            if below { return Ok(true); }
             crate::farm::fill(bot, fence).await?;
-            for _ in 0..200 {
-                let me = see::block_at(bot.position()?);
-                if (me.x - pool.x).abs().max((me.z - pool.z).abs()) <= 16 { break; }
+            let deep = pool.is_none_or(|p| p.y < DEEP);
+            if let Some(pool) = pool { for _ in 0..200 {
+                if apart(see::block_at(bot.position()?), pool) <= if deep { 8 } else { 16 } { break; }
                 calm(bot)?;
-                crate::ranch::toward(bot, fence, pool.up(1), 8, 6).await?;
-            }
-            obsidian(bot, fence, pool, FRAME).await
+                crate::ranch::toward(bot, fence, if deep { BlockPos::new(pool.x, home.y, pool.z) } else { pool.up(1) }, 8, 6).await?;
+            } }
+            if !deep { return obsidian(bot, fence, pool.ok_or("沒有池子")?, want).await.map(|_| false); }
+            down(bot, fence).await.map(|_| true)
         };
         let did = tokio::time::timeout(Duration::from_secs(600), work).await.unwrap_or_else(|_| Err("10 分鐘內沒做完".into()));
         bot.set_crouching(false);
-        self.next = now + (crate::TICKS.load(Relaxed) - begin) + wait(did.as_ref().err().map(|e| e.to_string()).as_deref());
+        let took = crate::TICKS.load(Relaxed) - begin;
+        if let Ok(true) = did {
+            (self.trip, self.way) = (Some(Trip::new(now + took, see::block_at(bot.position()?), self.way, pool)), (self.way + 1) % 4);
+            return Ok(true);
+        }
+        self.next = now + took + wait(did.as_ref().err().map(|e| e.to_string()).as_deref());
         println!("        做黑曜石：{}", did.map_or_else(|e| format!("沒做成，{e}"), |_| "做好了".into()));
         Ok(true)
     }
+}
+/// 在附近找個地方，挖進地底，把洞口封好
+async fn down(bot: &Client, fence: &Fence) -> Try {
+    let me = see::block_at(bot.position()?);
+    let land = build::land();
+    let top = {
+        let world = bot.world()?;
+        let world = world.read();
+        let at = |p| world.get_block_state(p);
+        let built = others(at, me, 24, fence);
+        // 在自己的領地附近的話，就挖在領地裡，也不挖在要蓋東西的地方
+        let mine = land.as_ref().filter(|l| l.holds(me));
+        dig::hole(at, me, 24, |p| !fence.out(p) && !see::close(p, &built) && mine.is_none_or(|l| l.free(p)))
+    }.ok_or("附近沒有地方可以往下挖")?;
+    println!("        從 {} {} {} 往下挖", top.x, top.y, top.z);
+    for _ in 0..30 { if see::block_at(bot.position()?) == top { break; } calm(bot)?; go::hop(bot, fence, top, 8).await?; }
+    act::halt(bot, top).await?;
+    dig::enter(bot).await
+}
+/// 附近別人蓋的東西，自己的火把和家不算
+pub fn others(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, wide: i32, fence: &Fence) -> Vec<BlockPos> {
+    let mut built = see::theirs(see::buildings(at, me, wide, &fence.farms), fence);
+    if !built.is_empty() && let Some(l) = build::land() { built.retain(|p| !l.mine.contains(p)); }
+    built
 }
 
 /// 做完或沒做成以後，隔多久再去。只是被怪物打斷的很快就再試
@@ -262,16 +425,30 @@ async fn scoop(bot: &Client, at: BlockPos) -> Try {
 
 /// 站的地方、倒水的地方：岸邊要有兩格寬的實地，人站外面那格，水倒在靠岩漿那格，水流會把人往外推，不會推進池子
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Bank { stand: BlockPos, water: BlockPos }
-/// 池子附近最好的岸邊：伸手挖得到最多岩漿的。站的地方旁邊一格都不能有岩漿
-fn bank(at: impl Fn(BlockPos) -> Option<BlockState>, pool: BlockPos) -> Option<Bank> {
+pub struct Bank { pub stand: BlockPos, pub water: BlockPos }
+/// 一個岸邊至少要挖得到幾格才值得
+pub const LEAST: i32 = 4;
+/// p 旁邊一格內有岩漿，斜的和高低也算。不站在這種地方
+pub fn beside(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos) -> bool { (-1..=1).any(|a| (-1..=1).any(|b| (-1..=2).any(|y| at(p + BlockPos::new(a, y, b)).is_some_and(lava)))) }
+/// 池子四周的岸邊，和從那裡各挖得到幾格。dig 是石頭也算，挖開就是岸邊
+pub fn banks(at: impl Fn(BlockPos) -> Option<BlockState>, pool: BlockPos, dig: bool) -> Vec<(i32, Bank)> {
     let is = |p: BlockPos, f: fn(BlockState) -> bool| at(p).is_some_and(f);
-    let clear = |p: BlockPos| is(p, open) && is(p.up(1), open) && is(p.down(1), firm);
-    let around = |p: BlockPos, r: i32| (-r..=r).flat_map(move |a| (-r..=r).map(move |b| p + BlockPos::new(a, 0, b)));
-    around(pool, SAME).filter(|&l| is(l, source) && is(l.up(1), open)).flat_map(|l| DIRS.map(|(a, b)| (l, l + BlockPos::new(a, 1, b), l + BlockPos::new(a * 2, 1, b * 2))))
-        .filter(|&(_, w, s)| clear(w) && clear(s) && (-1..=2).all(|y| around(s, 1).all(|p| !is(p.up(y), lava))))
-        .map(|(_, w, s)| (reach(&at, w, source).len(), Bank { stand: s, water: w }))
-        .filter(|a| a.0 as i32 >= FRAME).max_by_key(|(n, b)| (*n, -(b.stand.x - pool.x).abs() - (b.stand.z - pool.z).abs(), b.stand.x, b.stand.z)).map(|a| a.1)
+    let clear = |p: BlockPos| is(p.down(1), firm) && if dig { go::clear(&at, &[p.up(1), p], |_| false).is_some() } else { is(p, open) && is(p.up(1), open) };
+    (-SAME..=SAME).flat_map(|a| (-SAME..=SAME).map(move |b| pool + BlockPos::new(a, 0, b))).filter(|&l| is(l, rich) && is(l.up(1), open))
+        .flat_map(|l| DIRS.map(|(a, b)| (l + BlockPos::new(a, 1, b), l + BlockPos::new(a * 2, 1, b * 2), (-a, -b))))
+        .filter(|&(w, s, _)| clear(w) && clear(s) && !beside(&at, s)).map(|(w, s, way)| (yields(&at, w, way), Bank { stand: s, water: w })).collect()
+}
+/// 站在 w 面向 way，伸手挖得到、又不會被旁邊的石頭擋住視線的岩漿有幾格
+fn yields(at: impl Fn(BlockPos) -> Option<BlockState>, w: BlockPos, (a, b): (i32, i32)) -> i32 {
+    let is = |p: BlockPos, f: fn(BlockState) -> bool| at(p).is_some_and(f);
+    let side = |k: i32| w + BlockPos::new(b * k, 0, a * k);
+    let wide = [-1, 1].map(|k| is(side(k), open) && is(side(k).up(1), open));
+    (0..=3).flat_map(|m: i32| (-3..=3).map(move |k: i32| (m, k))).filter(|&(m, k)| (1..=10).contains(&(m * m + k * k)) && (k.abs() <= m || wide[(k > 0) as usize]))
+        .map(|(m, k)| side(k) + BlockPos::new(a * m, 0, b * m)).filter(|&p| is(p.down(1), rich) && is(p, open)).count() as i32
+}
+/// 不用挖石頭的岸邊裡，挖得到最多岩漿的
+fn bank(at: impl Fn(BlockPos) -> Option<BlockState>, pool: BlockPos) -> Option<Bank> {
+    banks(at, pool, false).into_iter().filter(|a| a.0 >= LEAST).max_by_key(|(n, b)| (*n, -(b.stand.x - pool.x).abs() - (b.stand.z - pool.z).abs(), b.stand.x, b.stand.z)).map(|a| a.1)
 }
 /// 站在 from 挖得到的，低一格，近的先
 fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, f: fn(BlockState) -> bool) -> Vec<BlockPos> {
@@ -279,26 +456,38 @@ fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, f: fn(Bloc
     all.sort_by_key(|a| (a.0, a.1.x, a.1.z));
     all.into_iter().map(|a| a.1).collect()
 }
-/// 身邊幾格內有沒有岩漿
+/// p 四周 r 格內有沒有會碰到人的岩漿。低一格又被石頭蓋住的不算
 fn hot(bot: &Client, p: BlockPos, r: i32) -> azalea::Result<bool> {
     let world = bot.world()?;
     let world = world.read();
-    Ok((-r..=r).any(|a| (-r..=r).any(|b| (-1..=1).any(|y| world.get_block_state(p + BlockPos::new(a, y, b)).is_none_or(lava)))))
+    let at = |a, y, b| world.get_block_state(p + BlockPos::new(a, y, b));
+    Ok((-r..=r).any(|a| (-r..=r).any(|b| (-1..=1).any(|y| at(a, y, b).is_none_or(lava) && !(y == -1 && at(a, 0, b).is_some_and(firm))))))
 }
 
-/// 在這個池子做黑曜石，挖到身上有 want 個。要有一桶水和鑽石鎬
+/// 在這個露天的池子做黑曜石，挖到身上有 want 個。一個岸邊不夠就換一個
 pub async fn obsidian(bot: &Client, fence: &Fence, pool: BlockPos, want: i32) -> Try {
+    for _ in 0..4 {
+        let had = act::count(bot, &vec![ItemKind::Obsidian].into())?;
+        if had >= want { return Ok(()); }
+        let spot = { let world = bot.world()?; let world = world.read(); bank(|p| world.get_block_state(p), pool) }.ok_or("沒有安全的岸邊")?;
+        for _ in 0..30 { if see::block_at(bot.position()?) == spot.stand { break; } calm(bot)?; go::hop(bot, fence, spot.stand, 3).await?; }
+        harvest(bot, fence, spot, want).await?;
+        if act::count(bot, &vec![ItemKind::Obsidian].into())? == had { break; }
+    }
+    if act::count(bot, &vec![ItemKind::Obsidian].into())? >= want { Ok(()) } else { Err("還不夠，下次再挖".into()) }
+}
+/// 站在岸邊把水倒進去，挖這裡挖得到的黑曜石，挖到身上有 want 個。要有一桶水和鑽石鎬，水桶一定會拿回來
+pub async fn harvest(bot: &Client, fence: &Fence, spot: Bank, want: i32) -> Try {
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
     if of(ItemKind::WaterBucket)? == 0 { return Err("沒有水".into()); }
     if of(ItemKind::DiamondPickaxe)? == 0 { return Err("沒有鑽石鎬".into()); }
-    let room = { let m = bot.menu()?; m.player_slots_range().any(|i| m.slot(i).is_none_or(|s| !s.is_present())) };
-    if !room && of(ItemKind::Obsidian)? == 0 { return Err("背包滿了，挖到也撿不起來".into()); }
-    let spot = { let world = bot.world()?; let world = world.read(); bank(|p| world.get_block_state(p), pool) }.ok_or("沒有安全的岸邊")?;
+    if act::full(bot)? && of(ItemKind::Obsidian)? == 0 { return Err("背包滿了，挖到也撿不起來".into()); }
     println!("        站在 {} {} {}，水倒在 {} {} {}", spot.stand.x, spot.stand.y, spot.stand.z, spot.water.x, spot.water.y, spot.water.z);
-    for _ in 0..30 { if see::block_at(bot.position()?) == spot.stand { break; } calm(bot)?; go::hop(bot, fence, spot.stand, 3).await?; }
     act::halt(bot, spot.stand).await?;
-    pour(bot, spot.water).await?;
-    let did = mine(bot, fence, spot, want).await;
+    // 在石頭裡的話，先把面向池子的那兩格挖開
+    let mut rock = false;
+    for p in [spot.water.up(1), spot.water] { if !open(act::block(bot, p)?) { rock = true; act::break_block(bot, p).await?; } }
+    let did = async { pour(bot, spot.water).await?; mine(bot, fence, spot, want).await }.await;
     bot.set_crouching(false);
     bot.walk(azalea::WalkDirection::None);
     // 水桶一定要拿回來
@@ -306,6 +495,8 @@ pub async fn obsidian(bot: &Client, fence: &Fence, pool: BlockPos, want: i32) ->
         if see::block_at(bot.position()?) != spot.stand { go::hop(bot, fence, spot.stand, 8).await.ok(); }
         if let Err(e) = scoop(bot, spot.water).await { println!("        {e}"); }
     }
+    // 有怪物過來的話，把挖開的口補起來，躲在石頭裡等牠走
+    if rock && did.is_err() { for p in [spot.water, spot.water.up(1)] { act::stuff(bot, p).await?; } }
     did
 }
 async fn mine(bot: &Client, fence: &Fence, spot: Bank, want: i32) -> Try {
@@ -313,30 +504,109 @@ async fn mine(bot: &Client, fence: &Fence, spot: Bank, want: i32) -> Try {
     bot.wait_ticks(60).await; // 等水流出去，岩漿變成黑曜石
     if hot(bot, spot.water, 2)? { return Err("水沒把旁邊的岩漿蓋住，不靠近".into()); }
     go::hop(bot, fence, spot.water, 2).await?;
-    bot.set_crouching(true); // 蹲著才不會被水沖下去
-    let begin = Instant::now();
-    let mut dug = have()?;
-    while have()? < want && begin.elapsed() < Duration::from_secs(300) {
+    let feet = footing(bot, spot)?;
+    let (begin, had) = (Instant::now(), have()?);
+    let (mut dug, mut slips) = (had, 0);
+    rest(bot, feet, 40).await?;
+    while have()? < want && dug < want && begin.elapsed() < Duration::from_secs(300) {
         calm(bot)?;
-        if burning(bot) || bot.health()? <= act::HURT { return Err("受傷了，先停".into()); }
-        if hot(bot, spot.water, 2)? { return Err("旁邊又有岩漿，不挖了".into()); }
-        let next = { let world = bot.world()?; let world = world.read(); reach(|p| world.get_block_state(p), spot.water, |s| BlockKind::from(s) == BlockKind::Obsidian) }.into_iter().find(|&p| act::aim(bot, p, false).is_ok_and(|a| a.is_some()));
-        let Some(p) = next.filter(|_| dug < want) else { break };
-        act::break_block(bot, p).await?;
-        dug += 1;
-        bot.wait_ticks(10).await;
+        if burning(bot) || bot.health()? <= act::HURT { return Err(WOUNDED.into()); }
+        let me = see::block_at(bot.position()?);
+        if hot(bot, spot.water, 2)? || hot(bot, BlockPos::new(me.x, spot.water.y, me.z), 1)? { return Err("旁邊又有岩漿，不挖了".into()); }
+        // 頭在水裡挖得慢五倍，也會淹死
+        if { let (eye, world) = (bot.eye_position()?, bot.world()?); let world = world.read(); crate::swim::under(|p| world.get_block_state(p), eye) } { break; }
+        let next = { let world = bot.world()?; let world = world.read(); order(|p| world.get_block_state(p), spot.water, me) }.into_iter().find(|&p| act::aim(bot, p, false).is_ok_and(|a| a.is_some()));
+        let Some(p) = next else { break };
+        let did = tokio::select! { d = act::break_block(bot, p) => d, e = stay(bot, feet) => e };
+        match did {
+            Ok(()) => dug += 1,
+            // 被水推開，準心離開那一塊就會停，不是伺服器不讓挖：站穩再挖一次
+            Err(e) if slips < SLIPS && [act::DENIED, act::UNSEEN].contains(&&*e.to_string()) => slips += 1,
+            Err(e) => { bot.walk(WalkDirection::None); return Err(e); }
+        }
+        rest(bot, feet, 10).await?;
     }
-    bot.set_crouching(false);
-    // 撿掉下去的。旁邊有岩漿的不去撿
-    let end = Instant::now();
-    while have()? < want && end.elapsed() < Duration::from_secs(40) {
-        let drops: Vec<BlockPos> = see::near::<With<Item>>(bot)?.into_iter().filter(|e| e.get_component::<ItemItem>().is_some_and(|i| i.0.kind() == ItemKind::Obsidian)).filter_map(|e| e.position().ok()).map(see::block_at).collect();
-        let Some(to) = drops.into_iter().find(|&p| (p.x - spot.water.x).abs().max((p.z - spot.water.z).abs()) <= 8 && hot(bot, p, 1).is_ok_and(|h| !h)) else { break };
-        if go::hop_by(bot, fence, to, 3, 1).await.is_err() { bot.wait_ticks(10).await; }
-    }
-    println!("        身上有 {} 個黑曜石", have()?);
-    if have()? >= want { Ok(()) } else { Err("還不夠，下次再挖".into()) }
+    bot.walk(WalkDirection::None);
+    let did = gather(bot, spot.water, want).await;
+    act::press(bot, (None, false));
+    println!("        挖了 {} 塊，身上有 {} 個黑曜石", dug - had, have()?);
+    did
 }
+/// 一個岸邊最多被水推開幾次
+const SLIPS: u32 = 8;
+/// 站在池子裡的哪一格挖：離岸邊兩格最好，挖下來的掉在旁邊，自己就撿起來了。再過去一格內還有岩漿的話就站近一點
+fn footing(bot: &Client, spot: Bank) -> azalea::Result<BlockPos> {
+    let (way, mut to) = (spot.water - spot.stand, spot.water);
+    for _ in 0..2 {
+        let p = to + way;
+        let free = firm(act::block(bot, p.down(1))?) && [p, p.up(1)].iter().all(|&q| act::block(bot, q).is_ok_and(|s| s.is_collision_shape_empty()));
+        if !free || hot(bot, p, 1)? { break; }
+        to = p;
+    }
+    Ok(to)
+}
+/// 要挖的黑曜石照順序排：離水源近的先，水才流得進挖開的坑；人站在 feet，腳下那塊最後。
+/// 水沒蓋到的不挖，底下可能還有岩漿，掉下去會燒掉
+fn order(at: impl Fn(BlockPos) -> Option<BlockState>, water: BlockPos, feet: BlockPos) -> Vec<BlockPos> {
+    let is = |p: BlockPos, f: fn(BlockState) -> bool| at(p).is_some_and(f);
+    let mut all: Vec<BlockPos> = [water, BlockPos::new(feet.x, water.y, feet.z)].into_iter().flat_map(|c| reach(&at, c, glassy)).collect();
+    all.retain(|&p| is(p.up(1), go::wet) || DIRS.iter().any(|&(x, z)| is(p + BlockPos::new(x, 0, z), go::wet)));
+    all.sort_by_key(|p| ((p.x, p.z) == (feet.x, feet.z), (p.x - water.x).pow(2) + (p.z - water.z).pow(2), p.x, p.z));
+    all.dedup();
+    all
+}
+/// 在水裡站住，不會自己結束。水流會一直把人往外推。
+/// 真的發生過（2026-12-27）：以為蹲著就不會動，結果被沖走兩格，挖到一半就斷了
+async fn stay(bot: &Client, to: BlockPos) -> Try {
+    loop {
+        bot.walk(keys(bot.position()?, bot.physics()?.velocity, to.center_bottom(), bot.direction()?.y_rot()));
+        bot.wait_ticks(1).await;
+    }
+}
+/// 站穩 n tick，順便等東西飄過來
+async fn rest(bot: &Client, to: BlockPos, n: usize) -> Try { tokio::select! { e = stay(bot, to) => e, _ = bot.wait_ticks(n) => Ok(()) } }
+/// 人在 at、速度 v、面向 yaw 度，想站在 to：要按哪些方向鍵。不轉頭，才不會打斷挖掘；差不多到了就不按
+fn keys(at: Vec3, v: Vec3, to: Vec3, yaw: f32) -> WalkDirection {
+    use WalkDirection::*;
+    let d = to - at - v * 3.;
+    if d.horizontal_distance() < 0.1 { return None; }
+    let turn = ((-d.x).atan2(d.z).to_degrees() - yaw as f64).rem_euclid(360.);
+    [Forward, ForwardRight, Right, BackwardRight, Backward, BackwardLeft, Left, ForwardLeft][(turn / 45.).round() as usize % 8]
+}
+/// 把掉下去的黑曜石撿起來。它們沉在挖開的坑裡，站在岸邊搆不到，要走進去。
+/// 坑裡都是水，岩漿一碰到水就變成石頭，所以不會燙到；旁邊還露出岩漿的就不去撿
+async fn gather(bot: &Client, water: BlockPos, want: i32) -> Try {
+    let have = || act::count(bot, &vec![ItemKind::Obsidian].into());
+    let begin = Instant::now();
+    let mut lost: Vec<BlockPos> = vec![]; // 試過撿不到的
+    while have()? < want && begin.elapsed() < Duration::from_secs(60) {
+        bot.wait_ticks(1).await;
+        calm(bot)?;
+        let (me, had) = (bot.position()?, have()?);
+        let drops: Vec<Vec3> = see::near::<With<Item>>(bot)?.into_iter().filter(|e| e.get_component::<ItemItem>().is_some_and(|i| i.0.kind() == ItemKind::Obsidian)).filter_map(|e| e.position().ok()).collect();
+        // 走直線過去，經過的每一格旁邊都不能有岩漿。要走進坑裡的話，坑底和坑邊也不能有：水還沒流進去的時候會露出來
+        let is = |p: BlockPos, f: fn(BlockState) -> bool| act::block(bot, p).is_ok_and(f);
+        let safe = |to: Vec3| (0..=8).all(|n| {
+            let p = see::block_at(me + (to - me) * (n as f64 / 8.));
+            let (p, pit) = (BlockPos::new(p.x, water.y, p.z), BlockPos::new(p.x, water.y - 1, p.z));
+            hot(bot, p, 1).is_ok_and(|h| !h) && (is(pit, firm) || ![pit, pit.down(1), pit.north(1), pit.south(1), pit.east(1), pit.west(1)].into_iter().any(|q| is(q, lava)))
+        });
+        let Some(to) = drops.into_iter().find(|&p| apart(see::block_at(p), water) <= 8 && !lost.contains(&see::block_at(p)) && safe(p)) else { break };
+        for _ in 0..80 {
+            if have()? > had { break; }
+            if burning(bot) || bot.health()? <= act::HURT { return Err(WOUNDED.into()); }
+            let at = bot.position()?;
+            let far = (to - at).horizontal_distance();
+            // 東西比較高，或頂到牆了就往上浮，不然就讓自己沉下去
+            act::press(bot, ((far > 0.2).then(|| direction_looking_at(at, to).y_rot()), to.y > at.y + 0.6 || bot.physics()?.horizontal_collision));
+            bot.wait_ticks(1).await;
+        }
+        act::press(bot, (None, false));
+        if have()? == had { lost.push(see::block_at(to)); }
+    }
+    Ok(())
+}
+pub const WOUNDED: &str = "受傷了，先停";
 fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err(act::DISTURBED.into()) } }
 
 #[cfg(test)]
@@ -357,6 +627,86 @@ mod tests {
         for a in -1..=1 { for c in -1..=1 { assert!(!at(b.stand + BlockPos::new(a, -1, c)).is_some_and(lava)); } }
         assert!(reach(at, b.water, source).len() as i32 >= FRAME);
     }
+    /// 水從 w 流出去的樣子，照遊戲的規則：一格矮一級，底下是空的就往下掉，不再往旁邊流
+    fn flow(world: &ChunkStorage, w: BlockPos) {
+        let water = |n: u8| BlockState::from(azalea::block::blocks::Water { level: azalea::block::properties::WaterLevel::from(n as azalea::block::BlockStateIntegerRepr) });
+        let empty = |p: BlockPos| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_empty());
+        for x in 0..16 { for z in 0..16 { for y in w.y - 2..=w.y { let p = BlockPos::new(x, y, z); if world.get_block_state(p).is_some_and(go::wet) { world.set_block_state(p, Air.into()); } } } }
+        let (mut todo, mut seen) = (std::collections::VecDeque::from([(w, 0u8)]), std::collections::HashMap::from([(w, 0u8)]));
+        while let Some((p, n)) = todo.pop_front() {
+            if seen[&p] != n { continue; }
+            world.set_block_state(p, water(n));
+            if empty(p.down(1)) { if seen.insert(p.down(1), 8) != Some(8) { todo.push_back((p.down(1), 8)); } if n != 0 { continue; } }
+            let next = n % 8 + 1;
+            if next > 7 { continue; }
+            for (x, z) in DIRS { let q = p + BlockPos::new(x, 0, z); if empty(q) && seen.get(&q).is_none_or(|&m| m != 8 && m > next) { seen.insert(q, next); todo.push_back((q, next)); } }
+        }
+    }
+    /// 真的發生過：蹲著也被水沖走兩格，挖到一半斷掉。要站到離岸邊兩格的地方，
+    /// 轉頭看哪一邊、旁邊挖空了，都不會被沖走
+    #[test]
+    fn stands_firm_in_the_current() {
+        use azalea::{entity::LookDirection, physics::client_movement::ClientMovementState, pathfinder::simulation::{SimulatedPlayerBundle, Simulation}};
+        for (dx, dz) in DIRS {
+            // 岸邊是 -1，池子從 0 開始，5 格寬，四周都是石頭
+            let cell = |m: i32, k: i32| (dx * m + dz * k, dz * m + dx * k);
+            let mut put = vec![];
+            for m in -7..=7 { for k in -7i32..=7 {
+                let ((x, z), pool) = (cell(m, k), m >= 0 && k.abs() <= 2);
+                for y in [-3, -2, -1] { put.push((x, y, z, if pool { Obsidian } else { Deepslate })); }
+                if !pool && (k != 0 || m < -3) { for y in [0, 1] { put.push((x, y, z, Deepslate)); } }
+            } }
+            let world = flat(&put);
+            let pos = |m: i32, k: i32, y: i32| { let (x, z) = cell(m, k); BlockPos::new(8 + x, 70 + y, 8 + z) };
+            let (w, feet) = (pos(-1, 0, 0), pos(1, 0, 0));
+            let run = |sim: &mut Simulation, ticks: i32, yaw: f32, push: bool| -> f64 {
+                let mut far = 0f64;
+                for _ in 0..ticks {
+                    let key = if push { keys(sim.position(), sim.physics().velocity, feet.center_bottom(), yaw) } else { WalkDirection::None };
+                    let mut me = sim.app.world_mut().entity_mut(sim.entity);
+                    me.insert(LookDirection::new(yaw, 40.));
+                    me.get_mut::<ClientMovementState>().unwrap().move_direction = key;
+                    sim.tick();
+                    far = far.max((sim.position() - feet.center_bottom()).horizontal_distance());
+                }
+                far
+            };
+            flow(&world.1, w);
+            // 什麼都不按就會被沖走，這樣才知道水真的在推
+            let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(pos(0, 0, 0).center_bottom()));
+            assert!(run(&mut sim, 200, 0., false) > 2.5, "停在 {:?}", sim.position());
+            let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(w.center_bottom()));
+            run(&mut sim, 60, 0., true);
+            for n in 0..12 { let far = run(&mut sim, 20, n as f32 * 30., true); assert!(far < 0.35, "往 {dx} {dz}，面向 {} 度，被沖走 {far:.2} 格", n * 30); }
+            // 一塊一塊挖空，水跟著流進去
+            for (m, k) in [(0, 0), (0, 1), (0, -1), (1, 1), (1, -1), (2, 0), (2, 1), (2, -1)] {
+                world.1.set_block_state(pos(m, k, -1), Air.into());
+                flow(&world.1, w);
+                let far = run(&mut sim, 40, (m * 70 + k * 40) as f32, true);
+                assert!(far < 0.35 && sim.position().y > 69.9, "往 {dx} {dz}，挖掉 {m} {k} 以後在 {:?}", sim.position());
+            }
+        }
+    }
+    /// 離水源近的先挖，腳下那塊最後，水沒蓋到的不挖
+    #[test]
+    fn digs_next_to_the_water_first() {
+        let mut put: Vec<(i32, i32, i32, BlockKind)> = (0..5).flat_map(|x| (-1..=1).map(move |z| (x, -1, z, Obsidian))).collect();
+        put.extend((-1..3).flat_map(|x| (-1..=1).map(move |z| (x, 0, z, Water))));
+        let world = flat(&put);
+        let (w, feet) = (BlockPos::new(7, 70, 8), BlockPos::new(9, 70, 8));
+        let all = order(|p| world.1.get_block_state(p), w, feet);
+        let far = |p: &BlockPos| (p.x - w.x).pow(2) + (p.z - w.z).pow(2);
+        let (last, rest) = all.split_last().unwrap();
+        assert_eq!((*last, all.len()), (feet.down(1), 9), "{all:?}");
+        assert!(rest.is_sorted_by_key(far) && all.iter().all(|p| p.x <= 10), "{all:?}");
+    }
+    /// 上次澆過水、還沒挖完的池子，也算有得挖
+    #[test]
+    fn counts_obsidian_left_from_last_time() {
+        let all: Vec<_> = pool().into_iter().map(|(x, y, z, _)| (x, y, z, Obsidian)).collect();
+        let world = flat(&all);
+        assert!(bank(|p| world.1.get_block_state(p), BlockPos::new(8, 69, 8)).is_some());
+    }
     /// 太小的、太遠的不去，其他的先去最近的
     #[test]
     fn picks_the_nearest_big_pool() {
@@ -365,26 +715,61 @@ mod tests {
         assert_eq!(pick(&all, home, me), Some(BlockPos::new(90, 63, 0)));
         assert_eq!(pick(&all[..2], home, me), None);
     }
-    /// 順利就一直往同一邊，卡住和太遠才換
+    /// 站在 p 會看到的區塊
+    fn sees(seen: &mut Chunks, p: BlockPos) { for a in -WIDE..=WIDE { for b in -WIDE..=WIDE { seen.insert(((p.x >> 4) + a, (p.z >> 4) + b)); } } }
+    /// 順利就一直往同一邊，卡住、有精英怪才換
     #[test]
     fn keeps_going_one_way() {
         let home = BlockPos::new(0, 64, 0);
-        let mut c = Course::new(0.);
-        for n in 0..8 { assert_eq!(c.next(BlockPos::new(n * 20, 64, 0), home), 0.); }
-        for x in [180, 178] { assert_eq!(c.next(BlockPos::new(x, 64, 0), home).abs(), 180., "太遠了，往回走"); }
-        assert_eq!((c.way, c.trips), (137.5, 1), "回頭的路上不會一直換方向");
-        // 走過三趟就走遠一點，但池子要在會去的範圍裡
-        assert_eq!([0, 2, 3, 99].map(|trips| Course { trips, ..Course::new(0.) }.out()), [170, 170, 230, TRIP - 128]);
-        let mut c = Course::new(0.);
-        for _ in 0..5 { assert_eq!(c.next(home, home), 0.); }
+        let (mut c, mut seen) = (Course::new(45.), Chunks::new());
+        for n in 0..12 { let p = BlockPos::new(n * 14, 64, n * 14); sees(&mut seen, p); assert_eq!(c.next(p, home, &seen), 45.); }
         // 以前換一邊以後，下一段又再換，永遠走不出去
-        for _ in 0..5 { assert_eq!(c.next(home, home), 137.5, "被擋住了，換一邊，而且要走一陣子"); }
-        assert_eq!(c.next(home, home), 275.);
+        let (mut c, mut seen) = (Course::new(0.), Chunks::new());
+        sees(&mut seen, home);
+        for _ in 0..5 { assert_eq!(c.next(home, home, &seen), 0.); }
+        let way = c.next(home, home, &seen);
+        assert!((30. ..=330.).contains(&way), "被擋住了要換一邊：{way}");
+        for _ in 0..4 { assert_eq!(c.next(home, home, &seen), way, "換了要走一陣子"); }
+        let third = c.next(home, home, &seen);
+        assert!(!c.blocked(home, third) && c.blocked(home, 0.) && c.blocked(home, way), "兩邊都不通：{third}");
         // 真的發生過：剛從精英怪那裡逃回來，又往同一個方向走，被打死了
         let mut c = Course::new(90.);
-        assert_eq!(c.next(home, home), 90.);
+        assert_eq!(c.next(home, home, &seen), 90.);
         c.avoid(BlockPos::new(0, 64, 60));
-        for _ in 0..12 { let way = c.next(home, home); assert!(!c.risky(home, way), "{way}"); c.turn(); }
+        for _ in 0..12 { let way = c.next(home, home, &seen); assert!(!c.risky(home, way), "{way}"); c.turn(); }
+    }
+    /// 都看過了就到處走走，但不往精英怪那邊；太遠就回頭
+    #[test]
+    fn wanders_when_all_is_seen() {
+        let home = BlockPos::new(0, 64, 0);
+        let mut seen = Chunks::new();
+        for x in -40..40 { for z in -40..40 { seen.insert((x, z)); } }
+        let mut c = Course::new(0.);
+        c.avoid(BlockPos::new(40, 64, 0));
+        let mut all = HashSet::new();
+        for n in 0..60 { let p = BlockPos::new(-n * 2, 64, 0); let way = c.next(p, home, &seen); assert!(!c.risky(p, way), "{way}"); all.insert(way as i32); }
+        assert!(all.len() > 4, "只走 {all:?}");
+        assert_eq!(c.next(BlockPos::new(0, 64, EDGE + 5), home, &seen), -90.);
+    }
+    /// 每 5 分鐘回家一趟再出門，一小時內把離家 500 格的地方看過大半，不走到更遠。以前只會重看家附近
+    #[test]
+    fn sees_new_places_every_trip() {
+        let home = BlockPos::new(0, 64, 0);
+        let (mut c, mut seen) = (Course::new(200.), Chunks::new());
+        let mut had = 0;
+        for trip in 0..12 {
+            let mut p = home;
+            c.turn();
+            for _ in 0..40 {
+                sees(&mut seen, p);
+                let w = c.next(p, home, &seen).to_radians();
+                p += BlockPos::new((w.cos() * 17.).round() as i32, 0, (w.sin() * 17.).round() as i32);
+                assert!(apart(p, home) <= EDGE + 40, "走太遠 {p:?}");
+            }
+            if trip < 4 { assert!(seen.len() > had + 250, "第 {trip} 趟只多看了 {} 個", seen.len() - had); }
+            had = seen.len();
+        }
+        assert!(seen.len() > 3000, "只看了 {} 個", seen.len());
     }
     /// 太小的池子不夠做一個門，不去
     #[test]

@@ -224,6 +224,8 @@ fn left(bot: &Client) -> azalea::Result<[u32; 3]> {
     }
     Ok(n)
 }
+/// 身上這種工具裡最好的那個還能用幾次，沒有就是 0
+pub fn lasts(bot: &Client, k: ItemKind) -> azalea::Result<u32> { let menu = bot.menu()?; Ok(menu.slots()[menu.player_slots_range()].iter().filter(|i| i.kind() == k).map(uses).max().unwrap_or(0)) }
 /// 一個工具還能用幾次
 fn uses(i: &ItemStack) -> u32 {
     let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
@@ -257,8 +259,12 @@ fn stand(s: BlockState) -> bool {
     !s.is_collision_shape_empty() && !harmful(s) && s.base_collision_shape().bounds().max.y <= 1.0
 }
 
-/// 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None
+/// 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好
 pub fn solid(s: BlockState) -> Option<Block> {
+    static ALL: LazyLock<Vec<Option<Block>>> = LazyLock::new(|| (0..=BlockState::MAX_ID).map(|id| BlockState::try_from(id).ok().and_then(known)).collect());
+    ALL[s.id() as usize]
+}
+fn known(s: BlockState) -> Option<Block> {
     use BlockKind::*;
     if space(s) { return None; }
     let k = BlockKind::from(s);

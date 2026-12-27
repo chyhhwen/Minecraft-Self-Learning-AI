@@ -26,7 +26,7 @@ pub fn sort(k: ItemKind) -> usize {
 
 /// 身上留幾格，多的放箱子
 fn carry(k: ItemKind) -> usize {
-    if !home::keep(k) { 0 } else if k == ItemKind::Cobblestone || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
+    if !home::keep(k) { 0 } else if matches!(k, ItemKind::Cobblestone | ItemKind::StonePickaxe) || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
 }
 
 fn file(n: usize) -> String { format!("{}/../runs/box{n}.txt", env!("CARGO_MANIFEST_DIR")) }
@@ -89,7 +89,9 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
 }
 
 /// 拿出全部的某種東西，先找它那一類的箱子，再找雜物箱
-pub async fn take(bot: &Client, all: &[Option<BlockPos>], what: &str) -> Try {
+pub async fn take(bot: &Client, all: &[Option<BlockPos>], what: &str) -> Try { some(bot, all, what, usize::MAX).await }
+/// 同上，最多拿 most 格
+pub async fn some(bot: &Client, all: &[Option<BlockPos>], what: &str, mut most: usize) -> Try {
     let k: ItemKind = what.parse().map_err(|_| format!("沒有 {what} 這種東西"))?;
     let mut order = vec![sort(k)];
     if order[0] != KINDS.len() - 1 { order.push(KINDS.len() - 1); }
@@ -98,7 +100,7 @@ pub async fn take(bot: &Client, all: &[Option<BlockPos>], what: &str) -> Try {
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
-        for i in 0..size { if menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k) { chest.shift_click(i); bot.wait_ticks(3).await; } }
+        for i in 0..size { if most > 0 && menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k) { chest.shift_click(i); most -= 1; bot.wait_ticks(3).await; } }
         bot.wait_ticks(10).await;
         std::fs::write(file(n), home::listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
         chest.close();

@@ -7,6 +7,7 @@ mod estate;
 #[allow(dead_code)]
 mod boxes;
 mod build;
+mod dig;
 mod farm;
 mod fell;
 mod go;
