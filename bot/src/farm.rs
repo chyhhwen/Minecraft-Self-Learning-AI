@@ -76,6 +76,8 @@ fn save(farms: &[Farm]) {
     if let Err(e) = std::fs::write(FILE, text) { println!("        田的位置存不起來：{e}"); }
 }
 
+/// 收成、翻土、種下去，整理完一輪
+pub const DONE: &str = "整理田";
 /// 種田的下一步
 pub enum Next {
     /// 沒有要做的，照 AI 選的玩
@@ -275,7 +277,7 @@ impl Farmer {
             Err(e) => { self.bad.push(f.spot); self.left = self.left.saturating_sub(50); return Err(e); }
         }
         if grown < BREAD as usize { self.bad.push(f.spot); }
-        Ok(Next::Did("整理田"))
+        Ok(Next::Did(DONE))
     }
 }
 

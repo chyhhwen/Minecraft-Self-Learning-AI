@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
-/// 上次加蓋以後完成了幾個任務
+/// 上次加蓋以後完成了幾個任務。裝備齊了以後，AI 選的任務幾乎都用不到，
+/// 所以整理完一次田、用魔法打贏一次、做完一趟黑曜石也算。真的發生過：40 分鐘都在巡邏和種田，回家七次都沒想到要蓋門
 pub static TASKS: AtomicU32 = AtomicU32::new(0);
 /// 一趟回家最多蓋幾秒：裝備齊了，和還沒齊
 const BUILD: (u64, u64) = (300, 60);

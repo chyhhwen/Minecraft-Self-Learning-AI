@@ -314,7 +314,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 地底也用：真伺服器的時間停在中午，怪物幾乎都在洞裡
         let able = step >= magic && float.is_none() && bot.health()? > act::HURT && crate::magic::learned() && act::menace(bot, act::HORDE)?.is_empty()
             && { let bad = act::elites(bot, 24.)?; bad.is_empty() || crate::go::escape(bot, &fence, &bad, 12.)?.is_some() }; // 真的發生過：在直井裡對精英怪用魔法，退不開，4 秒就死了
-        let aim = if able { crate::magic::seen(bot)?.into_iter().next().filter(|f| f.0 >= crate::magic::least(f.3, w.mouth.is_some())) } else { None };
+        let aim = if able { crate::magic::marks(bot)?.into_iter().next().filter(|f| f.0 >= crate::magic::least(f.3, w.mouth.is_some())) } else { None };
         // 裝備齊、血夠、不餓，就去找普通怪物練等級。走到看得見，下面的魔法就會開打
         let healthy = bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && w.food >= 12;
         if !busy && !weak && healthy && lacks.is_empty() && aim.is_none() && w.ticks >= prowl && w.foes.is_empty() && float.is_none() && crate::magic::learned() && act::menace(bot, act::HORDE)?.is_empty() {
@@ -426,7 +426,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Ok(Next::Rest) => {}
                 Ok(Next::Act(a)) => (bench, why) = (Some(a), "種田"),
                 // 收成一次會多很多種子，不是別人給的
-                Ok(Next::Did(_)) => { roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
+                Ok(Next::Did(what)) => { if what == crate::farm::DONE { crate::manor::TASKS.fetch_add(1, Relaxed); } roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
                 Err(e) => { println!("        {e}"); roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
             }
         }
@@ -508,8 +508,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             mood::think(bot, "用魔法打怪物");
             let shot = crate::magic::duel(bot, &fence).await?; // 離不開技能模式就什麼都不能做，只好結束
             println!("        放了 {shot} 次，血 {:.1}", bot.health()?);
-            let left = !crate::magic::seen(bot)?.is_empty();
-            if shot > 0 && !left { mood::say(bot, Mood::Won); }
+            let left = !crate::magic::marks(bot)?.is_empty();
+            if shot > 0 && !left { mood::say(bot, Mood::Won); crate::manor::TASKS.fetch_add(1, Relaxed); }
             // 進不了技能模式，或放了很多次還打不死，就先做別的
             magic = step + if shot == 0 || shot >= 8 && left { 10 } else { 2 };
             fought |= shot > 0;

@@ -822,12 +822,12 @@ pub const HORDE: f64 = 32.;
 pub fn bold(bot: &Client) -> azalea::Result<bool> {
     Ok(bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && bot.hunger()?.food >= 12 && crate::magic::learned() && lacks(bot)?.is_empty() && menace(bot, 24.)?.is_empty())
 }
-/// far 格內真的過得來的精英怪站在哪裡，關在洞穴裡的不算。近的在前
+/// far 格內真的過得來的精英怪站在哪裡，關在洞穴裡的不算，躲在水裡的要算。近的在前
 pub fn menace(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
     let (all, me) = (elites(bot, far)?, see::block_at(bot.position()?));
     let world = bot.world()?;
     let world = world.read();
-    Ok(all.into_iter().filter(|&foe| see::threat(|p| world.get_block_state(p), me, foe)).collect())
+    Ok(all.into_iter().filter(|&foe| see::threat(|p| world.get_block_state(p).map(see::dry), me, foe)).collect())
 }
 /// 附近有沒有取了名字的怪物，伺服器的精英怪都有名字。硬打會輸
 pub fn elite(bot: &Client) -> azalea::Result<bool> {

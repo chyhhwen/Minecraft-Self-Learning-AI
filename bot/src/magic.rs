@@ -53,10 +53,14 @@ async fn switch(bot: &Client, to: bool) -> azalea::Result<bool> {
 }
 
 /// 看得到的怪物，近的排前面：多遠、身體中間在哪、站在哪格
-pub fn seen(bot: &Client) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> {
+pub fn seen(bot: &Client) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> { look(bot, true) }
+/// 同上，但只有可以主動打的。精英怪再遠也不惹
+pub fn marks(bot: &Client) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> { look(bot, false) }
+fn look(bot: &Client, elite: bool) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> {
     let eye = bot.eye_position()?;
     let mut all = vec![];
     for (e, kind) in see::foes(bot)? {
+        if !elite && see::named(&e) { continue; }
         let (Ok(feet), Ok(size)) = (e.position(), e.dimensions()) else { continue };
         let p = feet.up(size.height as f64 / 2.);
         let far = p.distance_to(eye);
@@ -99,7 +103,7 @@ async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
         // 打起來就不能傳送，精英怪靠過來就先收手
         if !act::menace(bot, act::WARY)?.is_empty() { println!("        精英怪來了，不打了"); break; }
         let foes = seen(bot)?;
-        let Some(&(far, at, ..)) = foes.first() else {
+        let Some(&(far, at, ..)) = marks(bot)?.first() else {
             calm += 1;
             if calm > 40 { break; } // 兩秒都沒看到就是打完了
             bot.wait_ticks(1).await;

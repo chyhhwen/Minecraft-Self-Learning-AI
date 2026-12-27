@@ -198,6 +198,9 @@ pub fn threat(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, foe: Bl
     (2..=SIGHT).all(|y| clear(foe.up(y)) || at(foe.up(y)).is_some_and(|s| VANILLA_TAGS[tag::LEAVES].contains(&s.into()))) || (1..n).all(|i| clear(a + BlockPos::new(part(d.x, i), part(d.y, i), part(d.z, i))))
 }
 
+/// 水當成空的。看精英怪過不過得來的時候用：牠們會從水裡上來，水擋不住
+pub fn dry(s: BlockState) -> BlockState { if s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Water { BlockState::AIR } else { s } }
+
 /// 可以打來吃的動物，近的排前面。幼獸沒有肉；有名字的是別人養的
 pub fn animals(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
     let mut all = near::<Or<(With<Cow>, With<Pig>, With<Sheep>, With<Chicken>)>>(bot)?;
@@ -401,6 +404,23 @@ mod tests {
         assert!(!on(cave(3), me, BlockPos::new(5, -5, 0)), "腳下的洞穴");
         assert!(on(cave(0), BlockPos::new(0, -5, 0), BlockPos::new(5, -5, 0)), "跟牠在同一個洞穴");
         assert!(!on(vec![], BlockPos::new(0, -12, 0), BlockPos::new(2, 0, 0)), "在很深的地底，牠在地面上走");
+    }
+
+    /// 躲在深水裡的精英怪也過得來。真的發生過：統領在 3 格深的水裡，沒算到，游過去兩下掉了 25 滴血
+    #[test]
+    fn water_does_not_stop_an_elite() {
+        use BlockKind::*;
+        let river: Vec<_> = (3..=15).flat_map(|x| (-4..0).flat_map(move |y| (-2..=2).map(move |z| (x, y, z, Water)))).collect();
+        let (me, foe) = (BlockPos::new(0, 0, 0), BlockPos::new(11, -4, 0));
+        let at = world(river.clone());
+        assert!(!threat(|p| Some(at(p)), me, foe), "普通的怪物照舊，水當成擋住");
+        assert!(threat(|p| Some(dry(at(p))), me, foe));
+        // 河底下的洞穴，中間隔著土，還是過不來
+        let at = world(river.into_iter().chain([(11, -7, 0, Air), (11, -6, 0, Air)]).collect());
+        assert!(!threat(|p| Some(dry(at(p))), me, BlockPos::new(11, -7, 0)));
+        // 泡水的半磚、岩漿不是空的
+        assert_eq!(dry(Lava.into()), Lava.into());
+        assert_eq!(dry(Stone.into()), Stone.into());
     }
 
     /// 開場在地底要知道地面多高；站在地上、樹下都不算地底

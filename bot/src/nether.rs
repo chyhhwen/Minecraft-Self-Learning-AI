@@ -370,15 +370,29 @@ pub fn others(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, wide: i
 /// 做完或沒做成以後，隔多久再去。只是被怪物打斷的很快就再試
 fn wait(why: Option<&str>) -> u32 { if why.is_some_and(|w| w.starts_with(act::DISTURBED)) { SOON } else { AGAIN } }
 
-/// 站在門框前面用打火石點著
+/// 門洞左下角在 gate 的話，門洞是哪 6 格、外框是哪 10 塊。四個角不算
+fn frame(gate: BlockPos) -> (Vec<BlockPos>, Vec<BlockPos>) {
+    let corner = |x: i32, y: i32| (x == -1 || x == 2) && (y == -1 || y == 3);
+    let (hole, ring): (Vec<_>, Vec<_>) = (-1..=3).flat_map(|y| (-1..=2).map(move |x| (x, y))).filter(|&(x, y)| !corner(x, y)).partition(|&(x, y)| (0..2).contains(&x) && (0..3).contains(&y));
+    let at = |all: Vec<(i32, i32)>| all.into_iter().map(|(x, y)| gate + BlockPos::new(x, y, 0)).collect();
+    (at(hole), at(ring))
+}
+/// 站在門框前面用打火石點著。門洞裡只要有一片落葉，火就不會變成門，還會燒到旁邊的樹和柵欄，
+/// 所以外框要完整、門洞要清空了才點
 pub async fn kindle(bot: &Client) -> Try {
     let gate = build::portal().ok_or("還沒蓋門")?;
     let front = gate.south(2);
     build::cross(bot, front).await?;
     if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
+    let kind = |p| act::block(bot, p).map(BlockKind::from);
+    if kind(gate)? == BlockKind::NetherPortal { return Ok(()); }
+    let (hole, ring) = frame(gate);
+    let lack = ring.iter().filter(|&&p| !kind(p).is_ok_and(|k| k == BlockKind::Obsidian)).count();
+    if lack > 0 { return Err(format!("門框還差 {lack} 塊黑曜石").into()); }
+    for &p in &hole { if !act::block(bot, p)?.is_air() { act::break_block(bot, p).await?; } }
+    if !hole.iter().all(|&p| act::block(bot, p).is_ok_and(|s| s.is_air())) { return Err("門洞沒清空，先不點火".into()); }
     bot.hold(ItemKind::FlintAndSteel)?;
     let on = gate.down(1);
-    if BlockKind::from(act::block(bot, on)?) != BlockKind::Obsidian { return Err("門框還沒蓋好".into()); }
     act::face(bot, act::aim(bot, on, true)?.ok_or("看不到門框底")?).await?;
     bot.block_interact(on);
     for _ in 0..40 { bot.wait_ticks(1).await; if BlockKind::from(act::block(bot, gate)?) == BlockKind::NetherPortal { return Ok(()); } }
@@ -699,6 +713,28 @@ mod tests {
         let (last, rest) = all.split_last().unwrap();
         assert_eq!((*last, all.len()), (feet.down(1), 9), "{all:?}");
         assert!(rest.is_sorted_by_key(far) && all.iter().all(|p| p.x <= 10), "{all:?}");
+    }
+    /// 照設計圖蓋好門框，站在南邊兩格，看得到門洞底下那塊的上面，打火石才點得到。
+    /// 門洞裡的落葉和樹葉也要看得到，才清得掉：真的那塊地上就有一片
+    #[test]
+    fn can_light_the_frame() {
+        use crate::estate::{self, Part, Taste};
+        for east in [true, false] {
+            let plan = estate::design(&Taste::new(2, east), &[Part::Portal]);
+            let &(x, _, z) = plan.keys().find(|k| k.1 == -1).unwrap();
+            let world = flat(&[]);
+            let gate = BlockPos::new(8, 70, 6);
+            for ((a, y, c), s) in &plan { world.1.set_block_state(gate + BlockPos::new(a - x, *y, c - z), estate::state(s).unwrap()); }
+            let front = gate.south(2);
+            let (hole, ring) = frame(gate);
+            assert!(hole.len() == 6 && hole.iter().all(|&p| world.1.get_block_state(p).is_some_and(|s| s.is_air())), "門洞是空的");
+            assert!(ring.len() == FRAME as usize && ring.iter().all(|&p| world.1.get_block_state(p) == Some(BlockKind::Obsidian.into())), "外框是黑曜石");
+            assert!([front, front.up(1)].iter().all(|&p| world.1.get_block_state(p).is_some_and(|s| s.is_air())));
+            let eye = front.center_bottom() + Vec3::new(0., 1.62, 0.);
+            assert!(act::sight(&world.1, eye, 4.5, gate.down(1), true).is_some());
+            for &p in &hole { world.1.set_block_state(p, if p.y == gate.y { BlockKind::LeafLitter } else { BlockKind::OakLeaves }.into()); }
+            for &p in &hole { assert!(act::sight(&world.1, eye, 4.5, p, false).is_some(), "清不到 {p:?}"); world.1.set_block_state(p, BlockState::AIR); }
+        }
     }
     /// 上次澆過水、還沒挖完的池子，也算有得挖
     #[test]

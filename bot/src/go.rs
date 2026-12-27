@@ -87,7 +87,7 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
         loop {
             bot.wait_ticks(5).await;
             match act::menace(bot, wary) { Ok(all) if all.is_empty() => {} Ok(_) => return Err(SPOTTED.into()), Err(e) => return Err(e.into()) }
-            if alert > 0. && crate::magic::seen(bot)?.first().is_some_and(|f| (crate::magic::least(f.3, false)..=alert).contains(&f.0)) { return Err(SPOTTED.into()); }
+            if alert > 0. && crate::magic::marks(bot)?.first().is_some_and(|f| (crate::magic::least(f.3, false)..=alert).contains(&f.0)) { return Err(SPOTTED.into()); }
         }
     };
     let did = tokio::select! { d = follow(bot, &path, false) => d, d = watch => d };

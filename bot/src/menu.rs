@@ -1,8 +1,9 @@
 //! 打開伺服器外掛的選單，把裡面寫的字印出來。只有明講要點哪一格才會點。
 //! 用法：menu 後面依序寫要做的事：sf 是蹲下加 F，f 是按 F，/開頭是指令，數字是點那一格，r 加數字是點右鍵，s 加數字是按著 Shift 點（在 /ds shop 是全部賣掉），gear 是看護甲的數值，wear 是穿上最好的護甲，take:東西 是從家裡的箱子拿出來，
 //! cast1 是在技能模式裡對最近的怪物放第 1 格 20 秒，fight 是打 30 秒怪物，wait 是等 10 秒，grave 是拿回身邊墓碑裡的東西，
-//! build 是蓋家，store 是放東西進箱子，leave 是出門，magic 是用魔法打看到的怪物，visit 是回家修理、放東西再出門，
-//! ? 加指令是問後面可以接什麼，lock 是試物品欄有沒有鎖住，dig 是往下挖一格，手上才有東西。例如 menu sf 11 /rpgshop
+//! build 是蓋家，store 是放東西進箱子，leave 是出門，magic 是用魔法打看到的怪物，visit 是回家修理、放東西再出門，grow 是回家想下一樣要蓋什麼並開始蓋，kindle 是點著傳送門，
+//! ? 加指令是問後面可以接什麼，lock 是試物品欄有沒有鎖住，dig 是往下挖一格，手上才有東西，
+//! delve:幾 是從家旁邊往地底挖、找岩漿做黑曜石，最多做幾段，loot:幾 是傳送到第幾個墓碑拿回東西。例如 menu sf 11 /rpgshop
 use crate::act::Try;
 use azalea::{BlockPos, core::direction::Direction, prelude::*, registry::item::{ItemComponentsExt, ItemStack, components::{CustomName, ItemName, Lore}}, protocol::packets::game::{ClientboundGamePacket, ServerboundPlayerAction, ServerboundCommandSuggestion, s_player_action::Action}};
 
@@ -156,6 +157,8 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             println!("  打破了 {at}");
             continue;
         }
+        // 前面的場次完成過任務，回家想下一樣要蓋什麼並開始蓋
+        if what == "grow" { crate::manor::TASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); println!("  {}", if crate::home::visit(bot).await? { "回過家了" } else { "回不了家" }); continue; }
         if what == "visit" { println!("  {}", if crate::home::visit(bot).await? { "回過家了" } else { "回不了家" }); continue; }
         if what == "leave" { crate::home::leave(bot).await?; continue; }
         // 照玩的時候那樣用魔法：最多等 40 秒，看到 5 格外的怪物就打
@@ -163,7 +166,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             let fence = crate::see::Fence { farms: crate::farm::load(), ..Default::default() };
             for t in 0..800 {
                 bot.wait_ticks(1).await;
-                let Some(f) = crate::magic::seen(bot)?.into_iter().next().filter(|f| f.0 >= 5.) else { continue };
+                let Some(f) = crate::magic::marks(bot)?.into_iter().next().filter(|f| f.0 >= 5.) else { continue };
                 println!("  等了 {} 秒，看到 {:.1} 格外的怪物，血 {:.1}", t / 20, f.0, bot.health()?);
                 println!("  放了 {} 次，血 {:.1}，還在技能模式：{}", crate::magic::duel(bot, &fence).await?, bot.health()?, crate::magic::on(bot)?);
                 break;
