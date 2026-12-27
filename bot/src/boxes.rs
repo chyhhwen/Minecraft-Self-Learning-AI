@@ -8,7 +8,7 @@ type Try<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 /// 每個箱子放什麼，從西到東。最後一個什麼都收
 pub const KINDS: [&str; 6] = ["礦物", "石頭", "木頭", "吃的和種子", "裝備", "雜物"];
 
-fn name(k: ItemKind) -> String { k.to_str().trim_start_matches("minecraft:").to_string() }
+pub fn name(k: ItemKind) -> String { k.to_str().trim_start_matches("minecraft:").to_string() }
 
 /// 這種東西放第幾個箱子
 pub fn sort(k: ItemKind) -> usize {
@@ -47,7 +47,13 @@ async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::Cont
 /// 把用不到的分類放好
 pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     let need = build::missing(bot);
-    // 每種東西前幾格留著，正在蓋的材料也留著
+    // 蓋房子要的多留一點，但不能塞滿背包。真的發生過：橡木佔了 9 格，做好的鑽石鎬沒地方放
+    put(bot, all, |k| if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) }).await
+}
+/// 只把這幾種全部放進箱子，其他的照樣帶著
+pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> Try { put(bot, all, |k| if what.contains(&k) { 0 } else { usize::MAX }).await }
+/// 每種東西前 keep 格留在身上，多的分類放好
+async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> usize) -> Try {
     let (mut seen, mut spare) = (std::collections::HashMap::<ItemKind, usize>::new(), vec![]);
     let menu = bot.menu()?;
     for i in menu.player_slots_range() {
@@ -55,8 +61,7 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         let k = s.kind();
         let n = seen.entry(k).or_default();
         *n += 1;
-        // 蓋房子要的多留一點，但不能塞滿背包。真的發生過：橡木佔了 9 格，做好的鑽石鎬沒地方放
-        if *n > if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) } { spare.push((i - menu.player_slots_range().start(), sort(k))); }
+        if *n > keep(k) { spare.push((i - menu.player_slots_range().start(), sort(k))); }
     }
     let mut left: Vec<usize> = vec![]; // 自己的箱子放不下的，最後放雜物箱
     for n in 0..KINDS.len() {

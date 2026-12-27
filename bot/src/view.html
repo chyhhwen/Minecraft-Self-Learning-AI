@@ -98,7 +98,7 @@ gl.linkProgram(program);
 if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
 gl.useProgram(program);
 const uniform = memo(n => gl.getUniformLocation(program, n));
-const SKY = rgb(0x8fb8e8), FAR = 40;
+const SKY = rgb(0x8fb8e8), HELL = rgb(0x330808), FAR = 40;
 gl.uniform3fv(uniform('sky'), SKY); gl.uniform1f(uniform('far'), FAR);
 gl.enable(gl.DEPTH_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
@@ -630,7 +630,9 @@ function frame(t) {
   }
   const m = matrix(e, yaw, pitch, W / H);
   drawActors(world.at, close, t);
-  gl.viewport(0, 0, W, H); gl.clearColor(...SKY, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const sky = now.hell ? HELL : SKY;
+  gl.uniform3fv(uniform('sky'), sky);
+  gl.viewport(0, 0, W, H); gl.clearColor(...sky, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.uniformMatrix4fv(uniform('cam'), false, m);
   gl.uniform1i(uniform('glass'), 0); gl.enable(gl.CULL_FACE); ground.draw();
   gl.uniform1i(uniform('tiles'), 1); gl.depthFunc(gl.LEQUAL); actors.draw(); gl.uniform1i(uniform('tiles'), 0); gl.depthFunc(gl.LESS); // 外層衣服跟身體一樣大，後畫的要蓋上去

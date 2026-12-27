@@ -11,6 +11,7 @@ mod dig;
 mod farm;
 mod fell;
 mod go;
+mod hell;
 mod home;
 mod light;
 mod magic;
