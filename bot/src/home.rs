@@ -615,7 +615,7 @@ mod tests {
         }
     }
 
-    /// 完好的家不用補    /// 完好的家不用補；被炸掉幾塊就只補那幾塊，門不算
+    /// 完好的家不用補；被炸掉幾塊就只補那幾塊，門不算
     #[test]
     fn finds_the_damage() {
         let h = Home(BlockPos::new(0, 64, 0));

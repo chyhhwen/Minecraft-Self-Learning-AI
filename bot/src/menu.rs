@@ -4,7 +4,7 @@
 //! build 是蓋家，store 是放東西進箱子，leave 是出門，magic 是用魔法打看到的怪物，visit 是回家修理、放東西再出門，
 //! ? 加指令是問後面可以接什麼，lock 是試物品欄有沒有鎖住，dig 是往下挖一格，手上才有東西。例如 menu sf 11 /rpgshop
 use crate::act::Try;
-use azalea::{BlockPos, physics::collision::BlockWithShape, core::direction::Direction, prelude::*, registry::item::{ItemComponentsExt, ItemStack, components::{CustomName, ItemName, Lore}}, protocol::packets::game::{ClientboundGamePacket, ServerboundPlayerAction, ServerboundCommandSuggestion, s_player_action::Action}};
+use azalea::{BlockPos, core::direction::Direction, prelude::*, registry::item::{ItemComponentsExt, ItemStack, components::{CustomName, ItemName, Lore}}, protocol::packets::game::{ClientboundGamePacket, ServerboundPlayerAction, ServerboundCommandSuggestion, s_player_action::Action}};
 
 /// 要依序做的事：數字是點那一格，其他是打開選單
 pub fn asked() -> Option<Vec<String>> {
@@ -50,7 +50,6 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         }
         // 蓋家、把東西放進箱子、出門
         if what == "build" { crate::home::build(bot).await?; continue; }
-        // 把已經載入的地方地面多高、是什麼，記進 runs/ground.txt，找蓋東西的平地用
         // 蓋莊園：estate 是選下一樣並列出缺什麼，raise:秒數 是照圖蓋，make:東西=幾個 是合成，
         // log:幾個、sand:幾個 是去砍樹、挖沙，stone:幾個 是挖直井，glass:幾個 是燒玻璃，to:x,y,z 是走過去，up:幾格 是墊高，down:幾格 是往下挖
         if what == "estate" { crate::build::choose(bot)?; continue; }
@@ -80,7 +79,12 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             }
         }
         // 看四周地面有沒有岩漿，記進 runs/lava.txt，不動東西
-        if what == "lava" { let mut s = crate::nether::Scout::default(); for _ in 0..42 { s.look(bot)?; bot.wait_ticks(1).await; } println!("  知道的岩漿池：{:?}", crate::nether::load()); continue; }
+        if what == "lava" {
+            let mut s = crate::nether::Scout::default();
+            for _ in 0..20 { s.look(bot)?; bot.wait_ticks(1).await; }
+            println!("  看了 {} 個區塊，知道的岩漿池：{:?}", s.count(), crate::nether::load());
+            continue;
+        }
         // 用打火石點著傳送門
         if what == "kindle" { crate::nether::kindle(bot).await?; println!("  點著了"); continue; }
         // 去湖邊把水桶裝滿
@@ -103,6 +107,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // 附近有哪些動物，在哪裡
         if what == "animals" { for e in crate::see::animals(bot)? { let p = e.position()?; println!("  {} 編號 {:?} 在 {:.1} {:.1} {:.1}", e.kind()?.to_str(), e.minecraft_id(), p.x, p.y, p.z); } continue; }
         if what == "till" { till(bot).await?; continue; }
+        // 把已經載入的地方地面多高、是什麼，記進 runs/ground.txt，找蓋東西的平地用
         if what == "land" { println!("  量了 {} 格", crate::build::survey(bot)?); continue; }
         if what == "gear" { for l in crate::act::gear(bot)? { println!("  {l}"); } continue; }
         // 穿上最好的護甲，跟玩的時候一樣
@@ -195,7 +200,6 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
 fn press_f(bot: &Client) {
     bot.write_packet(ServerboundPlayerAction { action: Action::SwapItemWithOffhand, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
 }
-/// 找身邊 4 格內的墓碑（玩家頭顱），點右鍵；沒拿到東西就看打開了什麼
 /// 等選單打開，最多 2 秒。title 是標題要有的字
 async fn opened(bot: &Client, title: &str) -> Try {
     for _ in 0..40 {
@@ -249,6 +253,7 @@ async fn loot(bot: &Client, n: usize) -> Try {
     println!("  背包有 {} 格，血 {:.1}", bot.menu()?.slots()[1..].iter().filter(|i| i.is_present()).count(), bot.health()?);
     Ok(())
 }
+/// 找身邊 4 格內的墓碑（玩家頭顱），點右鍵；沒拿到東西就看打開了什麼
 async fn grave(bot: &Client) -> Try {
     bot.wait_ticks(60).await; // 等傳送完、四周載入
     let me = crate::see::block_at(bot.position()?);
@@ -306,12 +311,7 @@ fn aim(bot: &Client) -> azalea::Result<Option<String>> {
         let far = p.distance_to(eye);
         let world = bot.world()?;
         let world = world.read();
-        let clear = (1..(far * 4.) as i32).all(|i| {
-            let k = i as f64 / (far * 4.);
-            let at = crate::see::block_at(azalea::Vec3::new(eye.x + (p.x - eye.x) * k, eye.y + (p.y - eye.y) * k, eye.z + (p.z - eye.z) * k));
-            world.get_block_state(at).is_some_and(|s| s.is_collision_shape_empty())
-        });
-        if far <= 25. && clear { all.push((far, format!("{kind:?} {:?}，{far:.1} 格", e.minecraft_id().ok()), p)); }
+        if far <= 25. && crate::magic::clear(|p| world.get_block_state(p), eye, p) { all.push((far, format!("{kind:?} {:?}，{far:.1} 格", e.minecraft_id().ok()), p)); }
     }
     let Some((_, name, p)) = all.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)) else { return Ok(None) };
     let d = azalea::bot::direction_looking_at(eye, p);

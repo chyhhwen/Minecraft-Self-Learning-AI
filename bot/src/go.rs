@@ -62,8 +62,13 @@ pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<
     Err("重找 30 次路還是走不到".into())
 }
 
-/// 在原地打轉的時候，往 turn 度那邊走 far 格左右，那邊不通就換方向。不挖東西，也不踩自己種的小麥
-pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Try {
+/// 走到一半看到怪物，馬上要處理，不用等
+pub const SPOTTED: &str = "看到怪物，先停";
+/// 往 turn 度那邊走 far 格左右，那邊不通就換方向。不挖東西，也不踩自己種的小麥
+pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Try { stray(bot, fence, turn, far, 0.).await }
+/// 同上，但是看得到 alert 格內有普通怪物也先停下來，換成用魔法打
+pub async fn patrol(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> act::Try { stray(bot, fence, turn, far, alert).await }
+async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> act::Try {
     let me = see::block_at(bot.position()?);
     let path = {
         let world = bot.world()?;
@@ -78,7 +83,8 @@ pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Tr
     let watch = async {
         loop {
             bot.wait_ticks(5).await;
-            match act::menace(bot, fence, act::WARY) { Ok(all) if all.is_empty() => {} Ok(_) => return Err("看到精英怪，先停".into()), Err(e) => return Err(e.into()) }
+            match act::menace(bot, act::WARY) { Ok(all) if all.is_empty() => {} Ok(_) => return Err(SPOTTED.into()), Err(e) => return Err(e.into()) }
+            if alert > 0. && crate::magic::seen(bot)?.first().is_some_and(|f| (crate::magic::least(f.3, false)..=alert).contains(&f.0)) { return Err(SPOTTED.into()); }
         }
     };
     let did = tokio::select! { d = follow(bot, &path, false) => d, d = watch => d };
@@ -187,7 +193,10 @@ fn railing(s: BlockState) -> BlockState {
 /// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
 pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try { hop_by(bot, fence, to, most, 0).await }
 /// 同上，走到離 to 這麼多格以內就好
-pub async fn hop_by(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> act::Try {
+pub async fn hop_by(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> act::Try { leap(bot, fence, to, most, by, true).await }
+/// 去找怪物的時候用：路上要游泳就不去，在水裡沒辦法打
+pub async fn chase(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try { leap(bot, fence, to, most, 0, false).await }
+async fn leap(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32, swim: bool) -> act::Try {
     let me = see::block_at(bot.position()?);
     let path = {
         let world = bot.world()?;
@@ -196,6 +205,7 @@ pub async fn hop_by(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
         // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
         plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by).ok_or("找不到路")?
     };
+    if !swim && path.iter().any(|m| m.way == Way::Swim) { return Err("要游泳，不去".into()); }
     let did = follow(bot, &path[..most.min(path.len())], false).await;
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
@@ -469,6 +479,26 @@ mod tests {
             assert!(p.iter().all(|m| m.dig.is_empty()));
             assert_eq!(p.iter().map(|m| m.way == Way::Swim).collect::<Vec<_>>(), [true, true, true, true, false, false, false, false]);
             assert_eq!(p[3].to, at(4, 0, 0));
+        }
+    }
+
+    /// 柵欄有一格半高，跳不過去：要繞路，整個圍起來就沒有路；打開的柵欄門可以走
+    #[test]
+    fn never_jumps_over_fences() {
+        let ring = |gate: BlockKind| (-2..=2).flat_map(|a| [(a, 2), (a, -2), (2, a), (-2, a)]).map(|(x, z)| (at(x, 0, z), if (x, z) == (2, 0) { gate } else { BlockKind::OakFence })).collect::<Vec<_>>();
+        // 有 railing 和沒有的都要這樣，巡邏和逃跑的路沒有用 railing
+        for railed in [false, true] {
+            let go = |put: Vec<(BlockPos, BlockKind)>, open: bool| {
+                let put: HashMap<_, _> = put.into_iter().collect();
+                plan(|p| {
+                    let s: BlockState = put.get(&p).copied().unwrap_or(if p.y < 0 { BlockKind::Stone } else { BlockKind::Air }).into();
+                    let s = if open && p == at(2, 0, 0) { (0..=BlockState::MAX_ID).filter_map(|id| BlockState::try_from(id).ok()).find(|s| BlockKind::from(*s) == BlockKind::OakFenceGate && s.is_collision_shape_empty()).expect("有打開的門") } else { s };
+                    Some(if railed { railing(s) } else { s })
+                }, at(1000, 0, 1000), at(0, 0, 0), GOAL, |p| p == GOAL)
+            };
+            assert!(go(ring(BlockKind::OakFence), false).is_none(), "圍起來 {railed}");
+            assert!(go(ring(BlockKind::OakFenceGate), false).is_none(), "門關著 {railed}");
+            assert!(go(ring(BlockKind::OakFenceGate), true).is_some_and(|p| p.iter().any(|m| m.to == at(2, 0, 0))), "門開著 {railed}");
         }
     }
 

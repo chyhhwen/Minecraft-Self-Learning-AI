@@ -3,7 +3,7 @@
 use crate::farm::Farm;
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::{entity::Entity, query::{Or, QueryFilter, With}};
-use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Chicken, Cow, CustomName, Pig, Sheep}};
+use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Chicken, Cow, CustomName, Ghast, Hoglin, IronGolem, MagmaCube, Phantom, Pig, Sheep, Shulker, Slime}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}}, tags::blocks as tag};
@@ -78,17 +78,21 @@ pub fn update(bot: &Client, fence: &Fence, w: &mut World) -> azalea::Result<()> 
     w.see_cows(seen);
     w.clock = crate::clock();
     let night = w.night();
+    let (bold, eye) = (crate::act::bold(bot)?, bot.eye_position()?);
     let mut seen = vec![];
     for (foe, kind) in foes(bot)? {
         // 剛好消失就當牠不在。真的發生過，裝備快齊了，卻因為讀不到一隻怪物的位置就結束整場
-        let (Ok(at), Ok(what)) = (foe.position().map(block_at), foe.kind()) else { continue };
+        let (Ok(feet), Ok(what), Ok(size)) = (foe.position(), foe.kind(), foe.dimensions()) else { continue };
+        let at = block_at(feet);
         let d = at - me;
-        if d.x.abs() > SIGHT || d.z.abs() > SIGHT || d.y.abs() > SIGHT / 2 { continue; }
+        if d.x.abs() > SIGHT || d.z.abs() > SIGHT { continue; }
         // 蜘蛛白天不會主動打人，沉屍白天只打水裡的人
         if !night && match what { EntityKind::Spider | EntityKind::CaveSpider => true, EntityKind::Drowned => !bot.physics()?.is_in_water(), _ => false } { continue; }
         let world = bot.world()?;
         let world = world.read();
-        if threat(|p| world.get_block_state(p), me, at) { seen.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
+        let get = |p| world.get_block_state(p);
+        let body = feet.up(size.height as f64 / 2.);
+        if threat(get, me, at) && minds(bold, body.distance_to(eye), || crate::magic::clear(get, eye, body)) { seen.push(Foe { kind, x: w.x + d.x, y: w.y + d.z, z: w.z + d.y }); }
     }
     w.see_foes(seen);
     w.dir = facing(bot.direction()?.y_rot());
@@ -157,28 +161,38 @@ pub fn near<F: QueryFilter>(bot: &Client) -> azalea::Result<Vec<EntityRef>> {
     Ok(found.into_iter().map(|e| bot.entity_ref_for(e.0)).collect())
 }
 
-/// 附近的怪物，近的排前面，和算哪一種。終界使者和豬布林這些不惹就不打人，不算
+/// 遊戲不算在「怪物」這一類、但會打人的也要看：史萊姆、夜魅、地獄的惡魂和豬布獸，還有伺服器拿鐵巨人的身體做的頭目
+type Hostile = Or<(With<AbstractMonster>, With<Slime>, With<MagmaCube>, With<Phantom>, With<Ghast>, With<Hoglin>, With<Shulker>, With<IronGolem>)>;
+/// 附近的怪物，近的排前面，和算哪一種
 pub fn foes(bot: &Client) -> azalea::Result<Vec<(EntityRef, Kind)>> {
-    use EntityKind::*;
     let mut all = vec![];
-    for e in near::<With<AbstractMonster>>(bot)? {
-        let Ok(kind) = e.kind() else { continue };
-        let kind = match kind {
-            EntityKind::Creeper => Kind::Creeper,
-            Skeleton | Stray | Bogged | Parched | Pillager | Witch => Kind::Archer,
-            Enderman | ZombifiedPiglin | Piglin => continue,
-            _ => Kind::Melee,
-        };
-        all.push((e, kind));
-    }
+    for e in near::<Hostile>(bot)? { if let Some(kind) = e.kind().ok().and_then(|k| sort(k, named(&e))) { all.push((e, kind)); } }
     Ok(all)
 }
+/// 有取名字。伺服器的精英怪都有
+pub fn named(e: &EntityRef) -> bool { e.get_component::<CustomName>().is_some_and(|n| n.0.is_some()) }
+/// 終界使者、豬布林和鐵巨人不惹就不打人，不算；有名字的是伺服器的精英怪，要算
+fn sort(k: EntityKind, named: bool) -> Option<Kind> {
+    use EntityKind::*;
+    Some(match k {
+        EntityKind::Creeper => Kind::Creeper,
+        Skeleton | Stray | Bogged | Parched | Pillager | Witch | Ghast | Shulker => Kind::Archer,
+        Enderman | ZombifiedPiglin | Piglin | IronGolem if !named => return None,
+        _ => Kind::Melee,
+    })
+}
+/// 夠強的時候（見 act::bold），看不到又不在身邊的普通怪物就不管。far 是多遠。
+/// 真的發生過：為了躲兩隻看不到的怪物，挖洞、傳送回家、出門再挖洞，20 分鐘都在做這個
+fn minds(bold: bool, far: f64, sees: impl FnOnce() -> bool) -> bool { !bold || far <= NEAR || sees() }
+/// 這麼近的話，看不到也要管
+const NEAR: f64 = 5.;
 
 /// 站在 foe 的怪物要不要管：在露天的地方（樹葉不算遮住，不然從洞裡看不到樹下的），或中間沒有方塊擋住。
-/// 迷你世界的怪物都在地面上；關在洞穴裡的打不到人，算進去的話白天也會一直躲
-fn threat(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, foe: BlockPos) -> bool {
+/// 迷你世界的怪物都在地面上；關在洞穴裡的打不到人，算進去的話白天也會一直躲。高低差 8 格以上的也不管
+pub fn threat(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, foe: BlockPos) -> bool {
     let clear = |p: BlockPos| at(p).is_none_or(space);
     let (a, d) = (me.up(1), foe - me);
+    if d.y.abs() > SIGHT / 2 { return false; }
     let n = d.x.abs().max(d.y.abs()).max(d.z.abs());
     let part = |d: i32, i: i32| (d as f32 * i as f32 / n as f32).round() as i32;
     (2..=SIGHT).all(|y| clear(foe.up(y)) || at(foe.up(y)).is_some_and(|s| VANILLA_TAGS[tag::LEAVES].contains(&s.into()))) || (1..n).all(|i| clear(a + BlockPos::new(part(d.x, i), part(d.y, i), part(d.z, i))))
@@ -380,6 +394,7 @@ mod tests {
         assert!(on(vec![(2, 3, 0, OakLeaves)], down, BlockPos::new(2, 0, 0)), "躲在地下，牠在上面的樹下");
         assert!(!on(cave(3), me, BlockPos::new(5, -5, 0)), "腳下的洞穴");
         assert!(on(cave(0), BlockPos::new(0, -5, 0), BlockPos::new(5, -5, 0)), "跟牠在同一個洞穴");
+        assert!(!on(vec![], BlockPos::new(0, -12, 0), BlockPos::new(2, 0, 0)), "在很深的地底，牠在地面上走");
     }
 
     /// 開場在地底要知道地面多高；站在地上、樹下都不算地底
@@ -444,22 +459,35 @@ mod tests {
         }
     }
 
+    /// 伺服器拿鐵巨人、終界使者的身體做頭目，要認得出來；沒名字的不惹就不打人
+    #[test]
+    fn knows_who_fights() {
+        use EntityKind::*;
+        for k in [IronGolem, Enderman, ZombifiedPiglin, Piglin] { assert!(sort(k, false).is_none() && sort(k, true) == Some(Kind::Melee), "{k:?}"); }
+        for (k, want) in [(EntityKind::Creeper, Kind::Creeper), (Pillager, Kind::Archer), (Ghast, Kind::Archer), (Zombie, Kind::Melee), (Slime, Kind::Melee), (Vindicator, Kind::Melee)] { assert_eq!(sort(k, false), Some(want), "{k:?}"); }
+    }
+    /// 夠強的時候只管看得到的和很近的；不夠強就全部都管
+    #[test]
+    fn ignores_far_hidden_ones_when_strong() {
+        assert!(!minds(true, 12., || false), "以前為了這種一直挖洞、回家");
+        assert!(minds(true, 12., || true) && minds(true, 3., || false) && minds(false, 12., || false));
+    }
+
     /// 遊戲裡每一種方塊的每一種狀態都轉一次：不能當掉，木頭一定是樹，水和岩漿一定過不去
     #[test]
     fn every_block_in_the_game() {
         let grass = BlockState::from(BlockKind::GrassBlock);
-        let (mut logs, mut all) = (0, 0);
-        for s in (0..=BlockState::MAX_ID).map(|i| BlockState::try_from(i).unwrap()) {
+        let logs = crate::act::tests::share(BlockState::MAX_ID as usize + 1, |i| {
+            let s = BlockState::try_from(i as u32).unwrap();
             let foot = cell(|y| match y { 0 => s, 1.. => BlockState::AIR, _ => grass });
             let floor = cell(|y| match y { 0.. => BlockState::AIR, _ => s });
             let name = BlockKind::from(s).to_str();
-            all += 1;
-            if name.ends_with("_log") || name.ends_with("_wood") {
-                logs += 1;
-                assert_eq!(foot, Block::Tree, "{s:?}");
-            }
+            let log = name.ends_with("_log") || name.ends_with("_wood");
+            if log { assert_eq!(foot, Block::Tree, "{s:?}"); }
             if FluidState::from(s).kind != FluidKind::Empty { assert_eq!((foot, floor), (Block::Water, Block::Water), "{s:?}"); }
-        }
+            log
+        });
+        let (all, logs) = (logs.len(), logs.iter().filter(|l| **l).count());
         assert!(all > 20000 && logs >= 100, "{all} 種狀態，{logs} 種木頭");
     }
 

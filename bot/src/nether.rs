@@ -3,16 +3,20 @@
 use crate::{act::{self, Try}, boxes, build, go, see::{self, Fence}};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::entity::metadata::{Item, ItemItem, OnFire};
+use azalea::core::position::{ChunkBlockPos, ChunkPos};
 use azalea::{BlockPos, ecs::query::With, physics::collision::BlockWithShape, prelude::*};
 use azalea::registry::builtin::{BlockKind, ItemKind};
+use azalea::world::{Chunk, ChunkStorage, palette::Palette};
+use std::collections::HashSet;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 /// 看過的岩漿池，下一場還記得：x y z 有幾格
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/lava.txt");
-/// 四周幾格內的地面會留意
-const LOOK: i32 = 64;
-/// 每一步看幾根柱子，慢慢掃，不會卡住
-const EACH: i32 = 400;
+/// 四周幾個區塊內的地面會留意，一個區塊 16 格。伺服器會送來的大概就這麼遠
+const WIDE: i32 = 8;
+/// 每一步最多看幾個區塊，才不會卡住
+const EACH: usize = 40;
 /// 離多近算同一個池子
 const SAME: i32 = 12;
 /// 做一個傳送門要幾個黑曜石，四個角不用
@@ -25,9 +29,14 @@ fn firm(s: BlockState) -> bool { s.is_collision_shape_full() }
 fn open(s: BlockState) -> bool { s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty }
 const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
-/// 從天上往下看，第一個碰到的是不是岩漿。樹葉遮住的看不到
-fn top(at: impl Fn(BlockPos) -> Option<BlockState>, x: i32, z: i32, from: i32) -> Option<BlockPos> {
-    (from - 40..=from + 40).rev().map(|y| BlockPos::new(x, y, z)).find_map(|p| at(p).filter(|s| !s.is_air()).map(|s| (p, s))).filter(|a| source(a.1)).map(|a| a.0)
+/// 這個區塊裡，從天上往下看第一個碰到的就是岩漿的那些格子。樹葉遮住的看不到。low 是世界最低的高度
+fn open_lava(chunk: &Chunk, corner: ChunkPos, low: i32) -> Vec<BlockPos> {
+    let Some(high) = chunk.sections.iter().rposition(|s| s.states.palette != Palette::SingleValue(BlockState::AIR)) else { return vec![] };
+    let high = low + (high as i32 + 1) * 16;
+    (0..16u8).flat_map(|x| (0..16u8).map(move |z| (x, z))).filter_map(|(x, z)| {
+        let (y, s) = (low..high).rev().find_map(|y| chunk.get_block_state(&ChunkBlockPos::new(x, y, z), low).filter(|s| !s.is_air()).map(|s| (y, s)))?;
+        source(s).then(|| BlockPos::new(corner.x * 16 + x as i32, y, corner.z * 16 + z as i32))
+    }).collect()
 }
 pub fn load() -> Vec<(BlockPos, i32)> {
     std::fs::read_to_string(FILE).unwrap_or_default().lines().filter_map(|l| {
@@ -36,6 +45,7 @@ pub fn load() -> Vec<(BlockPos, i32)> {
         Some((BlockPos::new(x, y, z), n))
     }).collect()
 }
+fn save(all: &[(BlockPos, i32)]) { std::fs::write(FILE, all.iter().map(|(p, n)| format!("{} {} {} {n}\n", p.x, p.y, p.z)).collect::<String>()).ok(); }
 /// 記住一格岩漿。跟已經知道的池子很近就算同一個，記比較大的數字。回傳是不是新的池子
 fn keep(all: &mut Vec<(BlockPos, i32)>, p: BlockPos, n: i32) -> bool {
     let near = |q: BlockPos| (q.x - p.x).abs().max((q.z - p.z).abs()) <= SAME && (q.y - p.y).abs() <= 6;
@@ -44,28 +54,34 @@ fn keep(all: &mut Vec<(BlockPos, i32)>, p: BlockPos, n: i32) -> bool {
     true
 }
 
-/// 玩的時候順便留意地面上的岩漿
+/// 玩的時候順便留意地面上的岩漿。看過哪些區塊記下來，走到哪就把附近還沒看過的看完，不會漏掉。
+/// 以前是跟著人走的一個框慢慢掃，人走得比掃的快，真的看到的只有經過的 15%
 #[derive(Default)]
-pub struct Scout { n: i32 }
+pub struct Scout { seen: HashSet<(i32, i32)> }
 impl Scout {
+    /// 這一場看過幾個區塊
+    pub fn count(&self) -> usize { self.seen.len() }
     pub fn look(&mut self, bot: &Client) -> azalea::Result<()> {
         let me = see::block_at(bot.position()?);
-        let wide = LOOK * 2 + 1;
-        let (mut all, mut found) = (None, false);
-        {
-            let world = bot.world()?;
-            let world = world.read();
-            let at = |p| world.get_block_state(p);
-            for _ in 0..EACH {
-                self.n = (self.n + 1) % (wide * wide);
-                let Some(p) = top(at, me.x - LOOK + self.n % wide, me.z - LOOK + self.n / wide, me.y) else { continue };
-                let size = (-6..=6).flat_map(|a| (-6..=6).map(move |b| p + BlockPos::new(a, 0, b))).filter(|&q| at(q).is_some_and(source)).count() as i32;
-                let all = all.get_or_insert_with(load);
-                if keep(all, p, size) { println!("        看到岩漿池：{} {} {}，至少 {size} 格", p.x, p.y, p.z); found = true; }
-            }
-        }
-        if let (Some(all), true) = (all, found) { std::fs::write(FILE, all.iter().map(|(p, n)| format!("{} {} {} {n}\n", p.x, p.y, p.z)).collect::<String>()).ok(); }
+        let found = { let world = bot.world()?; let world = world.read(); self.scan(&world.chunks, me) };
+        if found.is_empty() { return Ok(()); }
+        let mut all = load();
+        for (p, n) in found { if keep(&mut all, p, n) { println!("        看到岩漿池：{} {} {}，至少 {n} 格", p.x, p.y, p.z); } }
+        save(&all);
         Ok(())
+    }
+    /// 近的先看。還沒載入的不算看過，下次再看。回傳露天的岩漿在哪裡，和旁邊一共有幾格
+    fn scan(&mut self, chunks: &ChunkStorage, me: BlockPos) -> Vec<(BlockPos, i32)> {
+        let (x, z) = (me.x >> 4, me.z >> 4);
+        let mut near: Vec<(i32, i32)> = (-WIDE..=WIDE).flat_map(|a| (-WIDE..=WIDE).map(move |b| (a, b))).filter(|&(a, b)| !self.seen.contains(&(x + a, z + b))).collect();
+        near.sort_by_key(|&(a, b)| (a * a + b * b, a, b));
+        let mut all = vec![];
+        for (at, chunk) in near.into_iter().map(|(a, b)| ChunkPos::new(x + a, z + b)).filter_map(|at| Some((at, chunks.get(&at)?))).take(EACH) {
+            self.seen.insert((at.x, at.z));
+            all.extend(open_lava(&chunk.read(), at, chunks.min_y()));
+        }
+        let size = |p: BlockPos| (-6..=6).flat_map(|a| (-6..=6).map(move |b| p + BlockPos::new(a, 0, b))).filter(|&q| chunks.get_block_state(q).is_some_and(source)).count() as i32;
+        all.into_iter().map(|p| (p, size(p))).collect()
     }
 }
 
@@ -104,8 +120,12 @@ pub async fn tools(bot: &Client) -> Try<Vec<&'static str>> {
 
 /// 隔多久才再去一次，沒做成的話
 const AGAIN: u32 = 12_000;
+/// 只是有怪物來打斷的話，隔這麼久就再去
+const SOON: u32 = 600;
 /// 池子離家多遠以內才去
-const TRIP: i32 = 300;
+const TRIP: i32 = 500;
+/// 找岩漿的時候先走到離家多遠，每換三個方向再走遠一點。看得到更前面 128 格，所以不用走到 TRIP
+const OUT: (i32, i32) = (170, 60);
 /// 接下來去哪個池子：夠大、離家不遠的裡面最近的
 fn pick(all: &[(BlockPos, i32)], home: BlockPos, me: BlockPos) -> Option<BlockPos> {
     let far = |a: BlockPos, b: BlockPos| (a.x - b.x).abs().max((a.z - b.z).abs());
@@ -117,11 +137,13 @@ pub fn searching(bot: &Client) -> azalea::Result<bool> {
     Ok(build::door().is_some_and(|h| pick(&load(), h, h).is_none()))
 }
 /// 出門往哪個方向走：找岩漿的時候一直往同一邊，走不遠或太遠了才換一邊
-pub struct Course { way: f64, legs: u32, mark: Option<BlockPos>, bad: Vec<BlockPos> }
+pub struct Course { way: f64, legs: u32, mark: Option<BlockPos>, bad: Vec<BlockPos>, /** 走到夠遠幾次了 */ trips: i32 }
 impl Course {
-    pub fn new(way: f64) -> Self { Course { way, legs: 0, mark: None, bad: vec![] } }
+    pub fn new(way: f64) -> Self { Course { way, legs: 0, mark: None, bad: vec![], trips: 0 } }
     /// 換一邊。每次轉 137.5 度，幾次以後四面八方都會走到
     pub fn turn(&mut self) { self.way = (self.way + 137.5) % 360.; (self.legs, self.mark) = (0, None); }
+    /// 這一趟走到離家多遠
+    fn out(&self) -> i32 { (OUT.0 + self.trips / 3 * OUT.1).min(TRIP - WIDE * 16) }
     /// 這裡遇到過精英怪，記住最近 6 個地方，不往那邊走
     pub fn avoid(&mut self, p: BlockPos) {
         if self.bad.iter().any(|b| b.distance_squared_to(p) < 100) { return; }
@@ -137,10 +159,14 @@ impl Course {
     /// 這一段往幾度走，東邊是 0。離家太遠就往回走
     pub fn next(&mut self, me: BlockPos, home: BlockPos) -> f64 {
         let far = |a: BlockPos, b: BlockPos| (a.x - b.x).abs().max((a.z - b.z).abs());
-        if far(me, home) > TRIP - LOOK { self.turn(); return ((home.z - me.z) as f64).atan2((home.x - me.x) as f64).to_degrees(); }
+        if far(me, home) > self.out() {
+            // 剛走到這麼遠才算一趟，回頭的路上不重複算
+            if self.legs > 0 { self.trips += 1; self.turn(); }
+            return ((home.z - me.z) as f64).atan2((home.x - me.x) as f64).to_degrees();
+        }
         self.legs += 1;
-        // 走了 5 段還沒離開這附近，大概被湖或山擋住
-        if self.legs % 5 == 1 { if self.mark.is_some_and(|m| far(m, me) < 30) { self.turn(); } self.mark = Some(me); }
+        // 走了 5 段還沒離開這附近，大概被湖或山擋住。換一邊以後要從 1 開始數，不然下一段又換一邊
+        if self.legs % 5 == 1 { if self.mark.is_some_and(|m| far(m, me) < 30) { self.turn(); self.legs = 1; } self.mark = Some(me); }
         for _ in 0..8 { if !self.risky(me, self.way) { break; } self.turn(); }
         self.way
     }
@@ -157,7 +183,7 @@ impl Miner {
         if of(ItemKind::Obsidian)? + boxes::holds("obsidian") >= FRAME || build::planned("地獄傳送門") { return Ok(false); }
         let (Some(home), me) = (build::door(), see::block_at(bot.position()?)) else { return Ok(false) };
         let Some(pool) = pick(&load(), home, me) else { return Ok(false) };
-        self.next = now + AGAIN;
+        let begin = crate::TICKS.load(Relaxed);
         println!("        去岩漿池 {} {} {} 做黑曜石", pool.x, pool.y, pool.z);
         act::halt(bot, me).await?;
         let work = async {
@@ -172,10 +198,14 @@ impl Miner {
         };
         let did = tokio::time::timeout(Duration::from_secs(600), work).await.unwrap_or_else(|_| Err("10 分鐘內沒做完".into()));
         bot.set_crouching(false);
+        self.next = now + (crate::TICKS.load(Relaxed) - begin) + wait(did.as_ref().err().map(|e| e.to_string()).as_deref());
         println!("        做黑曜石：{}", did.map_or_else(|e| format!("沒做成，{e}"), |_| "做好了".into()));
         Ok(true)
     }
 }
+
+/// 做完或沒做成以後，隔多久再去。只是被怪物打斷的很快就再試
+fn wait(why: Option<&str>) -> u32 { if why.is_some_and(|w| w.starts_with(act::DISTURBED)) { SOON } else { AGAIN } }
 
 /// 站在門框前面用打火石點著
 pub async fn kindle(bot: &Client) -> Try {
@@ -307,7 +337,7 @@ async fn mine(bot: &Client, fence: &Fence, spot: Bank, want: i32) -> Try {
     println!("        身上有 {} 個黑曜石", have()?);
     if have()? >= want { Ok(()) } else { Err("還不夠，下次再挖".into()) }
 }
-fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err("有怪物，先不做黑曜石".into()) } }
+fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err(act::DISTURBED.into()) } }
 
 #[cfg(test)]
 mod tests {
@@ -331,7 +361,7 @@ mod tests {
     #[test]
     fn picks_the_nearest_big_pool() {
         let (home, me) = (BlockPos::new(0, 64, 0), BlockPos::new(10, 64, 0));
-        let all = [(BlockPos::new(12, 63, 0), 4), (BlockPos::new(400, 63, 0), 50), (BlockPos::new(-150, 63, 0), 30), (BlockPos::new(90, 63, 0), 12)];
+        let all = [(BlockPos::new(12, 63, 0), 4), (BlockPos::new(600, 63, 0), 50), (BlockPos::new(-150, 63, 0), 30), (BlockPos::new(90, 63, 0), 12)];
         assert_eq!(pick(&all, home, me), Some(BlockPos::new(90, 63, 0)));
         assert_eq!(pick(&all[..2], home, me), None);
     }
@@ -340,12 +370,16 @@ mod tests {
     fn keeps_going_one_way() {
         let home = BlockPos::new(0, 64, 0);
         let mut c = Course::new(0.);
-        for n in 0..11 { assert_eq!(c.next(BlockPos::new(n * 20, 64, 0), home), 0.); }
-        assert_eq!(c.next(BlockPos::new(240, 64, 0), home).abs(), 180., "太遠了，往回走");
-        assert_eq!(c.way, 137.5);
+        for n in 0..8 { assert_eq!(c.next(BlockPos::new(n * 20, 64, 0), home), 0.); }
+        for x in [180, 178] { assert_eq!(c.next(BlockPos::new(x, 64, 0), home).abs(), 180., "太遠了，往回走"); }
+        assert_eq!((c.way, c.trips), (137.5, 1), "回頭的路上不會一直換方向");
+        // 走過三趟就走遠一點，但池子要在會去的範圍裡
+        assert_eq!([0, 2, 3, 99].map(|trips| Course { trips, ..Course::new(0.) }.out()), [170, 170, 230, TRIP - 128]);
         let mut c = Course::new(0.);
         for _ in 0..5 { assert_eq!(c.next(home, home), 0.); }
-        assert_eq!(c.next(home, home), 137.5, "被擋住了，換一邊");
+        // 以前換一邊以後，下一段又再換，永遠走不出去
+        for _ in 0..5 { assert_eq!(c.next(home, home), 137.5, "被擋住了，換一邊，而且要走一陣子"); }
+        assert_eq!(c.next(home, home), 275.);
         // 真的發生過：剛從精英怪那裡逃回來，又往同一個方向走，被打死了
         let mut c = Course::new(90.);
         assert_eq!(c.next(home, home), 90.);
@@ -358,16 +392,37 @@ mod tests {
         let world = flat(&[(0, -1, 0, Lava), (1, -1, 0, Lava)]);
         assert_eq!(bank(|p| world.1.get_block_state(p), BlockPos::new(8, 69, 8)), None);
     }
-    /// 露天的才看得到，蓋住的看不到；同一個池子只記一次
+    #[test]
+    fn comes_back_soon_after_a_monster() {
+        assert_eq!((wait(Some(act::DISTURBED)), wait(Some("沒有安全的岸邊")), wait(None)), (SOON, AGAIN, AGAIN));
+    }
+    /// 一直往東走，經過的地方兩邊 8 個區塊內的池子都要看到，而且高低都行。以前只看得到一小部分
+    #[test]
+    fn misses_nothing_along_the_way() {
+        let mut chunks = ChunkStorage::default();
+        let mut keep = vec![]; // 世界只是指過去，要有人拿著
+        let pools: Vec<BlockPos> = (0..20).map(|n| BlockPos::new(n * 16 + 5, 40 + n * 7, (n * 7 % 15 - 7) * 16 + 9)).collect();
+        for x in -9..32 { for z in -9..=9 {
+            let mut c = Chunk::default();
+            for p in pools.iter().filter(|p| (p.x >> 4, p.z >> 4) == (x, z)) { c.set_block_state(&ChunkBlockPos::new((p.x & 15) as u8, p.y, (p.z & 15) as u8), Lava.into(), -64); }
+            keep.push(chunks.upsert(ChunkPos::new(x, z), c));
+        } }
+        let (mut s, mut seen) = (Scout::default(), HashSet::new());
+        for n in 0..24 { seen.extend(s.scan(&chunks, BlockPos::new(n * 16, 70, 0)).into_iter().map(|a| (a.0.x, a.0.y, a.0.z))); }
+        let missed: Vec<_> = pools.iter().filter(|p| !seen.contains(&(p.x, p.y, p.z))).collect();
+        assert!(missed.is_empty(), "漏掉 {missed:?}");
+    }
+    /// 露天的才看得到，蓋住的看不到；還沒載入的之後會再看；同一個池子只記一次
     #[test]
     fn sees_only_open_lava() {
         let mut put = pool();
         put.push((0, 3, 0, OakLeaves));
         let world = flat(&put);
-        let at = |p| world.1.get_block_state(p);
-        assert_eq!(top(at, 9, 8, 70), Some(BlockPos::new(9, 69, 8)));
-        assert_eq!(top(at, 8, 8, 70), None);
-        assert_eq!(top(at, 15, 15, 70), None);
+        let mut s = Scout::default();
+        let found = s.scan(&world.1, BlockPos::new(8, 70, 8));
+        assert!(found.iter().any(|a| a.0 == BlockPos::new(9, 69, 8) && a.1 == 36));
+        assert_eq!((found.len(), found.iter().any(|a| a.0 == BlockPos::new(8, 69, 8)), s.count()), (35, false, 1));
+        assert!(s.scan(&world.1, BlockPos::new(8, 70, 8)).is_empty(), "看過了不用再看");
         let mut all = vec![];
         assert!(keep(&mut all, BlockPos::new(9, 69, 8), 20) && !keep(&mut all, BlockPos::new(6, 69, 6), 30) && keep(&mut all, BlockPos::new(60, 69, 6), 5));
         assert_eq!(all[0].1, 30);

@@ -226,11 +226,13 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
 fn rubbish(slots: &[(ItemKind, i32)]) -> Vec<usize> {
     use ItemKind::*;
     if slots.iter().filter(|s| s.1 == 0).count() >= ROOM { return vec![]; }
-    let (mut stone, mut soil) = (0, 0);
+    let (mut stone, mut soil, mut path, mut flint) = (0, 0, 0, 0);
     slots.iter().enumerate().filter(|&(_, &(k, n))| n > 0 && match see::item(k) {
         Some(COBBLE) => { stone += n; stone - n >= 128 }
         Some(DIRT) => { soil += n; soil - n >= 64 }
-        _ => matches!(k, Andesite | Diorite | Granite | Tuff | Calcite | Gravel | Flint | Sand | RedSand | ClayBall | LeafLitter | Feather | Egg | Leather
+        _ if k == Andesite => { path += n; path - n >= 64 } // 石頭路要用安山岩
+        _ if k == Flint => { flint += n; flint - n >= 1 } // 打火石要用燧石
+        _ => matches!(k, Diorite | Granite | Tuff | Calcite | Gravel | Sand | RedSand | ClayBall | LeafLitter | Feather | Egg | Leather
             | OakSapling | BirchSapling | SpruceSapling | JungleSapling | AcaciaSapling | DarkOakSapling | CherrySapling | RottenFlesh | PoisonousPotato),
     }).map(|(i, _)| i).collect()
 }
@@ -424,7 +426,6 @@ fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, b
     Some(((off > 0.11).then(|| (-x).atan2(z).to_degrees() as f32), up > 0.6))
 }
 
-/// 照 steer 說的按
 /// 走到 to，不用完全停住，這一刻要按什麼。on 是下一步也往同一個方向走的話，是哪個方向：直接走過去不減速。
 /// 要轉彎或要停的話，放開後會滑到正中央附近就算到了
 pub fn flow(at: Vec3, v: Vec3, on_ground: bool, to: BlockPos, on: Option<(i32, i32)>) -> Option<(Option<f32>, bool)> {
@@ -461,6 +462,7 @@ pub async fn glide(bot: &Client, to: BlockPos, on: Option<(i32, i32)>, fast: boo
         bot.wait_ticks(1).await;
     }
 }
+/// 照 steer 說的按
 pub fn press(bot: &Client, (yaw, jump): (Option<f32>, bool)) {
     if let Some(yaw) = yaw { bot.set_direction(yaw, 0.); }
     bot.walk(if yaw.is_some() { WalkDirection::Forward } else { WalkDirection::None });
@@ -513,11 +515,13 @@ fn drops(kind: Block) -> Option<usize> {
 /// 身上有沒有斧頭
 pub fn has_axe(bot: &Client) -> azalea::Result<bool> { Ok(count(bot, &AXES.to_vec().into())? > 0) }
 
+/// 擋住準心的落葉和草最多清幾格
+const VEILS: usize = 4;
 /// 挖掉一個方塊
 pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     if solid(block(bot, at)?) { return Err("這種方塊拆不掉".into()); }
-    // 落葉和草擋住準心的話，先清掉。最多擋兩層
-    for _ in 0..2 {
+    // 落葉和草擋住準心的話，先清掉
+    for _ in 0..VEILS {
         if aim(bot, at, false)?.is_some() { break; }
         let eye = bot.eye_position()?;
         let Some(plant) = veil(&bot.world()?.read().chunks, eye, at) else { break };
@@ -589,7 +593,6 @@ fn hook(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<(B
     })
 }
 
-/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊
 /// 頭卡在哪一塊方塊裡，會一直扣血
 fn smothered(bot: &Client) -> azalea::Result<Option<BlockPos>> {
     let eye = bot.eye_position()?;
@@ -621,6 +624,7 @@ pub async fn unbury(bot: &Client) -> Try<bool> {
     Ok(n > 0)
 }
 
+/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊
 pub async fn up(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
@@ -747,31 +751,37 @@ pub async fn mend(bot: &Client) -> Try {
     }
     Ok(())
 }
-/// 附近有沒有取了名字的怪物，伺服器的精英怪都有名字。硬打會輸
 /// 精英怪多近就要躲
 pub const WARY: f64 = 20.;
-/// 真的過得來的精英怪在哪裡，關在洞穴裡的不算。近的在前
-pub fn menace(bot: &Client, fence: &Fence, far: f64) -> azalea::Result<Vec<BlockPos>> {
-    let all = elites(bot, far)?;
-    if all.is_empty() { return Ok(all); }
-    let (w, me) = (see::look(bot, fence)?, see::block_at(bot.position()?));
-    Ok(all.into_iter().filter(|p| w.foes.iter().any(|f| (f.x - w.x, f.y - w.y, f.z - w.z) == (p.x - me.x, p.z - me.z, p.y - me.y))).collect())
+/// 裝備齊、血夠、會用魔法，附近也沒有過得來的精英怪：普通怪物打得贏，不用看到就躲
+pub fn bold(bot: &Client) -> azalea::Result<bool> {
+    Ok(bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && bot.hunger()?.food >= 12 && crate::magic::learned() && lacks(bot)?.is_empty() && menace(bot, 24.)?.is_empty())
 }
+/// far 格內真的過得來的精英怪站在哪裡，關在洞穴裡的不算。近的在前
+pub fn menace(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
+    let (all, me) = (elites(bot, far)?, see::block_at(bot.position()?));
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(all.into_iter().filter(|&foe| see::threat(|p| world.get_block_state(p), me, foe)).collect())
+}
+/// 附近有沒有取了名字的怪物，伺服器的精英怪都有名字。硬打會輸
 pub fn elite(bot: &Client) -> azalea::Result<bool> {
     Ok(!elites(bot, 8.)?.is_empty())
 }
 /// far 格內的精英怪站在哪裡，近的排前面
 pub fn elites(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
     let me = bot.position()?;
-    let named = |e: &EntityRef| e.get_component::<azalea::entity::metadata::CustomName>().is_some_and(|n| n.0.is_some());
-    Ok(see::foes(bot)?.iter().filter(|(e, _)| named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < far).map(see::block_at).collect())
+    Ok(see::foes(bot)?.iter().filter(|(e, _)| see::named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < far).map(see::block_at).collect())
 }
 
-/// 可以拿來練等級的怪物站在哪裡，近的排前面。有名字的精英怪不算，苦力怕也不找
+/// 可以拿來練等級的怪物站在哪裡，近的排前面。有名字的精英怪不算，苦力怕也不找。
+/// 關在洞穴裡的也不找：一段一段追下去會越走越深，精英怪都在下面
 pub fn prey(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
     let me = bot.position()?;
-    let named = |e: &EntityRef| e.get_component::<azalea::entity::metadata::CustomName>().is_some_and(|n| n.0.is_some());
-    Ok(see::foes(bot)?.iter().filter(|(e, k)| *k != Kind::Creeper && !named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < 32. && (p.y - me.y).abs() < 10.).map(see::block_at).collect())
+    let all: Vec<BlockPos> = see::foes(bot)?.iter().filter(|(e, k)| *k != Kind::Creeper && !see::named(e)).filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < 32.).map(see::block_at).collect();
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(all.into_iter().filter(|&foe| see::threat(|p| world.get_block_state(p), see::block_at(me), foe)).collect())
 }
 /// 血少於這麼多就別再硬打
 const FLEE: f32 = 10.;
@@ -1219,20 +1229,27 @@ pub fn aim(bot: &Client, at: BlockPos, top: bool) -> azalea::Result<Option<Vec3>
     Ok(sight(&bot.world()?.read().chunks, eye, reach, at, top))
 }
 
+/// 一個方塊可以看的點：正中央和六個面
+fn spots(at: BlockPos) -> [Vec3; 7] {
+    let (c, h) = (at.center(), 0.49);
+    [c, c.up(h), c.north(h), c.south(h), c.east(h), c.west(h), c.down(h)]
+}
 /// 從 eye 看 at 的正中央和六個面，哪一點沒被擋住
 pub fn sight(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, top: bool) -> Option<Vec3> {
-    let (c, h) = (at.center(), 0.49);
-    [c, c.up(h), c.north(h), c.south(h), c.east(h), c.west(h), c.down(h)].into_iter().find(|&p| {
+    spots(at).into_iter().find(|&p| {
         let hit = pick_block(direction_looking_at(eye, p), eye, chunks, reach);
         !hit.miss && hit.block_pos == at && (!top || hit.direction == Direction::Up)
     })
 }
 
-/// 從 eye 看 at，被哪一格落葉或草擋住。身體穿得過去的才算，水和岩漿不算
+/// 從 eye 看 at，被哪一格落葉或草擋住。身體穿得過去的才算，水和岩漿不算。
+/// 每個面都要看：斜著看地上那格的正中央，會先碰到旁邊的地，看不到蓋在上面的落葉
 fn veil(chunks: &ChunkStorage, eye: Vec3, at: BlockPos) -> Option<BlockPos> {
-    let hit = pick_block(direction_looking_at(eye, at.center()), eye, chunks, eye.distance_to(at.center()));
-    let s = chunks.get_block_state(hit.block_pos)?;
-    (!hit.miss && hit.block_pos != at && !s.is_air() && s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty).then_some(hit.block_pos)
+    spots(at).into_iter().find_map(|p| {
+        let hit = pick_block(direction_looking_at(eye, p), eye, chunks, eye.distance_to(p));
+        let s = chunks.get_block_state(hit.block_pos)?;
+        (!hit.miss && hit.block_pos != at && !s.is_air() && s.is_collision_shape_empty() && FluidState::from(s).kind == FluidKind::Empty).then_some(hit.block_pos)
+    })
 }
 
 /// 往那個方向 far 格以內都沒有方塊擋著
@@ -1271,6 +1288,14 @@ pub mod tests {
         for x in 0..16 { for z in 0..16 { chunks.set_block_state(BlockPos::new(x, 69, z), BlockKind::GrassBlock.into()); } }
         for &(x, y, z, k) in put { chunks.set_block_state(BlockPos::new(8 + x, 70 + y, 8 + z), k.into()); }
         (near, chunks)
+    }
+    /// 0 到 n 分成 4 份同時做，結果照順序排
+    pub fn share<T: Send>(n: usize, each: impl Fn(usize) -> T + Sync) -> Vec<T> {
+        let each = &each;
+        std::thread::scope(|s| {
+            let parts: Vec<_> = (0..4).map(|k| s.spawn(move || (n * k / 4..n * (k + 1) / 4).map(each).collect::<Vec<_>>())).collect();
+            parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+        })
     }
 
     /// 真的發生過：拿動作的編號當面向去查，合成石鎬的時候當掉
@@ -1401,7 +1426,7 @@ pub mod tests {
         // 真的發生過：36 格全滿，木板做不出來
         let mut bag = vec![(Andesite, 64), (Andesite, 22), (Granite, 60), (Diamond, 64), (IronIngot, 64), (WheatSeeds, 6), (Beef, 2), (IronSword, 1), (Bucket, 1), (StonePickaxe, 1), (OakLog, 3), (GrayConcrete, 1), (Dirt, 5)];
         bag.extend([(Cobblestone, 64); 4]);
-        assert_eq!(rubbish(&bag), [0, 1, 2, 15, 16]);
+        assert_eq!(rubbish(&bag), [1, 2, 15, 16], "安山岩留一組鋪路");
         bag.extend([(Air, 0); ROOM]);
         assert!(rubbish(&bag).is_empty(), "還有空位");
     }
@@ -1531,6 +1556,17 @@ pub mod tests {
             assert_eq!(veil(&world.1, eye, floor), Some(floor.up(1)), "{s:?}");
         }
         assert!(blocked > 0, "真伺服器上有些落葉會整個擋住準心");
+        // 真的發生過：站在幾格外斜著看，地上一路都是落葉，一直說看不到那個方塊
+        for far in 1..=3 {
+            let (eye, world) = (Vec3::new(8.5 + far as f64, 71.62, 8.5), flat(&(0..=3).map(|x| (x, 0, 0, LeafLitter)).collect::<Vec<_>>()));
+            let mut n = 0;
+            while sight(&world.1, eye, 4.5, floor, false).is_none() {
+                let p = veil(&world.1, eye, floor).unwrap_or_else(|| panic!("{far} 格外找不到擋住的"));
+                world.1.set_block_state(p, Air.into());
+                n += 1;
+            }
+            assert!(n <= VEILS, "{far} 格外要清 {n} 格");
+        }
     }
 
     /// 連走 5 格不停：每格不到 6 tick；想好下一步之前多走了幾 tick，也停得回原來那格，不會走出再過去兩格
@@ -1560,15 +1596,12 @@ pub mod tests {
         }
     }
 
-    /// 用 Azalea 的物理引擎下水、游 4 格、爬上岸：頭不會泡進水裡，深水淺水都可以
     /// 隨便走 300 條有轉彎、上下坡的路：不能踩出路線（旁邊可能是岩漿），也不能一格一停
     #[test]
     fn flows_along_a_path() {
         let mut rng = mc_self_learn::rng::Rng::new(7);
-        let (mut slow, mut fast, mut dash) = (0, 0, 0);
-        for n in 0..300 {
-            // 每格一根柱子，旁邊都是深坑，踩出去就會掉下去
-            let (mut put, mut path, mut p) = (vec![], vec![BlockPos::new(8, 70, 8)], BlockPos::new(8, 70, 8));
+        let paths: Vec<Vec<BlockPos>> = (0..300).map(|_| {
+            let (mut path, mut p) = (vec![BlockPos::new(8, 70, 8)], BlockPos::new(8, 70, 8));
             let mut d = rng.below(4);
             for _ in 0..12 {
                 if rng.below(3) == 0 { d = rng.below(4); }
@@ -1579,8 +1612,13 @@ pub mod tests {
                 path.push(q);
                 p = q;
             }
+            path
+        }).collect();
+        let took = share(300, |n| {
+            // 每格一根柱子，旁邊都是深坑，踩出去就會掉下去
+            let (mut put, path) = (vec![], &paths[n]);
             for x in 0..16 { for z in 0..16 { put.push((x - 8, -1, z - 8, BlockKind::Air)); } }
-            for c in &path { for y in 1..=3 { put.push((c.x - 8, c.y - 70 - y, c.z - 8, BlockKind::Stone)); } }
+            for c in path { for y in 1..=3 { put.push((c.x - 8, c.y - 70 - y, c.z - 8, BlockKind::Stone)); } }
             let world = flat(&put);
             let run = |smooth: bool, sprint: bool| {
                 let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(path[0].center_bottom()));
@@ -1608,10 +1646,9 @@ pub mod tests {
                 assert_eq!(see::block_at(sim.position()), path[path.len() - 1], "第 {n} 條");
                 t
             };
-            slow += run(false, false);
-            fast += run(true, false);
-            dash += run(true, true);
-        }
+            [run(false, false), run(true, false), run(true, true)]
+        });
+        let [slow, fast, dash] = [0, 1, 2].map(|k| took.iter().map(|t| t[k]).sum::<i32>());
         println!("一格一停 {slow} tick，連著走 {fast} tick，衝刺 {dash} tick");
         assert!(fast * 10 < slow * 7 && dash < fast, "{slow} {fast} {dash}");
     }
@@ -1640,6 +1677,7 @@ pub mod tests {
         } }
     }
 
+    /// 用 Azalea 的物理引擎下水、游 4 格、爬上岸：頭不會泡進水裡，深水淺水都可以
     #[test]
     fn swims_across() {
         for (dx, dz) in DIRS { for deep in 1..=4 {

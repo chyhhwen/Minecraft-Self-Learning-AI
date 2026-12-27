@@ -3,6 +3,7 @@
 use crate::act::{self, Try};
 use crate::see::{self, Fence};
 use mc_self_learn::world::Kind;
+use azalea::block::BlockState;
 use azalea::prelude::*;
 use azalea::physics::collision::BlockWithShape;
 use azalea::{BlockPos, Vec3, WalkDirection};
@@ -14,7 +15,9 @@ pub static BAR: Mutex<String> = Mutex::new(String::new());
 /// 目標的血條，剩幾成
 pub static FOE: Mutex<Option<f32>> = Mutex::new(None);
 /// 看得到這麼遠以內的才打
-const FAR: f64 = 22.;
+pub const FAR: f64 = 22.;
+/// 至少要離這麼遠才開打，太近的話來不及進技能模式就被打了。射箭的不會靠過來，近一點也可以；在洞裡比較難跑，要遠一點
+pub fn least(kind: Kind, hole: bool) -> f64 { if kind == Kind::Archer { 3. } else if hole { 6. } else { 5. } }
 /// 比這近就先跑開
 const NEAR: f64 = 7.;
 /// 放一次要這麼多法力
@@ -60,15 +63,15 @@ pub fn seen(bot: &Client) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> {
         if far > FAR { continue; }
         let world = bot.world()?;
         let world = world.read();
-        if clear(|p| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_empty()), eye, p) { all.push((far, p, see::block_at(feet), kind)); }
+        if clear(|p| world.get_block_state(p), eye, p) { all.push((far, p, see::block_at(feet), kind)); }
     }
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(all)
 }
 /// 中間沒有方塊擋住
-fn clear(open: impl Fn(BlockPos) -> bool, a: Vec3, b: Vec3) -> bool {
+pub fn clear(at: impl Fn(BlockPos) -> Option<BlockState>, a: Vec3, b: Vec3) -> bool {
     let n = (a.distance_to(b) * 4.).ceil().max(1.) as i32;
-    (1..n).all(|i| { let k = i as f64 / n as f64; open(see::block_at(Vec3::new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k))) })
+    (1..n).all(|i| { let k = i as f64 / n as f64; at(BlockPos::from(Vec3::new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k))).is_some_and(|s| s.is_collision_shape_empty()) })
 }
 
 /// 用魔法打看得到的怪物，回傳放了幾次。進不了技能模式就回 0
@@ -142,9 +145,15 @@ mod tests {
         assert!(ready("法力 44/44　1 火球術 ✔"));
         assert!(!ready("法力 29/44　1 火球術 3.0s") && !ready("法力 14/44　1 火球術 ✔") && !ready(""));
     }
+    /// 站在 y 0，看 9 格外一樣高的怪物。兩格高的牆會擋住，一格高的不會
     #[test]
     fn walls_block_the_view() {
-        let (a, b) = (Vec3::new(0.5, 1.6, 0.5), Vec3::new(9.5, 1., 0.5));
-        assert!(clear(|_| true, a, b) && !clear(|p| p.x != 5, a, b));
+        use azalea::registry::builtin::BlockKind;
+        let (a, b) = (Vec3::new(0.5, 1.62, 0.5), Vec3::new(9.5, 0.97, 0.5));
+        let wall = |x: i32, tall: i32| move |p: BlockPos| Some(BlockState::from(if p.x == x && p.y < tall { BlockKind::Stone } else { BlockKind::Air }));
+        assert!(clear(wall(5, 0), a, b) && !clear(wall(5, 3), a, b));
+        // 以前高度多算半格：貼在面前、兩格高的牆，也會當成看得到
+        assert!(!clear(wall(1, 2), a, b) && clear(wall(1, 1), a, b));
+        assert!(!clear(|_| None, a, b), "還沒載入的當成擋住");
     }
 }

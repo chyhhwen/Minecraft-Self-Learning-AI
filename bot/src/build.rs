@@ -12,6 +12,7 @@ use azalea::registry::builtin::{BlockKind, ItemKind};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, Vec3};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
 
 /// 設計圖上的一格要是什麼。「oak_log axis=y」這種寫法
 type Plan = BTreeMap<(i32, i32, i32), String>;
@@ -174,12 +175,17 @@ fn flood(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, near: impl F
     seen
 }
 
+/// 上面蓋著一層落葉或草的方塊，從哪裡看得到那層。動手的時候會先清掉那層，所以也算做得到。
+/// 真的發生過：石頭路有三塊蓋著落葉，一直說站不到，每次回家都白跑一趟
+fn veiled(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<Vec3> {
+    chunks.get_block_state(at.up(1)).filter(|&s| !s.is_air() && covers(s)).and_then(|_| act::sight(chunks, eye, reach, at.up(1), false))
+}
 /// 這件事從這裡做得到的話，要看哪一點、點哪一塊
 fn can(chunks: &ChunkStorage, perch: Perch, reach: f64, at: BlockPos, need: Need, want: &str) -> Option<(BlockPos, Vec3)> {
     if perch.fills(at) || at == perch.base.down(1) { return None; }
     if (at.center() - perch.eye()).length() > reach + 1. { return None; }
     match need {
-        Need::Clear => act::sight(chunks, perch.eye(), reach, at, false).map(|p| (at, p)),
+        Need::Clear => act::sight(chunks, perch.eye(), reach, at, false).or_else(|| veiled(chunks, perch.eye(), reach, at)).map(|p| (at, p)),
         Need::Put => put(chunks, perch.eye(), reach, at, want),
     }.filter(|(_, p)| !perch.blind(*p))
 }
@@ -441,10 +447,19 @@ pub fn lacking(bot: &Client) -> Try<BTreeMap<String, i32>> {
 }
 /// 這種材料總共還要放幾個，不管身上有沒有
 pub fn needing(bot: &Client, k: &str) -> Try<i32> { let Some(site) = Site::load() else { return Ok(0) }; Ok(gone(bot, &site)?.get(k).copied().unwrap_or(0)) }
-/// 有沒有現在就能蓋的
+/// 這一場試過做不到的，和試了幾趟。門的兩邊都站不到，或一趟試了 4 次還是不行才算；缺材料的不算
+static GIVEN: Mutex<BTreeMap<(i32, i32, i32), u32>> = Mutex::new(BTreeMap::new());
+/// 兩趟都做不到就先不再試。真的發生過：同樣四塊每次回家都試，一次白花半分鐘
+fn given(p: BlockPos) -> bool { GIVEN.lock().unwrap().get(&(p.x, p.y, p.z)).is_some_and(|&n| n >= 2) }
+fn give_up(all: HashSet<BlockPos>) { let mut g = GIVEN.lock().unwrap(); for p in all { *g.entry((p.x, p.y, p.z)).or_insert(0) += 1; } }
+/// 有沒有現在就能做的：要清掉的，或身上有材料可以放的
 pub fn ready(bot: &Client) -> Try<bool> {
     let Some(site) = Site::load() else { return Ok(false) };
-    for k in gone(bot, &site)?.keys() { if let Some(i) = item(k) && have(bot, i)? > 0 { return Ok(true); } }
+    let plan = site.plan();
+    let all = { let world = bot.world()?; let world = world.read(); queue(|p| world.get_block_state(p), &plan, site.from) };
+    for (_, p, need) in all.into_iter().filter(|a| !given(a.1)) {
+        if need == Need::Clear || item(wanted(&plan, site.from, p)).is_some_and(|i| have(bot, i).is_ok_and(|n| n > 0)) { return Ok(true); }
+    }
     Ok(false)
 }
 /// 記下現在還差幾件，下次回家少得更多就是被弄壞了
@@ -544,6 +559,8 @@ pub async fn quarry(bot: &Client, want: i32) -> Try {
     Ok(())
 }
 
+/// 走到定點最多差 0.11 格，所以算的時候手短一點。真的發生過：剛好搆不到，同一片樹葉每次回家都試 4 次
+const SLACK: f64 = 0.15;
 /// 照圖蓋，最多蓋 secs 秒。回傳還剩幾件事
 pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
@@ -559,7 +576,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     loop {
         crate::home::guard(bot).await?;
         let me = see::block_at(bot.position()?);
-        let reach = bot.attributes()?.block_interaction_range.calculate();
+        let reach = bot.attributes()?.block_interaction_range.calculate() - SLACK;
         // 沒有材料的先跳過，試了好幾次都不行的也跳過
         let own: HashSet<String> = { let mut all = HashSet::new(); for w in plan.values() { let k = kind(w).to_string(); if !all.contains(&k) && let Some(i) = item(w) && have(bot, i)? > 0 { all.insert(k); } } all };
         let (total, perch) = {
@@ -567,7 +584,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let world = world.read();
             let at = |p: BlockPos| world.get_block_state(p);
             let all = queue(at, &plan, from);
-            let left = stage(all.iter().filter(|(_, p, need)| !later.contains(p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear || own.contains(kind(&want(*p))))).copied().collect());
+            let left = stage(all.iter().filter(|(_, p, need)| !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear || own.contains(kind(&want(*p))))).copied().collect());
             (all.len(), if left.is_empty() { Err(left) } else { match next(&world.chunks, &plan, from, me, &left, reach, &bad) { Some(p) => Ok((p, left)), None => Err(left) } })
         };
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
@@ -597,6 +614,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let shut = { let world = bot.world()?; let world = world.read(); doors(|p| world.get_block_state(p), &plan, from) };
             let walk = match door() { Some(d) => BlockKind::from(act::block(bot, d)?) == BlockKind::OakDoor, None => false };
             if !walk && !later.is_empty() && !open && !shut.is_empty() { open = true; later.clear(); for p in shut { if let Err(e) = act::break_block(bot, p).await { println!("        門拆不下來：{e}"); } } continue; }
+            give_up(later.iter().copied().chain(fails.iter().filter(|f| *f.1 >= 4).map(|f| *f.0)).collect());
             println!("        能做的都做了，做了 {did} 件，還剩 {total} 件");
             for (p, need) in queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from).into_iter().take(8).map(|a| (a.1, a.2)) { println!("          還沒做：{need:?} {} {} {} {}，試了 {} 次", p.x, p.y, p.z, want(p), fails.get(&p).unwrap_or(&0)); }
             return Ok(total);
@@ -612,10 +630,10 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         while went.is_ok() && see::block_at(bot.position()?) == perch.feet() {
             if act::close(bot)?.is_some() { break; }
             let own: HashSet<String> = own.iter().filter(|k| item(k).is_some_and(|i| have(bot, i).is_ok_and(|n| n > 0))).cloned().collect();
-            let job = job(&bot.world()?.read().chunks, &plan, from, perch, reach, |p, need, w| !later.contains(&p) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || own.contains(kind(w))));
+            let job = job(&bot.world()?.read().chunks, &plan, from, perch, reach, |p, need, w| !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || own.contains(kind(w))));
             let Some((p, need, wall, point)) = job else { break };
             let what = want(p);
-            if need == Need::Clear { if let Err(e) = act::break_block(bot, p).await { println!("        拆不掉 {p:?}：{e}"); *fails.entry(p).or_insert(0) += 1; } else { did += 1; } continue; }
+            if need == Need::Clear { if let Err(e) = act::break_block(bot, p).await { println!("        拆不掉 {p:?}：{e}"); *fails.entry(p).or_insert(0) += 1; bad.insert((perch, p)); } else { did += 1; } continue; }
             bot.hold(item(&what).ok_or("沒有這種東西")?)?;
             act::face(bot, point).await?;
             bot.block_interact(wall);
@@ -623,6 +641,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             for _ in 0..12 { bot.wait_ticks(1).await; if fits(act::block(bot, p)?, &what) { ok = true; break; } }
             if ok { did += 1; } else {
                 *fails.entry(p).or_insert(0) += 1;
+                bad.insert((perch, p)); // 換個地方站再試
                 println!("        {p:?} 要 {what}，結果是 {:?}", act::block(bot, p)?);
             }
         }
@@ -657,7 +676,7 @@ mod tests {
         let bad = HashSet::new();
         for _ in 0..5000 {
             let left = todo(|p| chunks.get_block_state(p), plan, from);
-            let Some(perch) = next(chunks, plan, from, *me, &left, 4.5, &bad) else {
+            let Some(perch) = next(chunks, plan, from, *me, &left, 4.5 - SLACK, &bad) else {
                 let shut = doors(|p| chunks.get_block_state(p), plan, from);
                 if left.is_empty() || shut.is_empty() { return (did, climbed, left); }
                 for p in shut { let tall = chunks.get_block_state(p).is_some_and(|s| BlockKind::from(s).to_str().ends_with("_door")); chunks.set_block_state(p, BlockKind::Air.into()); if tall { chunks.set_block_state(p.up(1), BlockKind::Air.into()); } }
@@ -670,7 +689,7 @@ mod tests {
             let mut any = false;
             // 站在同一個地方，做得到的一直做
             loop {
-                let Some((p, need, ..)) = job(chunks, plan, from, perch, 4.5, |_, _, _| true) else { break };
+                let Some((p, need, ..)) = job(chunks, plan, from, perch, 4.5 - SLACK, |_, _, _| true) else { break };
                 let want = wanted(plan, from, p);
                 chunks.set_block_state(p, if need == Need::Clear { BlockKind::Air.into() } else { estate::state(want).unwrap() });
                 if need == Need::Put && kind(want).ends_with("_door") { chunks.set_block_state(p.up(1), estate::state(&want.replace("half=lower", "half=upper")).unwrap()); }
@@ -682,7 +701,6 @@ mod tests {
         }
         panic!("蓋不完");
     }
-    /// 莊園的每一樣都照順序蓋上去，每一塊都放得到，方向也對
     /// 真的那塊地：自己會加的五樣都在領地裡，二樓太高、大田以外的時代在外面
     #[test]
     fn stays_in_the_claim() {
@@ -745,6 +763,26 @@ mod tests {
             for (x, y, z) in estate::boxes(&t) { let w = kind(&plan[&(x + estate::CORE.0, y, z + estate::CORE.1)]).to_string(); assert!(w == "chest" || w == "barrel", "{w}"); } let (x, y, z) = estate::entry(&t); assert_eq!(kind(&plan[&(x, y, z)]), "oak_door"); assert!(estate::indoors(&t, (x, y, z - 1)) && !estate::indoors(&t, (x, y, z)) && !estate::indoors(&t, (x, y, z + 1)));
         }
     }
+    /// 真的發生過：要換成石頭路的地上蓋著落葉，一直說站不到
+    #[test]
+    fn clears_ground_under_litter() {
+        let (_near, chunks) = meadow();
+        let from = BlockPos::new(50, 70, 50);
+        let plan: Plan = [((0, -1, 0), "cobblestone".to_string())].into();
+        for on in [BlockKind::Air, BlockKind::LeafLitter, BlockKind::ShortGrass] {
+            chunks.set_block_state(from, on.into());
+            let left = todo(|p| chunks.get_block_state(p), &plan, from);
+            assert_eq!(left, [(from.down(1), Need::Clear)]);
+            assert!(next(&chunks, &plan, from, from + BlockPos::new(3, 0, 0), &left, 4.5, &HashSet::new()).is_some(), "上面是 {on:?}");
+        }
+    }
+    /// 做不到的試兩趟就好，不要每次回家都試
+    #[test]
+    fn gives_up_after_two_trips() {
+        let p = BlockPos::new(12345, 70, 0);
+        for want in [false, false, true] { assert_eq!(given(p), want); give_up([p].into()); }
+    }
+    /// 莊園的每一樣都照順序蓋上去，每一塊都放得到，方向也對
     #[test]
     fn builds_the_whole_estate() {
         let t = Taste::new(2, true);

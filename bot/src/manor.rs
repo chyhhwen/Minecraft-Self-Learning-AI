@@ -3,6 +3,7 @@
 use crate::{act::{self, Try}, boxes, build, go, home, mood::{self, Mood}, see::{self, Fence}};
 use azalea::{WalkDirection, prelude::*};
 use azalea::registry::builtin::{BlockKind, ItemKind};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -43,7 +44,8 @@ pub async fn settle(bot: &Client) -> Try<i32> {
     }
     // 蓋完把剩的材料放回去。真的發生過：拿出來的木頭一直帶著，背包滿了，挖到的東西撿不起來
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
-    act::mend(bot).await?;
+    // 沒受傷也不餓就不用休息
+    if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
     Ok(logs)
 }
 /// 站在工作台前面做一把石斧，砍樹快很多
@@ -73,6 +75,16 @@ fn budget(need: impl Fn(&str) -> i32, planks: i32, sticks: i32) -> (i32, i32, i3
     (plank, stick, need("oak_log") + ((plank - planks).max(0) + 3) / 4)
 }
 
+/// 缺的這些要先做出來的話，得從箱子拿哪些原料。用不到的不拿：全部拿出來再放回去要多花 20 秒
+fn raw(need: &BTreeMap<String, i32>) -> Vec<&'static str> {
+    let any = |f: fn(&str) -> bool| need.keys().any(|k| f(k));
+    let mut all = vec![];
+    if any(|k| k.starts_with("oak_") || ["torch", "chest", "barrel", "ladder", "crafting_table"].contains(&k)) { all.extend(["oak_log", "oak_planks", "stick"]); }
+    if any(|k| k == "torch") { all.extend(["coal", "charcoal"]); }
+    if any(|k| k.starts_with("cobblestone") || k == "furnace") { all.push("cobblestone"); }
+    all.retain(|k| !need.contains_key(*k));
+    all
+}
 /// 從箱子拿材料，做得出來的先做好。回傳還缺幾根原木
 async fn prepare(bot: &Client) -> Try<i32> {
     let need = build::lacking(bot)?;
@@ -80,8 +92,7 @@ async fn prepare(bot: &Client) -> Try<i32> {
     println!("        還缺：{}", need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
     let all = build::boxes(bot)?.unwrap_or_default();
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
-    let raw = ["oak_log", "oak_planks", "stick", "coal", "charcoal", "cobblestone"];
-    for k in need.keys().map(|k| k.as_str()).chain(raw.into_iter().filter(|k| !need.contains_key(*k))) {
+    for k in need.keys().map(|k| k.as_str()).chain(raw(&need)) {
         if boxes::holds(k) > 0 && let Err(e) = boxes::take(bot, &all, k).await { println!("        拿不出 {k}：{e}"); }
     }
     let need = build::lacking(bot)?;
@@ -141,5 +152,13 @@ mod tests {
         assert_eq!(budget(need, 0, 0), (74, 36, 25));
         assert_eq!(budget(need, 200, 64).2, 6, "木板夠了，只要柱子用的原木");
         assert_eq!(budget(|_| 0, 0, 0), (0, 0, 0));
+    }
+    /// 真的發生過：只缺安山岩和草，每次回家都把木頭、煤、石頭全部拿出來再放回去
+    #[test]
+    fn takes_only_what_it_uses() {
+        let raw = |need: &[&str]| raw(&need.iter().map(|k| (k.to_string(), 1)).collect());
+        assert!(raw(&["andesite", "short_grass"]).is_empty());
+        assert_eq!(raw(&["torch"]), ["oak_log", "oak_planks", "stick", "coal", "charcoal"]);
+        assert_eq!(raw(&["oak_log", "cobblestone_slab"]), ["oak_planks", "stick", "cobblestone"]);
     }
 }

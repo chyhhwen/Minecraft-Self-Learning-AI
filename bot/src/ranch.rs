@@ -6,6 +6,7 @@ use azalea::entity::{EntityKindComponent, metadata as is};
 use azalea::physics::collision::BlockWithShape;
 use azalea::{BlockPos, EntityRef, prelude::*};
 use azalea::registry::builtin::{EntityKind, ItemKind};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 /// 離柵欄多遠以內的動物才去引
@@ -108,6 +109,7 @@ impl Rancher {
         let ready: Vec<bool> = (0..pens.len()).map(|i| now >= self.fed[i]).collect();
         let feeds = |k| feed(k).and_then(|f| act::count(bot, &f.into()).ok()).unwrap_or(0);
         let Some(job) = decide(&inside, &ready, &wild.iter().map(|a| a.1).collect::<Vec<_>>(), feeds, !act::has_food(bot)) else { return Ok(false) };
+        let begin = crate::TICKS.load(Relaxed);
         act::halt(bot, me).await?;
         let (i, what) = match &job { Job::Cull(i) => (*i, "拿一隻來吃"), Job::Breed(i) => (*i, "餵牠們生小的"), Job::Lead(i, _) => (*i, "引進柵欄") };
         println!("        養動物：{what}，第 {} 格現在有 {} 隻", i + 1, inside[i].len());
@@ -135,6 +137,8 @@ impl Rancher {
             if n > inside[i].len() { if let Some(s) = &mut self.seen { s[i].push(*k); } }
             if n <= inside[i].len() { did = Err("牠又跑出來了".into()); }
         }
+        // 從做完的時候開始數。帶一隻動物可能要 4 分鐘，從開始數的話，失敗了馬上又會再試
+        let now = now + (crate::TICKS.load(Relaxed) - begin);
         if did.is_ok() { self.next = now + 200; if matches!(job, Job::Breed(_)) { self.fed[i] = now + REST; } } else { self.next = now + 2400; }
         println!("        養動物：{}", match (&did, &shut) { (Err(e), _) => format!("沒做成，{e}"), (_, Err(e)) => format!("門沒關好，{e}"), _ => "做好了".into() });
         Ok(true)
@@ -162,20 +166,20 @@ pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
     }
     Err(format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z).into())
 }
-/// 走到 to，一次幾步。each 每段做完都檢查一次
-async fn walk(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
+/// 走到 to，一次幾步。wary 是看到怪物就停；要出來關門的時候不能停，不然門會一直開著
+async fn walk(bot: &Client, fence: &Fence, to: BlockPos, wary: bool) -> Try {
     for _ in 0..40 {
         if see::block_at(bot.position()?) == to { return Ok(()); }
-        calm(bot)?;
+        if wary { calm(bot)?; }
         toward(bot, fence, to, 4, 0).await?;
     }
     Err("走不到".into())
 }
 /// 進去，把門關上
 async fn enter(bot: &Client, fence: &Fence, pen: Pen) -> Try {
-    walk(bot, fence, pen.out()).await?;
+    walk(bot, fence, pen.out(), true).await?;
     home::swing(bot, pen.0, true).await?;
-    walk(bot, fence, pen.step().south(1)).await?;
+    walk(bot, fence, pen.step().south(1), true).await?;
     home::swing(bot, pen.0, false).await
 }
 /// 在裡面就先出來，再把門關上。手上不能拿飼料，不然動物會跟出來
@@ -184,11 +188,13 @@ async fn leave(bot: &Client, fence: &Fence, pen: Pen) -> Try {
     let open = || act::block(bot, pen.0).map(|s| s.property::<azalea::block::properties::Open>() == Some(true));
     let me = see::block_at(bot.position()?);
     if pen.holds(me) || me == pen.0 {
-        if !open()? { walk(bot, fence, pen.step()).await?; home::swing(bot, pen.0, true).await?; }
-        for _ in 0..12 { if see::block_at(bot.position()?) == pen.out() { break; } go::hop(bot, fence, pen.out(), 4).await?; }
+        if !open()? { walk(bot, fence, pen.step(), false).await?; home::swing(bot, pen.0, true).await?; }
+        // 被動物擋住或被打退，就等一下再走
+        for _ in 0..12 { if see::block_at(bot.position()?) == pen.out() { break; } if go::hop(bot, fence, pen.out(), 4).await.is_err() { bot.wait_ticks(10).await; } }
+        if pen.holds(see::block_at(bot.position()?)) { return Err("還在柵欄裡，出不來".into()); }
     }
     if open()? {
-        if far(see::block_at(bot.position()?), pen.0) > 2 { walk(bot, fence, pen.out()).await?; }
+        if far(see::block_at(bot.position()?), pen.0) > 2 { walk(bot, fence, pen.out(), false).await?; }
         home::swing(bot, pen.0, false).await?;
     }
     Ok(())

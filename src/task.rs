@@ -418,8 +418,7 @@ mod tests {
     /// 空手開始，一小時內要湊到整套裝備的 30 個鐵錠
     #[test]
     fn gathers_iron_for_the_whole_outfit() {
-        let (mut won, mut dead, mut most, mut ticks) = (0, 0, vec![], 0);
-        for seed in 0..40 {
+        let each = share(40, |seed| {
             let mut s = Sim::new(seed);
             (s.w.inv, s.elites) = ([0; ITEMS], false);
             for k in 0..3 { s.w.own(k, 0); }
@@ -449,9 +448,11 @@ mod tests {
             }
             let n = s.w.inv[INGOT];
             if n < 30 { println!("{seed}：錠{n} 分{} z{} 鎬{:?} 背包{:?} 血{} 食{} 各任務{hist:?}", s.w.ticks / 1200, s.w.z, s.w.left, s.w.inv, s.w.hp, s.w.food); }
-            most.push(n);
-            if n >= 30 { won += 1; ticks += s.w.ticks; } else if s.w.ticks < MAX_TICKS { dead += 1; }
-        }
+            (n, s.w.ticks)
+        });
+        let (mut won, mut dead, mut ticks) = (0, 0, 0);
+        for &(n, t) in &each { if n >= 30 { won += 1; ticks += t; } else if t < MAX_TICKS { dead += 1; } }
+        let most: Vec<u32> = each.iter().map(|e| e.0).collect();
         println!("湊到 {won}/40，死 {dead}，平均 {} 分鐘，各場鐵錠 {most:?}", ticks / 1200 / won.max(1));
         assert!(won >= 20, "40 個世界只有 {won} 個湊到，死了 {dead} 個：{most:?}");
     }
@@ -483,25 +484,33 @@ mod tests {
         assert!(won >= 40, "50 個世界只有 {won} 個補到鎬");
     }
 
+    /// 0 到 n 分成 4 份同時做，結果照順序排
+    fn share<T: Send>(n: u64, each: impl Fn(u64) -> T + Sync) -> Vec<T> {
+        let each = &each;
+        std::thread::scope(|s| {
+            let parts: Vec<_> = (0..4).map(|k| s.spawn(move || (n * k / 4..n * (k + 1) / 4).map(each).collect::<Vec<_>>())).collect();
+            parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+        })
+    }
     /// 沒有牛的時候一直找食物：要到處看，不能在兩格之間來回走
     #[test]
     fn never_paces_back_and_forth() {
-        let (mut all, mut back) = (0, 0);
-        for seed in 0..40 {
+        let each = share(40, |seed| {
             let mut s = Sim::new(seed);
             s.cows.clear();
             s.elites = false;
-            let mut been = vec![];
+            let (mut been, mut back) = (vec![], 0);
             while !s.done {
                 (s.w.food, s.w.clock) = (20, 0);
                 let Some((a, _)) = next(&s.w, &Near::of(&s.w, COW), s.w.legal(), COW) else { break };
                 s.step(a);
                 been.push((s.w.x, s.w.y, s.w.z));
                 let n = been.len();
-                all += 1;
                 if n > 12 && been[n - 1] != been[n - 2] && (n - 10..n).all(|i| been[i] == been[i - 2]) { back += 1; }
             }
-        }
+            (been.len(), back)
+        });
+        let (all, back) = each.into_iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         assert!(back * 1000 < all, "{all} 步裡有 {back} 步在來回走");
     }
 
