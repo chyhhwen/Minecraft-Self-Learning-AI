@@ -748,6 +748,15 @@ pub async fn mend(bot: &Client) -> Try {
     Ok(())
 }
 /// 附近有沒有取了名字的怪物，伺服器的精英怪都有名字。硬打會輸
+/// 精英怪多近就要躲
+pub const WARY: f64 = 20.;
+/// 真的過得來的精英怪在哪裡，關在洞穴裡的不算。近的在前
+pub fn menace(bot: &Client, fence: &Fence, far: f64) -> azalea::Result<Vec<BlockPos>> {
+    let all = elites(bot, far)?;
+    if all.is_empty() { return Ok(all); }
+    let (w, me) = (see::look(bot, fence)?, see::block_at(bot.position()?));
+    Ok(all.into_iter().filter(|p| w.foes.iter().any(|f| (f.x - w.x, f.y - w.y, f.z - w.z) == (p.x - me.x, p.z - me.z, p.y - me.y))).collect())
+}
 pub fn elite(bot: &Client) -> azalea::Result<bool> {
     Ok(!elites(bot, 8.)?.is_empty())
 }

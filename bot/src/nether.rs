@@ -69,20 +69,32 @@ impl Scout {
     }
 }
 
+/// 走到家裡的工作台前面，太遠會點不到
+async fn table(bot: &Client) -> Try {
+    let front = build::table().ok_or("沒有工作台")?.south(1);
+    build::cross(bot, front).await?;
+    if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
+    Ok(())
+}
 /// 趁在家的工作台前面，把打火石和鑽石鎬做好。回傳做了什麼
 pub async fn tools(bot: &Client) -> Try<Vec<&'static str>> {
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
     let mut did = vec![];
     if !act::lacks(bot)?.is_empty() || act::gems(bot, of(ItemKind::Diamond)? as u32)?.is_some() { return Ok(did); }
+    // 背包滿了，做好的東西會沒地方放，材料又退回來
+    if of(ItemKind::DiamondPickaxe)? > 0 && of(ItemKind::FlintAndSteel)? > 0 { return Ok(did); }
+    let full = { let m = bot.menu()?; m.player_slots_range().filter(|&i| m.slot(i).is_none_or(|s| !s.is_present())).count() < 2 };
+    if full { boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await?; }
     if of(ItemKind::DiamondPickaxe)? == 0 && of(ItemKind::Diamond)? >= 3 {
         if of(ItemKind::Stick)? < 2 { build::make(bot, "stick", 2).await?; }
+        table(bot).await?;
         build::make(bot, "diamond_pickaxe", 1).await?;
         did.push("鑽石鎬");
     }
     if of(ItemKind::FlintAndSteel)? == 0 && of(ItemKind::IronIngot)? >= 1 {
         if of(ItemKind::Flint)? == 0 && boxes::holds("flint") > 0 { boxes::take(bot, &build::boxes(bot)?.unwrap_or_default(), "flint").await?; }
         if of(ItemKind::Flint)? > 0 {
-            if let Some(table) = build::table() { let front = table.south(1); build::cross(bot, front).await?; if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; } }
+            table(bot).await?;
             build::make(bot, "flint_and_steel", 1).await?;
             did.push("打火石");
         }
@@ -105,11 +117,23 @@ pub fn searching(bot: &Client) -> azalea::Result<bool> {
     Ok(build::door().is_some_and(|h| pick(&load(), h, h).is_none()))
 }
 /// 出門往哪個方向走：找岩漿的時候一直往同一邊，走不遠或太遠了才換一邊
-pub struct Course { way: f64, legs: u32, mark: Option<BlockPos> }
+pub struct Course { way: f64, legs: u32, mark: Option<BlockPos>, bad: Vec<BlockPos> }
 impl Course {
-    pub fn new(way: f64) -> Self { Course { way, legs: 0, mark: None } }
+    pub fn new(way: f64) -> Self { Course { way, legs: 0, mark: None, bad: vec![] } }
     /// 換一邊。每次轉 137.5 度，幾次以後四面八方都會走到
     pub fn turn(&mut self) { self.way = (self.way + 137.5) % 360.; (self.legs, self.mark) = (0, None); }
+    /// 這裡遇到過精英怪，記住最近 6 個地方，不往那邊走
+    pub fn avoid(&mut self, p: BlockPos) {
+        if self.bad.iter().any(|b| b.distance_squared_to(p) < 100) { return; }
+        if self.bad.len() >= 6 { self.bad.remove(0); }
+        self.bad.push(p);
+        self.turn();
+    }
+    /// 往 way 走 20 格或 40 格會不會碰到精英怪待的地方
+    fn risky(&self, me: BlockPos, way: f64) -> bool {
+        let (c, s) = (way.to_radians().cos(), way.to_radians().sin());
+        [20., 40.].iter().any(|d| self.bad.iter().any(|b| ((me.x as f64 + c * d) - b.x as f64).hypot((me.z as f64 + s * d) - b.z as f64) < 30.))
+    }
     /// 這一段往幾度走，東邊是 0。離家太遠就往回走
     pub fn next(&mut self, me: BlockPos, home: BlockPos) -> f64 {
         let far = |a: BlockPos, b: BlockPos| (a.x - b.x).abs().max((a.z - b.z).abs());
@@ -117,6 +141,7 @@ impl Course {
         self.legs += 1;
         // 走了 5 段還沒離開這附近，大概被湖或山擋住
         if self.legs % 5 == 1 { if self.mark.is_some_and(|m| far(m, me) < 30) { self.turn(); } self.mark = Some(me); }
+        for _ in 0..8 { if !self.risky(me, self.way) { break; } self.turn(); }
         self.way
     }
 }
@@ -236,6 +261,8 @@ pub async fn obsidian(bot: &Client, fence: &Fence, pool: BlockPos, want: i32) ->
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
     if of(ItemKind::WaterBucket)? == 0 { return Err("沒有水".into()); }
     if of(ItemKind::DiamondPickaxe)? == 0 { return Err("沒有鑽石鎬".into()); }
+    let room = { let m = bot.menu()?; m.player_slots_range().any(|i| m.slot(i).is_none_or(|s| !s.is_present())) };
+    if !room && of(ItemKind::Obsidian)? == 0 { return Err("背包滿了，挖到也撿不起來".into()); }
     let spot = { let world = bot.world()?; let world = world.read(); bank(|p| world.get_block_state(p), pool) }.ok_or("沒有安全的岸邊")?;
     println!("        站在 {} {} {}，水倒在 {} {} {}", spot.stand.x, spot.stand.y, spot.stand.z, spot.water.x, spot.water.y, spot.water.z);
     for _ in 0..30 { if see::block_at(bot.position()?) == spot.stand { break; } calm(bot)?; go::hop(bot, fence, spot.stand, 3).await?; }
@@ -319,6 +346,11 @@ mod tests {
         let mut c = Course::new(0.);
         for _ in 0..5 { assert_eq!(c.next(home, home), 0.); }
         assert_eq!(c.next(home, home), 137.5, "被擋住了，換一邊");
+        // 真的發生過：剛從精英怪那裡逃回來，又往同一個方向走，被打死了
+        let mut c = Course::new(90.);
+        assert_eq!(c.next(home, home), 90.);
+        c.avoid(BlockPos::new(0, 64, 60));
+        for _ in 0..12 { let way = c.next(home, home); assert!(!c.risky(home, way), "{way}"); c.turn(); }
     }
     /// 太小的池子不夠做一個門，不去
     #[test]

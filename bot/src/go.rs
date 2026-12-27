@@ -74,10 +74,26 @@ pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Tr
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
         }).ok_or("四面都走不出去")?
     };
-    let did = follow(bot, &path, false).await;
+    // 邊走邊看，精英怪靠近就停。真的發生過：一次走 20 格不看四周，走完才發現精英怪在 4 格外，被打死了
+    let watch = async {
+        loop {
+            bot.wait_ticks(5).await;
+            match act::menace(bot, fence, act::WARY) { Ok(all) if all.is_empty() => {} Ok(_) => return Err("看到精英怪，先停".into()), Err(e) => return Err(e.into()) }
+        }
+    };
+    let did = tokio::select! { d = follow(bot, &path, false) => d, d = watch => d };
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     did
+}
+
+/// 還沒被打到的話，用指令傳送回家，比跑的安全。戰鬥中伺服器不給傳，不到一秒就知道
+pub async fn retreat(bot: &Client) -> azalea::Result<bool> {
+    let from = bot.position()?;
+    if !crate::build::door().is_some_and(|d| d.center().distance_to(from) > 24.) { return Ok(false); }
+    bot.chat("/home estate");
+    for _ in 0..14 { bot.wait_ticks(1).await; if bot.position()?.distance_to(from) > 20. { bot.wait_ticks(20).await; return Ok(true); } }
+    Ok(false)
 }
 
 /// foe 附近不能走

@@ -55,7 +55,8 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         let k = s.kind();
         let n = seen.entry(k).or_default();
         *n += 1;
-        if *n > carry(k) && !need.contains(&name(k)) { spare.push((i - menu.player_slots_range().start(), sort(k))); }
+        // 蓋房子要的多留一點，但不能塞滿背包。真的發生過：橡木佔了 9 格，做好的鑽石鎬沒地方放
+        if *n > if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) } { spare.push((i - menu.player_slots_range().start(), sort(k))); }
     }
     let mut left: Vec<usize> = vec![]; // 自己的箱子放不下的，最後放雜物箱
     for n in 0..KINDS.len() {

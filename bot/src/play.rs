@@ -465,7 +465,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             continue;
         }
         // 看到精英怪就逃，牠們有 65 滴血以上，打不贏。地面上往反方向衝刺；地底先堵住再往反方向挖
-        let bad: Vec<_> = act::elites(bot, 16.)?.into_iter().filter(|p| w.foes.iter().any(|f| (f.x - w.x, f.y - w.y, f.z - w.z) == (p.x - me.x, p.z - me.z, p.y - me.y))).collect();
+        let bad: Vec<_> = act::elites(bot, act::WARY)?.into_iter().filter(|p| w.foes.iter().any(|f| (f.x - w.x, f.y - w.y, f.z - w.z) == (p.x - me.x, p.z - me.z, p.y - me.y))).collect();
         if bad.is_empty() && step > ran + 40 { runs = 0; }
         if !bad.is_empty() && float.is_none() && step >= ran {
             runs += 1;
@@ -475,6 +475,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 log.doing = "保命：逃離精英怪".into();
                 mood::think(bot, &log.doing);
                 println!("[{}] 第 {} 步  逃離精英怪  血 {:.1} 座標 {} {} {} 怪物在 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z, bad[0].x, bad[0].y, bad[0].z);
+            }
+            // 那附近先不要再去，換一個方向走
+            course.avoid(bad[0]);
+            if runs == 1 && w.mouth.is_none() && crate::go::retreat(bot).await? {
+                println!("        傳送回家躲開了，血 {:.1}", bot.health()?);
+                (roamed, job, no, back, runs) = (true, None, 0, w.ticks, 0);
+                continue;
             }
             let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad, 24.).await } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
                 let first = (0..4).max_by_key(|&d| DIRS[d].0 * (bad[0].x - me.x) + DIRS[d].1 * (bad[0].z - me.z)).unwrap_or(0);

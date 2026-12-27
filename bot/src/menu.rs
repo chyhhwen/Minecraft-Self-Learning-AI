@@ -144,6 +144,11 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             }
             continue;
         }
+        // loot:幾 是快速拿回第幾個墓碑（從 0 算），旁邊有精英怪就等 15 秒再試，最多 4 次
+        if let Some(n) = what.strip_prefix("loot:").and_then(|n| n.parse().ok()) {
+            for _ in 0..4 { match loot(bot, n).await { Ok(()) => break, Err(e) => { println!("  {e}"); bot.wait_ticks(300).await; } } }
+            continue;
+        }
         if what == "grave" { grave(bot).await?; continue; }
         // 等 10 秒，脫離戰鬥才能用指令
         if what == "wait" { bot.wait_ticks(200).await; continue; }
@@ -191,6 +196,59 @@ fn press_f(bot: &Client) {
     bot.write_packet(ServerboundPlayerAction { action: Action::SwapItemWithOffhand, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
 }
 /// 找身邊 4 格內的墓碑（玩家頭顱），點右鍵；沒拿到東西就看打開了什麼
+/// 等選單打開，最多 2 秒。title 是標題要有的字
+async fn opened(bot: &Client, title: &str) -> Try {
+    for _ in 0..40 {
+        bot.wait_ticks(1).await;
+        if let Ok(o) = bot.get_container() && o.id() != 0 && o.title()?.is_some_and(|t| t.to_string().contains(title)) && o.menu()?.slots().iter().any(|i| i.is_present()) { return Ok(()); }
+    }
+    Err(format!("「{title}」沒有打開").into())
+}
+/// 快速拿回第 n 個墓碑的東西：傳過去，旁邊有精英怪就馬上回家，沒有就兩三秒拿完回家。
+/// 真的發生過：站著慢慢拿，拿到一半又被打死
+async fn loot(bot: &Client, n: usize) -> Try {
+    bot.chat("/graves");
+    opened(bot, "墓碑列表").await?;
+    bot.get_container()?.left_click(n);
+    opened(bot, "Grave").await?;
+    let from = bot.position()?;
+    bot.get_container()?.left_click(1usize);
+    for _ in 0..200 { bot.wait_ticks(1).await; if bot.position()?.distance_to(from) > 3. { break; } }
+    if let Ok(o) = bot.get_container() && o.id() != 0 { o.send_close(); }
+    let mut head = None;
+    for _ in 0..30 {
+        bot.wait_ticks(1).await;
+        let me = crate::see::block_at(bot.position()?);
+        let world = bot.world()?;
+        let world = world.read();
+        head = (-4..=4).flat_map(|x| (-4..=4).flat_map(move |y| (-4..=4).map(move |z| me + BlockPos::new(x, y, z))))
+            .filter(|&p| world.get_block_state(p).is_some_and(|s| s.to_trait().id().contains("player"))).min_by_key(|p| p.distance_squared_to(me));
+        if head.is_some() { break; }
+    }
+    bot.wait_ticks(3).await; // 等旁邊的怪物送來
+    let near = crate::act::elites(bot, 10.)?;
+    if !near.is_empty() { bot.chat("/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {} 隻精英怪，先回家", near.len()).into()); }
+    let head = head.ok_or("身邊沒有墓碑")?;
+    let d = azalea::bot::direction_looking_at(bot.eye_position()?, head.center());
+    bot.set_direction(d.y_rot(), d.x_rot());
+    bot.wait_ticks(1).await;
+    bot.block_interact(head);
+    opened(bot, "Grave").await?;
+    let open = bot.get_container()?;
+    let slots = open.menu()?.slots();
+    for (i, _) in slots[..slots.len() - 36].iter().enumerate().filter(|(_, s)| s.is_present()) { open.shift_click(i); if i % 4 == 3 { bot.wait_ticks(1).await; } }
+    bot.wait_ticks(5).await;
+    open.send_close();
+    for _ in 0..15 {
+        let at = bot.position()?;
+        bot.chat("/home estate");
+        for _ in 0..20 { bot.wait_ticks(1).await; if bot.position()?.distance_to(at) > 20. { break; } }
+        if bot.position()?.distance_to(at) > 20. { break; }
+    }
+    bot.wait_ticks(20).await;
+    println!("  背包有 {} 格，血 {:.1}", bot.menu()?.slots()[1..].iter().filter(|i| i.is_present()).count(), bot.health()?);
+    Ok(())
+}
 async fn grave(bot: &Client) -> Try {
     bot.wait_ticks(60).await; // 等傳送完、四周載入
     let me = crate::see::block_at(bot.position()?);
