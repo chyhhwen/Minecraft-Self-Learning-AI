@@ -52,15 +52,15 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // 蓋家、把東西放進箱子、出門
         if what == "build" { crate::home::build(bot).await?; continue; }
         // 蓋莊園：estate 是選下一樣並列出缺什麼，raise:秒數 是照圖蓋，make:東西=幾個 是合成，
-        // log:幾個、sand:幾個 是去砍樹、挖沙，stone:幾個 是挖直井，glass:幾個 是燒玻璃，to:x,y,z 是走過去，up:幾格 是墊高，down:幾格 是往下挖
-        if what == "estate" { crate::build::choose(bot)?; continue; }
+        // log:幾個、sand:幾個 是去砍樹、挖沙，stone:幾個、slate:幾個 是到地底挖石頭和深板岩，glass:幾個 是燒玻璃，to:x,y,z 是走過去，up:幾格 是墊高，down:幾格 是往下挖
+        if what == "estate" { crate::build::choose(bot).await?; continue; }
         if let Some((cmd, arg)) = what.split_once(':') {
             use azalea::registry::builtin::{BlockKind, ItemKind};
             let fence = crate::see::Fence { farms: crate::farm::load(), lit: crate::light::load(), ..Default::default() };
             let n = arg.parse::<i32>().unwrap_or(0);
             let did = match cmd {
                 "raise" => crate::build::work(bot, n as u64).await.map(|_| ()),
-                "make" => match arg.split_once('=') { Some((k, n)) => crate::build::make(bot, k, n.parse()?).await, None => Err("要寫 make:東西=幾個".into()) },
+                "make" => match arg.split_once('=') { Some((k, n)) => { let n: i32 = n.parse()?; let have = crate::stock::bag(bot)?.get(k).copied().unwrap_or(0); if crate::stock::known(k) { crate::stock::make(bot, k, (n - have).max(0)).await } else { crate::build::make(bot, k, n).await } } None => Err("要寫 make:東西=幾個".into()) },
                 "log" => crate::home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, n).await,
                 "sand" => crate::home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, n).await,
                 "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match crate::build::cross(bot, BlockPos::new(x, y, z)).await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
@@ -68,15 +68,15 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "ranch" => ranch(bot, n as u32).await,
                 // 到看過最近的岩漿池做黑曜石，做到身上有幾個
                 "obsidian" => match crate::nether::load().into_iter().min_by_key(|(p, _)| bot.position().map_or(0, |m| p.distance_squared_to(crate::see::block_at(m)))) { Some((p, _)) => crate::nether::obsidian(bot, &fence, p, n).await, None => Err("還不知道哪裡有岩漿".into()) },
-                "stone" => crate::build::quarry(bot, n).await,
-                // 從家旁邊往地底挖，找岩漿做黑曜石，最多做幾段
-                "delve" => async {
+                // 從家旁邊往地底挖，找岩漿做黑曜石，最多做幾段。stone 和 slate 是挖蓋東西的石頭和深板岩，要幾個
+                "delve" | "stone" | "slate" => async {
                     let mut m = crate::nether::Miner::new(0);
-                    for _ in 0..n {
+                    if cmd != "delve" && !m.quarry(bot, if cmd == "stone" { ItemKind::Cobblestone } else { ItemKind::CobbledDeepslate }, n, u32::MAX)? { return Err("要 64 個以上、離家 40 格內、石鎬還能挖 200 次".into()); }
+                    for _ in 0..if cmd == "delve" { n } else { 400 } {
                         if !crate::see::look(bot, &fence)?.foes.is_empty() || bot.health()? <= crate::act::HURT { crate::go::retreat(bot).await?; return Err("有怪物或受傷，先回家".into()); }
                         if bot.hunger()?.food < 18 && crate::act::has_food(bot) { crate::act::eat(bot).await?; }
                         crate::act::tidy(bot, 0, crate::see::block_at(bot.position()?)).await?;
-                        if !m.step(bot, &fence, 0).await? { break; }
+                        if !m.step(bot, &fence, 0).await? || cmd != "delve" && !m.digs() { break; }
                     }
                     Ok(())
                 }.await,
@@ -85,7 +85,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "down" => { for _ in 0..n { crate::act::down(bot).await?; } Ok(()) }
                 _ => Err("沒有這個指令".into()),
             };
-            if ["farm", "ranch", "obsidian", "delve", "raise", "make", "glass", "to", "log", "sand", "stone", "up", "down"].contains(&cmd) {
+            if ["farm", "ranch", "obsidian", "delve", "raise", "make", "glass", "to", "log", "sand", "stone", "slate", "up", "down"].contains(&cmd) {
                 match did { Ok(()) => println!("  做好了 {what}，血 {:.1}", bot.health()?), Err(e) => return Err(format!("{what} 沒做成：{e}").into()) }
                 continue;
             }
@@ -105,7 +105,12 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // 把捨不得的放在家裡，走進傳送門看一眼，馬上走回來。先 visit 才會補滿血
         if what == "peek" { crate::hell::trip(bot, None).await?; println!("  看完回來了，血 {:.1}", bot.health()?); continue; }
         // 進地獄找要塞、打烈焰人拿烈焰棒，最多待幾分鐘
-        if let Some(m) = what.strip_prefix("rods:") { crate::hell::trip(bot, Some(m.parse()?)).await?; println!("  從地獄回來了，血 {:.1}", bot.health()?); continue; }
+        // pearls 是去找終界使者拿珍珠，end 是丟終界之眼找要塞、補滿傳送門、進終界看一眼
+        if let Some((goal, m)) = [("rods:", crate::blaze::Goal::Rods), ("pearls:", crate::blaze::Goal::Pearls), ("end:", crate::blaze::Goal::Gate)].iter().find_map(|(k, g)| Some((*g, what.strip_prefix(k)?))) {
+            crate::hell::trip(bot, Some((goal, m.parse()?))).await?;
+            println!("  回來了，血 {:.1}", bot.health()?);
+            continue;
+        }
         // 從家往地底挖狩獵點，躲在石頭裡用火球打普通怪練等級，最多幾分鐘
         if let Some(m) = what.strip_prefix("hunt:") {
             let exp = || crate::menu::RPG.lock().unwrap().lines.join("　");
@@ -173,8 +178,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             continue;
         }
         // 前面的場次完成過任務，回家想下一樣要蓋什麼並開始蓋
-        if what == "grow" { crate::manor::TASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); println!("  {}", if crate::home::visit(bot).await? { "回過家了" } else { "回不了家" }); continue; }
-        if what == "visit" { println!("  {}", if crate::home::visit(bot).await? { "回過家了" } else { "回不了家" }); continue; }
+        if what == "visit" || what == "grow" { println!("  {}", if crate::home::visit(bot).await? { "回過家了" } else { "回不了家" }); continue; }
         if what == "leave" { crate::home::leave(bot).await?; continue; }
         // 照玩的時候那樣用魔法：最多等 40 秒，看到 5 格外的怪物就打
         if what == "magic" {

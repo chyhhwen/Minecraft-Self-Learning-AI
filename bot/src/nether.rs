@@ -7,6 +7,7 @@ use azalea::core::position::{ChunkBlockPos, ChunkPos};
 use azalea::{BlockPos, Vec3, WalkDirection, bot::direction_looking_at, ecs::query::With, physics::collision::BlockWithShape, prelude::*};
 use azalea::registry::builtin::{BlockKind, ItemKind};
 use azalea::world::{Chunk, ChunkStorage, palette::Palette};
+use mc_self_learn::life::TREK;
 use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -211,11 +212,6 @@ fn pick(all: &[(BlockPos, i32)], home: BlockPos, me: BlockPos) -> Option<BlockPo
     let far = |a: BlockPos, b: BlockPos| (a.x - b.x).abs().max((a.z - b.z).abs());
     all.iter().filter(|(p, n)| *n >= FRAME && far(*p, home) <= TRIP).min_by_key(|(p, _)| (far(*p, me), p.x, p.z)).map(|a| a.0)
 }
-/// 還缺黑曜石，又不知道哪裡有夠大的岩漿池，要出去找
-pub fn searching(bot: &Client) -> azalea::Result<bool> {
-    if act::count(bot, &vec![ItemKind::Obsidian].into())? + boxes::holds("obsidian") >= FRAME || build::planned("地獄傳送門") { return Ok(false); }
-    Ok(build::door().is_some_and(|h| pick(&load(), h, h).is_none()))
-}
 /// 橫的或直的比較遠的那個
 pub fn apart(a: BlockPos, b: BlockPos) -> i32 { (a.x - b.x).abs().max((a.z - b.z).abs()) }
 /// 從 me 往 way 一直走有多划算：最多平均走一格能多看到幾個沒看過的區塊。不走到離家 EDGE 以外
@@ -230,6 +226,13 @@ fn worth(seen: &Chunks, me: BlockPos, home: BlockPos, way: f64) -> f64 {
         best = best.max(new.len() as f64 / (d + 80.));
     }
     best
+}
+/// 從 me 往 way 走 far 個區塊，沿路看得到、以前沒看過的區塊。不走到離家 EDGE 以外
+fn ahead(seen: &Chunks, me: BlockPos, home: BlockPos, way: f64, far: i32) -> Chunks {
+    let (c, s) = (way.to_radians().cos(), way.to_radians().sin());
+    let at = |n: i32| BlockPos::new(me.x + (c * n as f64 * 16.).round() as i32, me.y, me.z + (s * n as f64 * 16.).round() as i32);
+    (1..=far).map(at).take_while(|&p| apart(p, home) <= EDGE)
+        .flat_map(|p| (-WIDE..=WIDE).flat_map(move |a| (-WIDE..=WIDE).map(move |b| ((p.x >> 4) + a, (p.z >> 4) + b)))).filter(|k| !seen.contains(k)).collect()
 }
 /// 出門往哪個方向走：往沒看過的地方最多的那邊一直走，被擋住或有精英怪就換一邊
 pub struct Course { way: f64, legs: u32, mark: Option<BlockPos>, bad: Vec<BlockPos>, /** 在哪裡、往幾度走被擋住過 */ shut: Vec<(BlockPos, f64)>, /** 說過都看過了 */ told: bool }
@@ -257,6 +260,10 @@ impl Course {
     fn open(&self, me: BlockPos) -> Vec<(usize, f64)> {
         (0..16).map(|k| (self.way + k as f64 * 22.5) % 360.).enumerate().filter(|&(_, w)| !self.risky(me, w) && !self.blocked(me, w)).collect()
     }
+    /// 再往外走 TREK 格，最多看得到幾個沒看過的區塊
+    pub fn fresh(&self, me: BlockPos, home: BlockPos, seen: &Chunks) -> u32 {
+        self.open(me).into_iter().map(|(_, w)| ahead(seen, me, home, w, TREK / 16).len()).max().unwrap_or(0) as u32
+    }
     /// 這一段往幾度走，東邊是 0。seen 是看過的區塊
     pub fn next(&mut self, me: BlockPos, home: BlockPos, seen: &Chunks) -> f64 {
         self.legs += 1;
@@ -281,22 +288,49 @@ impl Course {
     }
 }
 /// 裝備和工具都有了，就去做黑曜石：看過露天的池子就走過去，不然從家旁邊往地底挖
-pub struct Miner { next: u32, trip: Option<Trip>, /** 下一趟在底下先往哪邊挖 */ way: usize }
+pub struct Miner { next: u32, trip: Option<Trip>, /** 下一趟在底下先往哪邊挖 */ way: usize, /** 要去挖哪種石頭、挖到身上有幾個，和多久以後才能再去 */ rock: Option<(ItemKind, i32)>, again: u32 }
 /// 離家這麼近才開始往下挖，不然等下次回家再說
 const NEAR: i32 = 40;
+/// 至少缺這麼多才值得挖一趟，不然撿地面上的就好
+const LOAD: i32 = 64;
 /// 比這個低的池子是在地底聽到的，要從上面挖下去
 const DEEP: i32 = 40;
 impl Miner {
-    pub fn new(way: usize) -> Self { Miner { next: 0, trip: None, way } }
+    pub fn new(way: usize) -> Self { Miner { next: 0, trip: None, way, rock: None, again: 0 } }
     /// 正在地底挖，先不要回家，也不要做別的
     pub fn busy(&self, now: u32) -> bool { self.trip.as_ref().is_some_and(|t| !t.late(now)) }
     /// p 有精英怪，離開那附近
     pub fn avoid(&mut self, p: BlockPos) { if let Some(t) = &mut self.trip { t.avoid(p); } }
+    /// 不挖了，之後會傳送回家
+    pub fn quit(&mut self, now: u32) {
+        let had = self.trip.take().is_some();
+        if self.rock.take().is_some() { self.again = now + SOON; } else if had { self.next = now + AGAIN; }
+    }
+    /// 現在能不能去：工具有了、還缺黑曜石，而且知道哪裡有池子，或離家夠近可以往下挖。正在挖也算
+    pub fn ready(&self, bot: &Client, now: u32, me: BlockPos) -> azalea::Result<bool> {
+        if self.busy(now) { return Ok(true); }
+        let of = |k: ItemKind| act::count(bot, &vec![k].into());
+        if now < self.next || of(ItemKind::DiamondPickaxe)? == 0 || of(ItemKind::Bucket)? + of(ItemKind::WaterBucket)? == 0 { return Ok(false); }
+        // 已經蓋好門，或黑曜石夠了就不用再去
+        if of(ItemKind::Obsidian)? + boxes::holds("obsidian") >= FRAME || build::planned("地獄傳送門") { return Ok(false); }
+        // 人已經在地底深處，例如挖到一半斷線，就從這裡接著挖
+        Ok(build::door().is_some_and(|home| me.y < 0 || apart(me, home) <= NEAR || pick(&load(), home, me).is_some()))
+    }
+    /// 蓋東西缺 n 個 what，離家近、鎬也夠的話就去地底挖一趟。回傳去不去
+    pub fn quarry(&mut self, bot: &Client, what: ItemKind, n: i32, now: u32) -> azalea::Result<bool> {
+        let me = see::block_at(bot.position()?);
+        let picks = see::lasts(bot, ItemKind::StonePickaxe)? + see::lasts(bot, ItemKind::IronPickaxe)?;
+        if n < LOAD || now < self.again || self.trip.is_some() || picks < 200 || build::door().is_none_or(|h| apart(h, me) > NEAR) { return Ok(false); }
+        self.rock = Some((what, act::count(bot, &vec![what].into())? + n));
+        Ok(true)
+    }
+    /// 正在挖蓋東西的石頭嗎
+    pub fn digs(&self) -> bool { self.rock.is_some() }
     /// 回傳有沒有做
     pub async fn step(&mut self, bot: &Client, fence: &Fence, now: u32) -> Try<bool> {
         let of = |k: ItemKind| act::count(bot, &vec![k].into());
         let begin = crate::TICKS.load(Relaxed);
-        let want = FRAME - boxes::holds("obsidian");
+        let want = self.rock.map_or(FRAME - boxes::holds("obsidian"), |r| r.1);
         // 一次只挖一小段，中間讓外面看怪物、吃東西、丟垃圾
         if let Some(trip) = &mut self.trip {
             let did = if trip.late(now) { Err("挖太久了".into()) } else {
@@ -304,18 +338,27 @@ impl Miner {
             };
             bot.set_crouching(false);
             if matches!(did, Ok(true)) { return Ok(true); }
-            if did.is_ok() { crate::manor::TASKS.fetch_add(1, Relaxed); } // 完成一件事了，回家可以想下一樣要蓋什麼
-            println!("        地底這趟結束：{}，身上有 {} 個黑曜石", did.map_or_else(|e| e.to_string(), |_| "黑曜石夠了".into()), of(ItemKind::Obsidian)?);
-            (self.trip, self.next) = (None, now + (crate::TICKS.load(Relaxed) - begin) + AGAIN);
+            let what = trip.rock().unwrap_or(ItemKind::Obsidian);
+            println!("        地底這趟結束：{}，身上有 {} 個 {}", did.map_or_else(|e| e.to_string(), |_| "挖夠了".into()), of(what)?, what.to_str());
+            let end = now + (crate::TICKS.load(Relaxed) - begin);
+            self.trip = None;
+            if self.rock.take().is_some() { self.again = end + SOON; } else { self.next = end + AGAIN; }
             return Ok(true);
         }
-        if now < self.next || of(ItemKind::DiamondPickaxe)? == 0 || of(ItemKind::Bucket)? + of(ItemKind::WaterBucket)? == 0 { return Ok(false); }
-        // 已經蓋好門，或黑曜石夠了就不用再去
-        if of(ItemKind::Obsidian)? >= want || build::planned("地獄傳送門") { return Ok(false); }
-        let (Some(home), me) = (build::door(), see::block_at(bot.position()?)) else { return Ok(false) };
-        let pool = pick(&load(), home, me);
-        let below = me.y < 0; // 人已經在地底深處，例如挖到一半斷線，就從這裡接著挖
-        if pool.is_none() && !below && apart(me, home) > NEAR { return Ok(false); }
+        let me = see::block_at(bot.position()?);
+        if let Some((what, _)) = self.rock {
+            println!("        從家旁邊往地底挖 {}，挖到身上有 {want} 個", what.to_str());
+            act::halt(bot, me).await?;
+            let did = tokio::time::timeout(Duration::from_secs(120), down(bot, fence)).await.unwrap_or_else(|_| Err("2 分鐘內沒挖下去".into()));
+            let took = now + (crate::TICKS.load(Relaxed) - begin);
+            match did {
+                Ok(()) => (self.trip, self.way) = (Some(Trip::quarry(took, see::block_at(bot.position()?), self.way, what)), (self.way + 1) % 4),
+                Err(e) => { println!("        沒挖成：{e}"); (self.rock, self.again) = (None, took + AGAIN); }
+            }
+            return Ok(true);
+        }
+        let Some(home) = build::door().filter(|_| self.ready(bot, now, me).unwrap_or(false)) else { return Ok(false) };
+        let (pool, below) = (pick(&load(), home, me), me.y < 0);
         match pool { Some(p) => println!("        去岩漿池 {} {} {} 做黑曜石", p.x, p.y, p.z), None => println!("        不知道哪裡有岩漿，從家旁邊往地底挖") }
         act::halt(bot, me).await?;
         let work = async {
@@ -353,7 +396,8 @@ pub async fn down(bot: &Client, fence: &Fence) -> Try {
         let built = others(at, me, 24, fence);
         // 在自己的領地附近的話，就挖在領地裡，也不挖在要蓋東西的地方
         let mine = land.as_ref().filter(|l| l.holds(me));
-        dig::hole(at, me, 24, |p| !fence.out(p) && !see::close(p, &built) && mine.is_none_or(|l| l.free(p)))
+        let near = |inside: bool| dig::hole(at, me, 24, |p| !fence.out(p) && !see::close(p, &built) && if inside { mine.is_none_or(|l| l.free(p)) } else { land.as_ref().is_none_or(|l| !l.taken(p)) });
+        near(true).or_else(|| near(false))
     }.ok_or("附近沒有地方可以往下挖")?;
     println!("        從 {} {} {} 往下挖", top.x, top.y, top.z);
     for _ in 0..30 { if see::block_at(bot.position()?) == top { break; } calm(bot)?; go::hop(bot, fence, top, 8).await?; }

@@ -1,8 +1,9 @@
 //! 迷你世界：48×48 格、有高度的方塊世界，合成配方和礦的深度照 Java 版。
 //! `World` 是 AI 知道的事，`bot/` 也用它；`Sim` 是訓練時真正的世界。
 //! 刻意簡化：沒有洞穴和岩漿；怪物只在地面上出現，除了精英怪都要等晚上。
-use crate::task::Near;
+use crate::life::{Life, Yard, AWHILE};
 use crate::rng::Rng;
+use crate::task::Near;
 use std::collections::HashMap;
 
 pub const SIZE: usize = 48;
@@ -20,12 +21,15 @@ const COWS: usize = 14;
 pub enum Block { Grass, Tree, Water, Stone, Coal, Iron, Diamond, Table, Furnace, Path, Dirt, Wall }
 pub const COW: u8 = 11;
 
-pub const ACTIONS: usize = 17;
+pub const ACTIONS: usize = 21;
 pub const ACTION_NAMES: [&str; ACTIONS] = [
     "往上", "往下", "往左", "往右", "挖／攻擊", "合成木板", "合成木棒", "放工作台",
     "合成木鎬", "合成石鎬", "放熔爐", "燒鐵錠", "合成鐵鎬", "往腳下挖", "墊高", "封住頭頂", "等",
+    "回家", "顧田", "挖岩漿", "探險",
 ];
 pub const DOWN: usize = 13; pub const UP: usize = 14; pub const CAP: usize = 15; pub const WAIT: usize = 16;
+/// 裝備齊了才有的四件事，在 bot 各是一整段程式
+pub const VISIT: usize = 17; pub const TEND: usize = 18; pub const DELVE: usize = 19; pub const ROAM: usize = 20;
 /// 上下左右各走一步的位移
 pub const DIRS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
 
@@ -105,6 +109,8 @@ pub struct World {
     pub goals: [bool; GOALS],
     /// 現在視野裡的牛。真遊戲裡豬、羊、雞也算
     pub cows: Vec<(i32, i32)>,
+    /// 裝備齊了以後的事。還沒齊就是 None，那四件事也不能選
+    pub life: Option<Life>,
     /// 找食物找了幾 tick 都沒看到牛，和到第幾 tick 以前先不要再找
     sought: u32, rest: u32,
     /// 往腳下挖可以挖掉的方塊，不能挖就沒有
@@ -159,7 +165,7 @@ impl World {
         let c = size as i32 / 2;
         World {
             size, eyes: RADIUS,
-            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, low: 10, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], sought: 0, rest: 0,
+            x: c, y: c, z: 0, dir: 1, hp: 20, food: 20, low: 10, steps: 0, ticks: 0, clock: 0, foes: vec![], scare: None, inv: [0; ITEMS], left: [0; 3], goals: [false; GOALS], cows: vec![], life: None, sought: 0, rest: 0,
             floor: None, roof: None, cover: false, sealable: false, mouth: None, mine: vec![], trail: vec![],
             cells: vec![Cell { block: Block::Water, z: 0, stand: None, seen: 0, lid: false, skip: 0, swim: None }; size * size],
         }
@@ -272,6 +278,7 @@ impl World {
             UP => self.roof.map_or(13, |b| self.dig(b)),
             CAP => 10,
             WAIT => 20,
+            VISIT | DELVE => 400, TEND => 250, ROAM => 100, // 概算，真的由 Yard 決定
             _ => 18, // 要開工作台
         }
     }
@@ -390,7 +397,15 @@ impl World {
             self.sealable && self.fill(),
             true,
         ];
-        ok.iter().enumerate().fold(0, |m, (k, &b)| m | (b as u32) << k)
+        let more = self.life.map_or([false; 4], |l| l.can());
+        ok.iter().chain(&more).enumerate().fold(0, |m, (k, &b)| m | (b as u32) << k)
+    }
+
+    /// 到了別的地方：四周都沒看過，身上的東西和時間不變
+    fn moved(&mut self, (x, y, z): (i32, i32, i32)) {
+        let new = Self::sized(self.size);
+        (self.cells, self.mine, self.trail, self.cows, self.mouth) = (new.cells, vec![], vec![], vec![], None);
+        (self.x, self.y, self.z) = (x, y, z);
     }
 
     /// 看得到的每一格是哪一種，牛是 COW。給人看的
@@ -412,6 +427,9 @@ pub struct Sim {
     pub cows: Vec<(i32, i32)>,
     /// 會不會出現精英怪
     pub elites: bool,
+    /// 裝備齊了才有：家和外面真正的樣子，和家那塊地（出遠門的時候先收起來）
+    pub yard: Option<Yard>,
+    base: Option<(Land, Vec<(i32, i32)>)>,
     body: Body,
     mobs: Vec<Mob>,
     land: Land,
@@ -541,7 +559,7 @@ impl Sim {
                 (64 + (steep * (big[i] + small[i] * 0.35)) as i32, on)
             }).collect();
             if top.iter().filter(|t| t.1 == Some(Block::Tree)).count() < 15 { continue; }
-            let mut s = Sim { w: World::blank(), done: false, cows: vec![], elites: true, body: Body::default(), mobs: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
+            let mut s = Sim { w: World::blank(), done: false, cows: vec![], elites: true, yard: None, base: None, body: Body::default(), mobs: vec![], land: Land { changed: HashMap::new(), top, seed }, rng: rng.clone() };
             (s.w.x, s.w.y) = s.random_grass();
             s.w.z = s.land.top(s.w.x, s.w.y).0;
             // 真的開場不一定吃飽，一半的世界隨機
@@ -573,6 +591,31 @@ impl Sim {
         self
     }
 
+    /// 裝備齊了、有家的開始。kinds 是有幾樣可以蓋
+    pub fn settled(mut self, seed: u64, kinds: usize) -> Self {
+        for (item, most) in [(LOG, 24), (PLANK, 9), (STICK, 9), (COBBLE, 64), (COAL, 9), (DIRT, 40)] { self.w.inv[item] = self.rng.below(most + 1) as u32; }
+        self.w.inv[INGOT] = 12;
+        self.w.own(1, USES[1]);
+        self.w.own(2, USES[2]);
+        self.w.goals = [true; GOALS];
+        let r = |rng: &mut Rng, n: usize| rng.below(n) as u32;
+        self.w.life = Some(Life { out: AWHILE, meals: r(&mut self.rng, 9), seeds: r(&mut self.rng, 13), ..Default::default() });
+        self.yard = Some(Yard::new(seed, kinds));
+        self.look();
+        self
+    }
+    /// 換一塊地。None 是回到家那塊
+    fn travel(&mut self, new: Option<u64>) {
+        let (land, cows) = match new {
+            Some(seed) => { let s = Sim::new(seed); (s.land, s.cows) }
+            None => match self.base.take() { Some(b) => b, None => (self.land.clone(), std::mem::take(&mut self.cows)) },
+        };
+        let (old, had) = (std::mem::replace(&mut self.land, land), std::mem::replace(&mut self.cows, cows));
+        if new.is_some() && self.base.is_none() { self.base = Some((old, had)); }
+        let (x, y) = self.random_grass();
+        self.w.moved((x, y, self.land.top(x, y).0));
+    }
+
     fn look(&mut self) {
         let (x, y, z, land) = (self.w.x, self.w.y, self.w.z, &self.land);
         self.w.look(|dx, dy, dz| land.at(x + dx, y + dy, z + dz));
@@ -580,6 +623,7 @@ impl Sim {
         self.w.see_foes(foes);
         self.w.see_cows(self.cows.iter().copied()
             .filter(|c| (c.0 - x).abs() <= RADIUS && (c.1 - y).abs() <= RADIUS && (land.top(c.0, c.1).0 - z).abs() <= 1).collect());
+        if let Some(y) = &self.yard { y.tell(&mut self.w); }
     }
 
     /// 重播用的：真正的方塊，和挖掉、放上去的那些
@@ -692,7 +736,7 @@ impl Sim {
     pub fn step(&mut self, a: usize) -> f32 {
         debug_assert!(!self.done && self.w.legal() >> a & 1 == 1);
         let hp0 = self.w.hp;
-        let ticks = self.w.ticks(a);
+        let mut ticks = self.w.ticks(a);
         let (fx, fy) = self.w.front();
         let (x, y, z) = (self.w.x, self.w.y, self.w.z);
         let foe = a == 4 && self.w.foe_at(fx, fy);
@@ -731,6 +775,9 @@ impl Sim {
                 let b = self.w.at(fx, fy);
                 let up = if self.land.at(fx, fy, z + 1) == Some(b) { 1 } else { 0 }; // 先挖頭的高度
                 self.land.changed.insert((fx, fy, z + up), None);
+                if b == Block::Tree && self.yard.is_some() { // 有斧頭，整棵砍完
+                    for h in z - 1..z + TRUNK { if self.land.at(fx, fy, h) == Some(b) { self.land.changed.insert((fx, fy, h), None); self.w.inv[LOG] += 1; ticks += 35; } }
+                }
                 self.take(b)
             },
             5 => { i[LOG] -= 1; i[PLANK] += 4; self.reach(1) }
@@ -753,18 +800,23 @@ impl Sim {
             }
             CAP => { self.fill(CAP, z + 2); 0.0 }
             WAIT => 0.0,
+            VISIT.. => {
+                let far = self.w.life.unwrap().far;
+                let (r, n) = self.yard.as_mut().unwrap().act(a, &mut self.w);
+                ticks = n;
+                let now = self.w.life.unwrap().far;
+                if now < far || a == VISIT && self.w.mouth.is_some() { self.travel(None); } else if now / 40 != far / 40 { let seed = self.rng.next(); self.travel(Some(seed)); }
+                r
+            }
             _ => match self.w.roof {
                 Some(b) => { self.land.changed.insert((x, y, z + 2), None); self.take(b) } // 頭頂有東西就先挖掉
                 None => { self.body.tired += JUMP; self.fill(UP, z); self.w.z += 1; 0.0 }
             },
         };
         self.w.steps += 1;
-        self.w.ticks += ticks;
-        for _ in 0..ticks {
-            self.w.clock = (self.w.clock + 1) % DAY;
-            self.body.tick(&mut self.w.hp, &mut self.w.food);
-            self.mobs();
-        }
+        if let Some(l) = self.w.life.as_mut().filter(|l| l.stay > 0 && a != VISIT) { (l.stay, l.out) = (0, 0); }
+        self.pass(ticks);
+        let dead = self.reflex();
         // 牛平均 100 tick 走一格
         for c in 0..self.cows.len() { for _ in 0..(ticks + 6) / 12 {
             if self.rng.below(8) > 0 { continue; }
@@ -774,7 +826,36 @@ impl Sim {
         } }
         self.look();
         self.done = self.w.hp <= 0 || self.w.ticks >= MAX_TICKS;
-        r + 0.1 * (self.w.hp - hp0) as f32
+        r + 0.1 * (self.w.hp - hp0) as f32 - dead
+    }
+    /// 時間過 n tick
+    fn pass(&mut self, n: u32) {
+        self.w.ticks += n;
+        for _ in 0..n {
+            self.w.clock = (self.w.clock + 1) % DAY;
+            self.body.tick(&mut self.w.hp, &mut self.w.food);
+            let (Some(y), Some(l)) = (&mut self.yard, &mut self.w.life) else { self.mobs(); continue };
+            l.out += 1;
+            let (hurt, flee) = y.danger(l);
+            self.w.hp -= hurt;
+            if hurt > 0 { self.body.tired += HIT; }
+            if flee { l.far = 0; self.travel(None); }
+        }
+    }
+    /// 裝備齊了以後 bot 自己會做、不用 AI 選的：餓了就吃，夠飽就補血到九成。回傳死掉要扣幾分
+    fn reflex(&mut self) -> f32 {
+        if self.yard.is_none() { return 0.0; }
+        for _ in 0..200 {
+            if self.w.hp <= 0 { return crate::life::CARE[1]; }
+            let l = self.w.life.as_mut().unwrap();
+            if self.w.food <= 17 && l.meals > 0 {
+                l.meals -= 1;
+                self.w.food = (self.w.food + 5).min(20);
+                self.body.full = (self.body.full + 6.0).min(self.w.food as f32);
+                self.pass(32);
+            } else if self.w.food >= 18 && self.w.hp < 18 && self.w.ticks < MAX_TICKS { self.pass(80); } else { break; }
+        }
+        0.0
     }
 }
 

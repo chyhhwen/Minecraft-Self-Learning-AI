@@ -46,12 +46,18 @@ fn train(millions: u64, seed: u64) -> std::io::Result<()> {
 
 fn eval(games: u64) -> std::io::Result<()> {
     let net = Net::load(MODEL)?;
-    let (r, n) = (ppo::evaluate(None, games), ppo::evaluate(Some(&net), games));
+    let (r, n) = (ppo::evaluate(None, games, false), ppo::evaluate(Some(&net), games, false));
     println!("{games} 個訓練沒看過的世界\n亂按     練過");
     for g in 0..GOALS { println!("{:5.1}%  {:5.1}%  {}", r.rate[g] * 100.0, n.rate[g] * 100.0, GOAL_NAMES[g]); }
     println!("{:5.2}   {:5.2}   平均里程碑（滿分 {GOALS}）", r.mean, n.mean);
     println!("{:5.0}   {:5.0}   平均活了幾秒（上限 {}）", r.secs, n.secs, MAX_TICKS / 20);
     println!("{:5.1}%  {:5.1}%  活到最後", r.alive * 100.0, n.alive * 100.0);
+    let (r, n) = (ppo::evaluate(None, games, true), ppo::evaluate(Some(&net), games, true));
+    println!("\n從裝備齊了以後開始玩 1 小時\n亂選     練過");
+    println!("{:5.1}%  {:5.1}%  活到最後", r.alive * 100.0, n.alive * 100.0);
+    println!("{:5.0}   {:5.0}   蓋好幾塊（平均有 {:.0} 塊可以蓋）", r.built, n.built, n.left);
+    println!("{:5.0}   {:5.0}   看過幾個新區塊", r.seen, n.seen);
+    println!("{:5.1}   {:5.1}   獎勵一共幾分", r.got, n.got);
     Ok(())
 }
 
@@ -74,7 +80,7 @@ fn replay(seed: u64) -> std::io::Result<()> {
         format!("[{},{},{},{act},{},{},{:?},{g:?},[{}],[{}],{task},{},[{}],{},[{}]]", w.x, w.y, w.dir, w.hp, w.food, w.inv, c.join(","), new.join(","), w.z, m.join(","), w.clock, dug.join(","))
     };
     let (mut frames, mut deep) = (vec![frame(&old, None, -1, -1)], old.w.z);
-    let end = ppo::play(Some(&net), seed, |s, a, t| { frames.push(frame(s, Some(&old), a as i32, t as i32)); deep = deep.min(s.w.z); old = s.clone(); }).w;
+    let end = ppo::play(Some(&net), seed, start.clone(), |s, a, t, _| { frames.push(frame(s, Some(&old), a as i32, t as i32)); deep = deep.min(s.w.z); old = s.clone(); }).w;
     // 整塊地的方塊，從最深再下去幾格到樹頂，一層一層排
     let n = SIZE as i32;
     let layer = |z: i32| -> String { (0..n * n).map(|i| format!("{:x}", code(start.block(i % n, i / n, z)))).collect() };

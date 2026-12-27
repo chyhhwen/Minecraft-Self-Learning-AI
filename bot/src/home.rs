@@ -134,6 +134,7 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
     let mut moved = 0;
     for _ in 0..want * 2 + 40 {
         if logs()? >= want { return Ok(()); }
+        if !act::menace(bot, act::WARY)?.is_empty() { return Err("有精英怪，先不找了".into()); }
         guard(bot).await?;
         let me = see::block_at(bot.position()?);
         let next = {
@@ -265,28 +266,27 @@ async fn climb(bot: &Client, fence: &Fence, h: Home, left: &mut Vec<BlockPos>) -
     Ok(())
 }
 
-/// 用 /home 回家：壞掉的修好、血補好、用不到的放箱子，再出門。戰鬥中回不去。回傳有沒有回到家
-pub async fn visit(bot: &Client) -> Try<bool> {
-    if load().is_none() && crate::build::door().is_none() { return Ok(false); }
-    // 傳送到哪一間就整理哪一間
-    let old = |p: BlockPos| load().is_some_and(|h| { let d = p - h.0; d.x.abs().max(d.z.abs()) <= 1 && (-1..=1).contains(&d.y) });
-    let inside = |p: BlockPos| old(p) || crate::build::indoors(p);
-    if !inside(see::block_at(bot.position()?)) {
-        act::halt(bot, see::block_at(bot.position()?)).await?;
-        bot.chat(if crate::build::door().is_some() { "/home estate" } else { "/home" }); // 新家在伺服器上的名字是 estate
-        for _ in 0..160 {
-            bot.wait_ticks(1).await;
-            if inside(see::block_at(bot.position()?)) { break; }
-        }
-        if !inside(see::block_at(bot.position()?)) { return Ok(false); }
-        bot.wait_ticks(40).await; // 等四周載入
+fn old(p: BlockPos) -> bool { load().is_some_and(|h| { let d = p - h.0; d.x.abs().max(d.z.abs()) <= 1 && (-1..=1).contains(&d.y) }) }
+fn inside(p: BlockPos) -> bool { old(p) || crate::build::indoors(p) }
+/// 用 /home 傳送回家裡。戰鬥中傳不了。回傳現在在不在家裡
+pub async fn warp(bot: &Client) -> Try<bool> {
+    if inside(see::block_at(bot.position()?)) { return Ok(true); }
+    act::halt(bot, see::block_at(bot.position()?)).await?;
+    bot.chat(if crate::build::door().is_some() { "/home estate" } else { "/home" }); // 新家在伺服器上的名字是 estate
+    for _ in 0..160 {
+        bot.wait_ticks(1).await;
+        if inside(see::block_at(bot.position()?)) { bot.wait_ticks(40).await; return Ok(true); } // 等四周載入
     }
+    Ok(false)
+}
+/// 回家：壞掉的修好、血補好、用不到的放箱子，再出門。回傳有沒有回到家
+pub async fn visit(bot: &Client) -> Try<bool> {
+    if load().is_none() && crate::build::door().is_none() || !warp(bot).await? { return Ok(false); }
     println!("        回到家了");
     if crate::build::indoors(see::block_at(bot.position()?)) {
-        let logs = match crate::manor::settle(bot).await { Ok(n) => n, Err(e) => { println!("        {e}"); 0 } };
+        if let Err(e) = crate::manor::settle(bot).await { println!("        {e}"); }
         leave(bot).await?;
         if let Err(e) = crate::farm::plough(bot, 240).await { println!("        大田：{e}"); }
-        crate::manor::chop(bot, logs).await?;
         let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
         if let Err(e) = crate::build::shut(bot, &fence).await { println!("        外圍的門：{e}"); }
         return Ok(true);

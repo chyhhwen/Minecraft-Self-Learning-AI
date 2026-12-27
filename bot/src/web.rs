@@ -8,7 +8,7 @@ use azalea::inventory::Player;
 use azalea::player::GameProfileComponent;
 use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}};
 use azalea::{BlockPos, block::BlockState, prelude::*};
-use mc_self_learn::world::{GOAL_NAMES, World};
+use mc_self_learn::{task::TASK_NAMES, world::{GOAL_NAMES, World}};
 use serde_json::{Value, json};
 use std::{io, path::PathBuf, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -61,9 +61,9 @@ async fn live(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
 
 fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let (p, look) = (bot.position()?, bot.direction()?);
-    let (time, doing, steps, goals, fence) = {
+    let (time, doing, steps, goals, fence, chose) = {
         let log = log.0.lock().unwrap();
-        (online(&log), log.doing.clone(), log.steps, log.goals, log.fence.clone())
+        (online(&log), log.doing.clone(), log.steps, log.goals, log.fence.clone(), log.chose)
     };
     // 拆任務的程式也是看這個，每格一個十六進位數字
     let view: Option<String> = if map {
@@ -73,7 +73,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
         Some(w.view().iter().map(|k| format!("{k:x}")).collect())
     } else { None };
     // 養了什麼、進地獄還差什麼，變得慢，跟四周的格子一起送
-    let plans = if map { Some(json!({ "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)?, "left": crate::reclaim::left(), "kills": crate::hunt::KILLED.load(std::sync::atomic::Ordering::Relaxed), "fort": crate::blaze::found(),
+    let plans = if map { Some(json!({ "chose": TASK_NAMES.iter().zip(chose).filter(|c| c.1 > 0).collect::<Vec<_>>(), "land": crate::claim::load().len(), "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)?, "left": crate::reclaim::left(), "kills": crate::hunt::KILLED.load(std::sync::atomic::Ordering::Relaxed), "fort": crate::blaze::found(),
         "rods": crate::act::count(bot, &azalea::registry::builtin::ItemKind::BlazeRod.into())? + crate::boxes::holds("blaze_rod") })) } else { None };
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {

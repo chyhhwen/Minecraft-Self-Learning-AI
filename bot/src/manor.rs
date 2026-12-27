@@ -1,38 +1,42 @@
 //! 搬到新家以後，回家要做的事：看房子有沒有壞、東西分類放好、照設計圖修好或加蓋、做裝備、休息，再出門。
-//! 完成過任務才會想下一樣要加什麼，而且上一樣蓋好了才想
-use crate::{act::{self, Try}, boxes, build, go, home, mood::{self, Mood}, see::{self, Fence}};
+//! 上一樣蓋好了，就想下一樣要加什麼
+use crate::{act::{self, Try}, boxes, build, farm::Farmer, go, home, mood::{self, Mood}, nether::Miner, see::{self, Fence}, stock::{self, Pile}};
+use mc_self_learn::life::{self, Life};
 use azalea::{WalkDirection, prelude::*};
 use azalea::registry::builtin::{BlockKind, ItemKind};
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
-/// 上次加蓋以後完成了幾個任務。裝備齊了以後，AI 選的任務幾乎都用不到，
-/// 所以整理完一次田、用魔法打贏一次、做完一趟黑曜石也算。真的發生過：40 分鐘都在巡邏和種田，回家七次都沒想到要蓋門
-pub static TASKS: AtomicU32 = AtomicU32::new(0);
 /// 一趟回家最多蓋幾秒：裝備齊了，和還沒齊
 const BUILD: (u64, u64) = (300, 60);
-/// 出門以後最多花幾秒砍蓋房子的木頭，和一次最多砍幾根。最少砍 8 根，免得一直跑
-const CHOP: (u64, i32) = (90, 16);
+/// 砍蓋房子的木頭或挖沙子，一次最多花幾秒，砍幾根
+const CHOP: (u64, i32) = (180, 32);
 
-/// 在新家裡把該做的做完。回傳還缺幾根原木
-pub async fn settle(bot: &Client) -> Try<i32> {
+/// 上一樣蓋好了，就想下一樣
+async fn dream(bot: &Client) -> Try {
+    let Some((what, why)) = build::plan_next(bot).await? else { return Ok(()) };
+    println!("        接下來加蓋：{what}。{why}");
+    mood::tell(bot, format!("接下來要蓋{what}，{why}"));
+    Ok(())
+}
+/// 在新家裡把該做的做完
+pub async fn settle(bot: &Client) -> Try {
     act::unbury(bot).await?;
     build::inspect(bot).await?;
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
-    let tasks = TASKS.load(Relaxed);
-    // 裝備齊了就沒有什麼任務可以做，蓋東西就是正事，不用等
-    if (tasks > 0 || act::lacks(bot)?.is_empty()) && let Some((what, why)) = build::plan_next(bot)? {
-        TASKS.store(0, Relaxed);
-        println!("        完成了 {tasks} 個任務，接下來加蓋：{what}。{why}");
-        mood::tell(bot, format!("接下來要蓋{what}，{why}"));
-    }
-    let logs = match prepare(bot).await { Ok(n) => n, Err(e) => { println!("        材料沒準備好：{e}"); 0 } };
+    dream(bot).await?;
+    if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if build::ready(bot)? {
         let done = build::work(bot, if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
         build::remember(bot)?;
         if let Err(e) = done { println!("        蓋到一半：{e}"); }
+        // 在城裡蓋完，人在外面，傳送回來比較快
+        if !build::indoors(see::block_at(bot.position()?)) { home::warp(bot).await?; }
+        dream(bot).await?; // 先想好，出門才知道要帶什麼回來
     }
+    let lack = tally(&build::todo_now(bot)?, &stock::with(&stock::bag(bot)?, &boxes::all())).2;
+    if let Err(e) = kiln(bot, lack.get("glass").copied().unwrap_or(0)).await { println!("        熔爐：{e}"); }
+    // 要去挖蓋東西的石頭，鎬要帶夠
+    if lack.keys().any(|k| k.contains("cobble")) && let Err(e) = craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32)].into()).await { println!("        石鎬沒帶夠：{e}"); }
     if let Some(table) = build::table() {
         go_to(bot, table).await?;
         if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {
@@ -47,11 +51,11 @@ pub async fn settle(bot: &Client) -> Try<i32> {
     // 蓋完把剩的材料放回去。真的發生過：拿出來的木頭一直帶著，背包滿了，挖到的東西撿不起來
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
     // 大田出門才種，種子要帶夠。真的發生過：種子都在箱子裡，48 株只種了 31 株
-    if build::field().is_some() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
+    if !build::fields().is_empty() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "wheat_seeds", 1).await { println!("        拿不出種子：{e}"); }
     // 沒受傷也不餓就不用休息
     if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
-    Ok(logs)
+    Ok(())
 }
 /// 站在工作台前面做一把石斧，砍樹快很多
 async fn axe(bot: &Client) -> Try {
@@ -70,67 +74,57 @@ async fn go_to(bot: &Client, what: azalea::BlockPos) -> Try {
     Ok(())
 }
 
-/// 還缺幾個：柵欄、柵欄門、火把、半磚、木板、原木各要幾個，算出要先做幾片木板、幾根木棒、另外要幾根原木
-fn budget(need: impl Fn(&str) -> i32, planks: i32, sticks: i32) -> (i32, i32, i32) {
-    let crafts = (need("oak_fence") + 2) / 3;
-    let gates = need("oak_fence_gate");
-    let stick = crafts * 2 + gates * 4 + (need("torch") + 3) / 4;
-    let short = (stick - sticks).max(0);
-    let plank = crafts * 4 + gates * 2 + need("oak_planks") + (short + 3) / 4 * 2;
-    (plank, stick, need("oak_log") + ((plank - planks).max(0) + 3) / 4)
+/// 一趟回家最多先備好幾塊的材料。5 分鐘大約放得完這麼多，再多背包會塞滿
+const BATCH: i32 = 320;
+/// 出門帶幾把石鎬。一把挖 131 塊
+pub const PICKS: usize = 4;
+/// 從箱子拿材料，做得出來的先做好
+async fn prepare(bot: &Client) -> Try {
+    let bag = stock::bag(bot)?;
+    let have = stock::with(&bag, &boxes::all());
+    let all = build::todo_now(bot)?;
+    let need = stock::afford(all.iter().map(|k| k.as_str()), &have, BATCH);
+    if need.is_empty() { return Ok(()); }
+    println!("        還差 {} 塊，這趟先準備：{}", all.len(), need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
+    craft(bot, &need).await
 }
+/// 把 need 湊齊帶在身上：先從箱子拿原料，再照配方一樣一樣做
+async fn craft(bot: &Client, need: &Pile) -> Try {
+    let bag = stock::bag(bot)?;
+    let plan = stock::plan(need, &stock::with(&bag, &boxes::all()));
+    let short: Pile = plan.take.iter().map(|(k, n)| (k.clone(), n - bag.get(k).copied().unwrap_or(0))).filter(|a| a.1 > 0).collect();
+    if !short.is_empty() { boxes::get(bot, &build::boxes(bot)?.unwrap_or_default(), &short).await?; }
+    if plan.make.is_empty() { return Ok(()); }
+    go_to(bot, build::table().ok_or("沒有工作台")?).await?;
+    for (k, n) in plan.make { if let Err(e) = stock::make(bot, k, n).await { println!("        {k} 沒做夠：{e}"); } }
+    Ok(())
+}
+/// 用主屋的熔爐燒玻璃：這趟放進去，下次回家再拿，人不用等。sand 是還缺幾塊玻璃
+async fn kiln(bot: &Client, sand: i32) -> Try {
+    let Some(at) = build::table().map(|t| t.east(1)) else { return Ok(()) };
+    if BlockKind::from(act::block(bot, at)?) != BlockKind::Furnace { return Ok(()); }
+    // 什麼都沒在燒、也沒有要燒的，就不用過去
+    let lit = act::block(bot, at)?.to_trait().property_map().get("lit").is_some_and(|v| *v == "true");
+    let have = stock::with(&stock::bag(bot)?, &boxes::all());
+    let of = |k: &str| have.get(k).copied().unwrap_or(0);
+    let n = sand.min(of("sand")).min(64);
+    let fuel = (n + 7) / 8;
+    let baking = std::fs::exists(BAKING)?;
+    if !baking && (n < 1 || of("coal") < fuel) || lit { return Ok(()); }
+    if n > 0 && of("coal") >= fuel { boxes::get(bot, &build::boxes(bot)?.unwrap_or_default(), &[("sand".to_string(), n), ("coal".to_string(), fuel)].into()).await?; }
+    go_to(bot, at).await?;
+    let left = act::bake(bot, at, ItemKind::Sand, if of("coal") >= fuel { n } else { 0 }, fuel).await?;
+    if left > 0 { std::fs::write(BAKING, format!("{left}\n"))?; println!("        放了 {left} 個沙子進熔爐，下次回家拿玻璃"); } else { let _ = std::fs::remove_file(BAKING); }
+    Ok(())
+}
+/// 熔爐裡放著幾個沙子在燒
+const BAKING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/baking.txt");
 
-/// 缺的這些要先做出來的話，得從箱子拿哪些原料。用不到的不拿：全部拿出來再放回去要多花 20 秒
-fn raw(need: &BTreeMap<String, i32>) -> Vec<&'static str> {
-    let any = |f: fn(&str) -> bool| need.keys().any(|k| f(k));
-    let mut all = vec![];
-    if any(|k| k.starts_with("oak_") || ["torch", "chest", "barrel", "ladder", "crafting_table"].contains(&k)) { all.extend(["oak_log", "oak_planks", "stick"]); }
-    if any(|k| k == "torch") { all.extend(["coal", "charcoal"]); }
-    if any(|k| k.starts_with("cobblestone") || k == "furnace") { all.push("cobblestone"); }
-    all.retain(|k| !need.contains_key(*k));
-    all
-}
-/// 從箱子拿材料，做得出來的先做好。回傳還缺幾根原木
-async fn prepare(bot: &Client) -> Try<i32> {
-    let need = build::lacking(bot)?;
-    if need.is_empty() { return Ok(0); }
-    println!("        還缺：{}", need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
-    let all = build::boxes(bot)?.unwrap_or_default();
-    let of = |k: ItemKind| act::count(bot, &vec![k].into());
-    // 只拿用得到的份量，全部拿出來背包會沒有地方放做好的東西
-    let logs = budget(|k| need.get(k).copied().unwrap_or(0), of(ItemKind::OakPlanks)?, of(ItemKind::Stick)?).2;
-    for k in need.keys().map(|k| k.as_str()).chain(raw(&need)) {
-        let n = if k == "oak_log" { logs } else { need.get(k).copied().unwrap_or(64) };
-        if n > 0 && boxes::holds(k) > 0 && let Err(e) = boxes::some(bot, &all, k, (n as usize).div_ceil(64) + 1).await { println!("        拿不出 {k}：{e}"); }
-    }
-    let need = build::lacking(bot)?;
-    // 原木和木板要算總共要放幾個，不然會把留給柱子的原木也做成木板
-    let posts = build::needing(bot, "oak_log")?;
-    let boards = build::needing(bot, "oak_planks")?;
-    let n = |k: &str| match k { "oak_log" => posts, "oak_planks" => boards, _ => need.get(k).copied().unwrap_or(0) };
-    let (plank, stick, logs) = budget(n, of(ItemKind::OakPlanks)?, of(ItemKind::Stick)?);
-    let had = of(ItemKind::OakLog)?;
-    if let Some(table) = build::table() && plank + stick + n("cobblestone_slab") > 0 {
-        go_to(bot, table).await?;
-        // 要直接拿來蓋的原木留著，其他的才做成木板
-        let planks = plank.min(of(ItemKind::OakPlanks)? + (had - n("oak_log")).max(0) * 4);
-        for (k, want) in [("oak_planks", planks), ("stick", stick), ("oak_fence_gate", n("oak_fence_gate")), ("oak_fence", n("oak_fence")), ("torch", n("torch")), ("cobblestone_slab", n("cobblestone_slab"))] {
-            let Ok(kind) = k.parse::<ItemKind>() else { continue };
-            // lacking 是還缺的，加上已經有的才是要做到幾個
-            let goal = if ["oak_planks", "stick"].contains(&k) { want } else if want > 0 { of(kind)? + want } else { 0 };
-            if goal > of(kind)? && let Err(e) = build::make(bot, k, goal).await { println!("        {k} 沒做夠：{e}"); }
-        }
-    }
-    Ok((logs - had).max(0))
-}
-
-/// 出門以後順便砍蓋房子要的木頭。裝備齊了才砍
-pub async fn chop(bot: &Client, logs: i32) -> Try {
-    if logs <= 0 || !act::lacks(bot)?.is_empty() { return Ok(()); }
+/// 砍蓋房子要的橡木，還缺 n 根
+pub async fn chop(bot: &Client, n: i32) -> Try {
     let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
-    let want = act::count(bot, &vec![ItemKind::OakLog].into())? + logs.clamp(8, CHOP.1);
-    println!("        蓋房子還缺 {logs} 根原木，先砍到身上有 {want} 根");
-    mood::tell(bot, format!("還缺 {logs} 根木頭，去砍一點"));
+    let want = act::count(bot, &vec![ItemKind::OakLog].into())? + n.min(CHOP.1);
+    println!("        砍蓋房子的木頭，砍到身上有 {want} 根");
     match tokio::time::timeout(Duration::from_secs(CHOP.0), home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, want)).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => println!("        沒砍夠：{e}"),
@@ -139,6 +133,74 @@ pub async fn chop(bot: &Client, logs: i32) -> Try {
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     act::halt(bot, see::block_at(bot.position()?)).await.or(Ok(())) // 斜坡上停不穩沒關係
+}
+
+/// 去附近挖沙子，燒玻璃用
+pub async fn sand(bot: &Client) -> Try {
+    let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+    let want = act::count(bot, &vec![ItemKind::Sand].into())? + SAND;
+    println!("        挖沙子，要燒玻璃");
+    let did = tokio::time::timeout(Duration::from_secs(CHOP.0), home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, want)).await;
+    bot.walk(WalkDirection::None);
+    bot.set_jumping(false);
+    let _ = act::halt(bot, see::block_at(bot.position()?)).await;
+    did.unwrap_or_else(|_| Err("時間到了還沒挖夠".into()))
+}
+/// 一次挖幾個沙子
+const SAND: i32 = 32;
+
+/// 家和田的近況。離遠了看不到，所以記著最後一次在附近看到的
+#[derive(Default)]
+pub struct Ledger { need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
+impl Ledger {
+    pub fn new() -> Ledger { Ledger { boxes: boxes::all(), ..Default::default() } }
+    /// 剛從家裡出來，箱子裡的東西會變
+    pub fn left(&mut self, bot: &Client, farmer: &Farmer, now: u32) -> Try { (self.boxes, self.out) = (boxes::all(), now); self.look(bot, farmer) }
+    fn look(&mut self, bot: &Client, farmer: &Farmer) -> Try {
+        self.need = build::todo_now(bot)?;
+        (self.ripe, self.crops) = farmer.tally(bot)?;
+        Ok(())
+    }
+    /// AI 選下一件事要知道的。fresh 是再往外走看得到幾個新的區塊
+    pub fn life(&mut self, bot: &Client, farmer: &Farmer, miner: &Miner, fresh: u32, now: u32) -> Try<Life> {
+        let me = see::block_at(bot.position()?);
+        let home = build::door();
+        let far = home.map_or(0, |h| crate::nether::apart(h, me));
+        if home.is_some() && far <= life::NEAR && !miner.busy(now) { self.look(bot, farmer)?; }
+        let have = stock::with(&stock::bag(bot)?, &self.boxes);
+        let (left, ready, lack) = tally(&self.need, &have);
+        // 背包滿了也不要把還缺的丟掉
+        *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).collect();
+        self.lack = lack;
+        let raw = |k: &str| self.lack.get(k).copied().unwrap_or(0) as u32;
+        let glass = have.get("obsidian").copied().unwrap_or(0);
+        let n = |k: ItemKind| act::count(bot, &k.into()).map(|n| n as u32);
+        Ok(Life {
+            far, out: if home.is_some() { now - self.out.min(now) } else { 0 }, stay: 0,
+            left, ready,
+            lack: [raw("oak_log"), raw("cobblestone") + raw("cobbled_deepslate"), if build::planned("地獄傳送門") { 0 } else { (crate::nether::FRAME - glass).max(0) as u32 }],
+            meals: act::count(bot, &act::food())? as u32, wheat: n(ItemKind::Wheat)?, seeds: n(ItemKind::WheatSeeds)?,
+            ripe: self.ripe, crops: self.crops, fresh, delve: miner.ready(bot, now, me)?, deep: miner.busy(now),
+        })
+    }
+}
+/// 還差幾塊、其中手上的材料做得出幾塊、還缺哪些原料。不知道去哪裡拿原料的，有材料才算
+fn tally(need: &[String], have: &Pile) -> (u32, u32, Pile) {
+    let ready: i32 = stock::afford(need.iter().map(|k| k.as_str()), have, i32::MAX).values().sum();
+    let (mut sure, mut rest) = (Pile::new(), Pile::new());
+    for k in need { *if stock::common(k) { &mut sure } else { &mut rest }.entry(k.clone()).or_default() += 1; }
+    let mut lack = stock::plan(&sure, have).lack;
+    // 窗戶要的玻璃和填地的土也留意，沒有也不擋著蓋別的
+    let more = stock::plan(&rest, have).lack;
+    for k in ["glass", "dirt"] { if let Some(&n) = more.get(k) { lack.insert(k.into(), n); } }
+    let some = stock::afford(need.iter().filter(|k| !stock::common(k)).map(|k| k.as_str()), have, i32::MAX).values().sum::<i32>();
+    ((sure.values().sum::<i32>() + some) as u32, ready as u32, lack)
+}
+impl Ledger {
+    /// 缺得比較多的那種石頭，和缺幾個
+    pub fn rock(&self) -> Option<(ItemKind, i32)> {
+        [("cobblestone", ItemKind::Cobblestone), ("cobbled_deepslate", ItemKind::CobbledDeepslate)].into_iter().filter_map(|(k, i)| Some((i, *self.lack.get(k)?))).max_by_key(|a| a.1)
+    }
 }
 
 /// 房子的樣子跟上次離開時比：多壞了 n 塊、變高、被換掉
@@ -153,20 +215,17 @@ pub fn react(bot: &Client, broken: usize, taller: i32, changed: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 出門要帶什麼回來：箱子裡有的不用再找，做得出來的換算成原料；不知道去哪裡拿的，沒有就不算
     #[test]
-    fn counts_the_wood() {
-        // 養動物的柵欄：39 個柵欄、2 個門、6 根原木、6 支火把
-        let need = |k: &str| match k { "oak_fence" => 39, "oak_fence_gate" => 2, "oak_log" => 6, "torch" => 6, _ => 0 };
-        assert_eq!(budget(need, 0, 0), (74, 36, 25));
-        assert_eq!(budget(need, 200, 64).2, 6, "木板夠了，只要柱子用的原木");
-        assert_eq!(budget(|_| 0, 0, 0), (0, 0, 0));
-    }
-    /// 真的發生過：只缺安山岩和草，每次回家都把木頭、煤、石頭全部拿出來再放回去
-    #[test]
-    fn takes_only_what_it_uses() {
-        let raw = |need: &[&str]| raw(&need.iter().map(|k| (k.to_string(), 1)).collect());
-        assert!(raw(&["andesite", "short_grass"]).is_empty());
-        assert_eq!(raw(&["torch"]), ["oak_log", "oak_planks", "stick", "coal", "charcoal"]);
-        assert_eq!(raw(&["oak_log", "cobblestone_slab"]), ["oak_planks", "stick", "cobblestone"]);
+    fn knows_what_to_bring() {
+        let map = |all: &[(&str, i32)]| all.iter().map(|&(k, n)| (k.to_string(), n)).collect::<Pile>();
+        let need = |all: &[(&str, usize)]| all.iter().flat_map(|&(k, n)| vec![k.to_string(); n]).collect::<Vec<_>>();
+        let lamps = need(&[("oak_fence", 12), ("torch", 6)]);
+        // 柵欄 12 個要 16 片木板和 8 根木棒，一共 5 根原木。沒有煤，火把就不算
+        assert_eq!(tally(&lamps, &map(&[])), (12, 0, map(&[("oak_log", 5)])));
+        assert_eq!(tally(&lamps, &map(&[("coal", 2), ("stick", 40), ("oak_planks", 16)])), (18, 18, map(&[])));
+        assert_eq!(tally(&need(&[("andesite", 18)]), &map(&[("andesite", 4)])), (4, 4, map(&[])), "安山岩只算手上有的");
+        assert_eq!(tally(&need(&[("cobblestone", 18), ("cobblestone_slab", 2)]), &map(&[("cobblestone", 9)])), (20, 9, map(&[("cobblestone", 12)])), "半磚一次要用三個");
+        assert_eq!(tally(&need(&[("glass_pane", 16)]), &map(&[])), (0, 0, map(&[("glass", 6)])));
     }
 }

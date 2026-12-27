@@ -165,16 +165,18 @@ async fn guard(bot: &Client, p: &Post, until: Instant) -> (u32, Try) {
     (kills, did.and(shut))
 }
 async fn watch(bot: &Client, p: &Post, until: Instant, kills: &mut u32) -> Try {
-    let (mut target, mut quiet, mut said) = (Instant::now(), Instant::now(), false);
+    let (mut target, mut quiet, mut said, mut seen) = (Instant::now(), Instant::now(), false, Instant::now());
     while Instant::now() < until {
         let hp = bot.health()?;
         if hp <= 0. { return Err("死了".into()); }
         let me = see::block_at(bot.position()?);
         if ![p.f, p.b, p.c].contains(&me) { return Err("不在小房間裡了".into()); }
         let Look { open, elite, heard, marks } = look(bot, p)?;
-        if marks.iter().any(|f| RANGE.contains(&f.far)) { target = Instant::now(); }
+        if marks.iter().any(|f| RANGE.contains(&f.far)) { (target, seen) = (Instant::now(), Instant::now()); }
         if heard || open { quiet = Instant::now(); }
         if quiet.elapsed() > Duration::from_secs(40) { println!("        這裡沒有怪了，換地方"); return Ok(()); }
+        // 真的發生過：牆後面一直聽得到，可是沒有一隻走到窗前，在同一個地方空等了兩分多鐘
+        if said && seen.elapsed() > Duration::from_secs(60) { println!("        聽得到但看不到，換地方"); return Ok(()); }
         let turn = choose(hp / *crate::MOST.lock().unwrap(), elite, open, &marks.iter().map(|f| (f.far, f.kind)).collect::<Vec<_>>(), heard, target.elapsed().as_secs());
         match turn {
             Turn::Leave => { println!("        {}，血 {hp:.1}", if elite { "有精英怪" } else { "受傷了" }); return Err(HOME.into()); }
@@ -183,7 +185,7 @@ async fn watch(bot: &Client, p: &Post, until: Instant, kills: &mut u32) -> Try {
                 stand(bot, p, p.f).await?;
                 act::break_block(bot, p.win).await?;
                 target = Instant::now();
-                if !said { said = true; println!("        開窗了，在 {} {} {}", p.win.x, p.win.y, p.win.z); }
+                if !said { (said, seen) = (true, Instant::now()); println!("        開窗了，在 {} {} {}", p.win.x, p.win.y, p.win.z); }
             }
             Turn::Shut => shut(bot, p).await?,
             Turn::Cover => { stand(bot, p, p.c).await?; bot.wait_ticks(60).await; }
@@ -270,7 +272,7 @@ pub async fn trip(bot: &Client, fence: &Fence, minutes: u64) -> Try {
             let (path, post) = match next { Next::Post(p, path) => (path, Some(p)), Next::Go(path) => (path, None) };
             let to = path.last().map_or(me, |m| m.to);
             println!("        在 {} {} {}，挖到 {} {} {}{}{}", me.x, me.y, me.z, to.x, to.y, to.z, if sound.is_some() { "，聽到怪物" } else { "" }, if post.is_some() { "，當狩獵點" } else { "" });
-            let did = tokio::select! { d = async { for leg in path.chunks(dig::LEG as usize) { dig::bore(bot, leg).await?; } dig::plug(bot, &path).await } => d, d = dig::alarm(bot) => d };
+            let did = tokio::select! { d = async { for leg in path.chunks(dig::LEG as usize) { dig::bore(bot, leg, None).await?; } dig::plug(bot, &path).await } => d, d = dig::alarm(bot) => d };
             act::press(bot, (None, false));
             if let Err(e) = did {
                 println!("        {e}");

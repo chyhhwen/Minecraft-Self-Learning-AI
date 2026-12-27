@@ -104,7 +104,7 @@ pub fn make(net: &Net, seed: u64, low: i32, high: i32) -> std::io::Result<bool> 
     };
     say(&start, None, 0);
     let mut last = None;
-    let end = ppo::play(Some(net), seed, |s, a, t| { say(s, Some((a, t)), 0); last = Some((a, t)); });
+    let end = ppo::play(Some(net), seed, Sim::new(seed), |s, a, t, _| { say(s, Some((a, t)), 0); last = Some((a, t)); });
     say(&end, last, HOLD);
     ass += &format!("Dialogue: {},{},V,側面（從南邊看）\n", time(0), time(f + HOLD));
     fs::write("runs/replay.ass", ass)?;
@@ -132,7 +132,7 @@ fn encode(net: &Net, seed: u64, start: &Sim, ground: &[i32], low: i32, high: i32
         for _ in 0..times { sent = to.write_all(&c.0); if sent.is_err() { return; } }
     };
     send(start, 1);
-    let end = ppo::play(Some(net), seed, |s, _, _| send(s, 1));
+    let end = ppo::play(Some(net), seed, Sim::new(seed), |s, _, _, _| send(s, 1));
     send(&end, 1 + HOLD);
     drop(to); // 關掉輸入，ffmpeg 才知道畫完了
     let done = ffmpeg.wait()?;

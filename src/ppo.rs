@@ -1,4 +1,5 @@
 //! PPO：玩一批 → 看哪些動作比預期好 → 讓那些動作更常出現 → 再玩一批。
+use crate::life::{ALL, NOW};
 use crate::net::{Net, PARAMS};
 use crate::rng::Rng;
 use crate::task::{self, Near, Obs, TASKS};
@@ -9,8 +10,8 @@ const ENVS: usize = 128;
 const HORIZON: usize = 128;
 const EPOCHS: usize = 4;
 const BATCH: usize = 2048;
-/// 晚一 tick 拿到的獎勵值幾成
-const GAMMA: f32 = 0.99975;
+/// 晚一 tick 拿到的獎勵值幾成。裝備齊了以後的事比較慢，要看遠一點
+const GAMMA: [f32; 2] = [0.99975, 0.9999];
 const LAMBDA: f32 = 0.95;
 const CLIP: f32 = 0.2;
 const LR: f32 = 5e-4;
@@ -34,9 +35,9 @@ pub fn sample(p: &[f32; TASKS], legal: u16, rng: &mut Rng) -> usize {
     last
 }
 
-/// 把一個任務做到完成、做不下去或做滿 LIMIT 步。each 每做一個動作叫一次
+/// 把一個任務做到完成、做不下去或做滿步數。each 每做一個動作叫一次
 pub fn run(s: &mut Sim, t: usize, mut each: impl FnMut(&Sim, usize, f32)) {
-    for _ in 0..task::LIMIT {
+    for _ in 0..task::limit(t) {
         let Some((a, last)) = task::next(&s.w, &Near::of(&s.w, t), s.w.legal(), t) else { return };
         let t0 = s.w.ticks;
         let r = s.step(a);
@@ -53,8 +54,11 @@ fn see(w: &World, obs: &mut Obs) -> u16 {
     task::legal(w, &near, w.legal())
 }
 
-/// 訓練的世界。每四個有一個帶著上一場的東西開始，真的玩常常這樣
-fn fresh(seed: u64) -> Sim { if seed % 4 == 0 { Sim::new(seed).packed() } else { Sim::new(seed) } }
+/// 訓練的世界。一半是裝備齊了以後，其中一半什麼都蓋好了；另一半，兩個有一個帶著上一場的東西開始，真的玩常常這樣
+fn fresh(seed: u64) -> Sim {
+    let s = Sim::new(seed);
+    match seed % 4 { 0 => s.packed(), 1 => s, 2 => s.settled(seed, 0), _ => s.settled(seed, ALL) }
+}
 
 /// 回傳每次選任務的紀錄，和總共走了幾步
 fn rollout(net: &Net, e: &mut Env, ended: &mut Vec<(usize, u32)>) -> (Vec<Step>, u64) {
@@ -66,11 +70,12 @@ fn rollout(net: &Net, e: &mut Env, ended: &mut Vec<(usize, u32)>) -> (Vec<Step>,
         let a = net.forward(&obs, legal);
         let act = sample(&a.p, legal, &mut e.rng);
         let (mut r, mut keep) = (0.0, 1.0);
-        let t0 = e.sim.w.ticks;
-        run(&mut e.sim, act, |s, _, x| { keep = GAMMA.powi((s.w.ticks - t0) as i32); r += keep * x; steps += 1; });
+        let (t0, gamma) = (e.sim.w.ticks, GAMMA[e.sim.w.life.is_some() as usize]);
+        run(&mut e.sim, act, |s, _, x| { keep = gamma.powi((s.w.ticks - t0) as i32); r += keep * x; steps += 1; });
         let done = e.sim.done;
         if done {
-            ended.push((e.sim.w.goals.iter().filter(|&&g| g).count(), e.sim.w.ticks / 20));
+            // 裝備齊了的那些，里程碑一開始就都有了，不算進去
+            if e.sim.w.life.is_none() { ended.push((e.sim.w.goals.iter().filter(|&&g| g).count(), e.sim.w.ticks / 20)); }
             e.sim = fresh(e.next_seed);
             e.next_seed += ENVS as u64;
         }
@@ -178,28 +183,31 @@ pub fn train(net: &mut Net, total: u64, seed: u64, threads: usize, mut report: i
     }
 }
 
-pub struct Score { pub rate: [f32; GOALS], pub mean: f32, pub secs: f32, pub alive: f32 }
+/// 後面四個是裝備齊了以後才有的：蓋好幾塊、本來有幾塊可以蓋、看過幾個新區塊、獎勵一共幾分
+pub struct Score { pub rate: [f32; GOALS], pub mean: f32, pub secs: f32, pub alive: f32, pub built: f32, pub left: f32, pub seen: f32, pub got: f32 }
 
-/// 在訓練沒看過的世界（編號 0 開始）測試。net 給 None 就是亂按。
-pub fn evaluate(net: Option<&Net>, games: u64) -> Score {
-    let mut s = Score { rate: [0.0; GOALS], mean: 0.0, secs: 0.0, alive: 0.0 };
+/// 在訓練沒看過的世界（編號 0 開始）測試。net 給 None 就是亂按。later 是從裝備齊了以後開始
+pub fn evaluate(net: Option<&Net>, games: u64, later: bool) -> Score {
+    let mut s = Score { rate: [0.0; GOALS], mean: 0.0, secs: 0.0, alive: 0.0, built: 0.0, left: 0.0, seen: 0.0, got: 0.0 };
+    let start = |seed: u64| { let s = Sim::new(seed); if later { s.settled(seed, NOW) } else { s } };
     let threads = thread::available_parallelism().map_or(1, |n| n.get()) as u64;
-    let ends: Vec<Sim> = thread::scope(|s| {
-        let hs: Vec<_> = (0..threads).map(|k| s.spawn(move || (k..games).step_by(threads as usize).map(|seed| play(net, seed, |_, _, _| {})).collect::<Vec<_>>())).collect();
+    let ends: Vec<(Sim, f32)> = thread::scope(|s| {
+        let hs: Vec<_> = (0..threads).map(|k| s.spawn(move || (k..games).step_by(threads as usize).map(|seed| { let mut got = 0.0; (play(net, seed, start(seed), |_, _, _, r| got += r), got) }).collect::<Vec<_>>())).collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    for Sim { w, .. } in ends {
+    for (Sim { w, yard, .. }, got) in ends {
         let n = games as f32;
         for g in 0..GOALS { if w.goals[g] { s.rate[g] += 1.0 / n; s.mean += 1.0 / n; } }
         s.secs += w.ticks as f32 / 20.0 / n;
         if w.hp > 0 { s.alive += 1.0 / n; }
+        s.got += got / n;
+        if let Some(y) = yard { s.built += y.built as f32 / n; s.left += (y.built + y.left_blocks()) as f32 / n; s.seen += y.seen as f32 / n; }
     }
     s
 }
 
-/// 玩一場。each 每做一個動作叫一次，拿到（做完的樣子, 動作, 任務）
-pub fn play(net: Option<&Net>, seed: u64, mut each: impl FnMut(&Sim, usize, usize)) -> Sim {
-    let mut s = Sim::new(seed);
+/// 從 s 開始玩一場，seed 決定怎麼選。each 每做一個動作叫一次，拿到（做完的樣子, 動作, 任務, 獎勵）
+pub fn play(net: Option<&Net>, seed: u64, mut s: Sim, mut each: impl FnMut(&Sim, usize, usize, f32)) -> Sim {
     let mut rng = Rng::new(seed ^ 0xABCD);
     let mut o = vec![];
     while !s.done {
@@ -209,7 +217,7 @@ pub fn play(net: Option<&Net>, seed: u64, mut each: impl FnMut(&Sim, usize, usiz
             None => [1.0 / legal.count_ones() as f32; TASKS],
         };
         let t = sample(&p, legal, &mut rng);
-        run(&mut s, t, |s, a, _| each(s, a, t));
+        run(&mut s, t, |s, a, r| each(s, a, t, r));
     }
     s
 }

@@ -1,13 +1,20 @@
 //! 任務：AI 選「去找鐵」，這裡把它拆成一個一個動作。
 //! 迷你世界和 `bot/` 都用這一份，所以真遊戲裡做的跟訓練時一樣。
-use crate::world::*;
+use crate::{life::{Life, LEG, TREK}, world::*};
 
-pub const TASKS: usize = 10;
+pub const TASKS: usize = 14;
 pub const TASK_NAMES: [&str; TASKS] = [
     "找樹", "找石頭", "找煤", "找鐵礦", "找鑽石", "找食物", "做木鎬", "做石鎬", "燒鐵錠", "做鐵鎬",
+    "回家加蓋", "顧田", "挖岩漿", "探險",
 ];
+/// 裝備齊了才能選的四個任務從這裡開始
+pub const AFTER: usize = 10;
+/// 裝備齊了就不用再做的：煤、鐵、鑽石都在地底，鎬快用完時會另外補
+const DONE: u16 = 0b11_1101_1100;
 /// 一個任務最多做幾步。找不到就停下來，讓 AI 重新選
 pub const LIMIT: u32 = 40;
+/// 探險一次走 5 段就重新想，其他的照上面
+pub fn limit(t: usize) -> u32 { if t == TASKS - 1 { (TREK / LEG) as u32 } else { LIMIT } }
 /// 看過超過這麼多步的地方，牛可能又走回來了，值得再去看一次
 const OLD: u32 = 100;
 
@@ -21,7 +28,7 @@ const DEEP: [i32; 5] = [i32::MAX, i32::MIN, 50, 16, -50];
 const FIND: [Block; 5] = [Block::Tree, Block::Stone, Block::Coal, Block::Iron, Block::Diamond];
 
 /// 每種東西最近的多遠、物品數量、達成過的里程碑、血、飽食、時間、高度、離地面多深、幾點、怪物多近、有沒有封住、三種鎬各還能用幾次
-pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 13;
+pub const INPUTS: usize = NEAR * 2 + ITEMS * 2 + GOALS + 13 + Life::INPUTS;
 pub type Obs = Vec<(u16, f32)>;
 
 /// 從現在的位置，走到每一種東西最近的那個要幾步、第一步往哪邊。
@@ -127,7 +134,7 @@ pub fn next(w: &World, near: &Near, can: u32, t: usize) -> Option<(usize, bool)>
     let bench = if table { 0 } else { 4 };
     let act = match t {
         // 上面還有怪物，或是剛剛才看過，就先不要出去
-        TREE | COW if w.covered() && w.wary() => return if t == COW { more(Some(WAIT)) } else { None },
+        TREE | COW | AFTER.. if t != AFTER && w.covered() && w.wary() => return if t == TREE { None } else { more(Some(WAIT)) },
         0..=5 => {
             if t < COW && !w.can_mine(FIND[t]) { return None; }
             let hit = if t == COW { w.cows.contains(&w.front()) } else { w.at(w.front().0, w.front().1) == FIND[t] };
@@ -135,11 +142,7 @@ pub fn next(w: &World, near: &Near, can: u32, t: usize) -> Option<(usize, bool)>
                 Some(4) if hit => last(4),
                 Some(a) => more(Some(a)),
                 // 樹和牛在地面上，在洞裡就先墊回去；其他的還不夠深就往下挖
-                None if (t == TREE || t == COW) && w.mouth.is_some() => {
-                    if ok(UP) && !w.lid() { return more(Some(UP)); }
-                    // 上面被水擋住就換個地方再往上。旁邊也過不去的話，往下挖一格再找路
-                    more(near.explore(w).or(ok(DOWN).then_some(DOWN)).or((t == COW).then_some(w.dir)))
-                }
+                None if (t == TREE || t == COW) && w.mouth.is_some() => more(rise(w, near, can).or((t == COW).then_some(w.dir))),
                 None if t < COW && w.z > DEEP[t] && ok(DOWN) => more(Some(DOWN)),
                 None if t == COW => more(near.explore(w).or(Some(w.dir))),
                 None => more(near.explore(w)),
@@ -156,9 +159,18 @@ pub fn next(w: &World, near: &Near, can: u32, t: usize) -> Option<(usize, bool)>
         8 if i[ORE] >= 1 && i[COAL] >= 1 && (near.0[FURNACE].is_some() || i[COBBLE] >= 8 && wood >= bench) => {
             if ok(11) { last(11) } else { more(bring(w, near, can, Block::Furnace)) }
         }
+        // 回家是傳送，在洞裡也可以；其他的要先回到地面
+        AFTER.. if t > AFTER && w.mouth.is_some() => more(rise(w, near, can)),
+        AFTER.. => Some((t - AFTER + VISIT, t == AFTER && w.life?.over() || t == AFTER + 1)),
         _ => None,
     };
     act.filter(|&(a, _)| ok(a))
+}
+/// 從洞裡墊回地面。上面被水擋住就換個地方再往上，旁邊也過不去的話，往下挖一格再找路
+fn rise(w: &World, near: &Near, can: u32) -> Option<usize> {
+    let ok = |a: usize| can >> a & 1 == 1;
+    if ok(UP) && !w.lid() { return Some(UP); }
+    near.explore(w).or(ok(DOWN).then_some(DOWN))
 }
 
 /// 石鎬和鐵鎬：先湊木棒，再到工作台旁邊做
@@ -276,7 +288,14 @@ pub fn spare(w: &World, near: &Near, can: u32, on: bool) -> Option<usize> {
 
 /// 現在可以選的任務。附近找不到牛就先不找食物，除非沒有別的可以做
 pub fn legal(w: &World, near: &Near, can: u32) -> u16 {
-    let all = (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t);
+    let mut all = (0..TASKS).fold(0, |m, t| m | (next(w, near, can, t).is_some() as u16) << t);
+    if let Some(l) = w.life {
+        // 裝備齊了，缺吃的才打動物。木頭和石頭夠蓋、身上又有一疊就不用再找，
+        // 不然她怕危險，沒事就在家門口一直挖石頭，量過占兩成的時間。在地底挖岩漿，就只能接著挖或回家
+        let enough = |k: usize, i: usize| ((l.lack[k] == 0 && w.inv[i] >= 64) as u16) << k;
+        all &= !(DONE | enough(0, LOG) | enough(1, COBBLE) | (!wants_meat(w, l.meals as i32) as u16) << COW);
+        if l.deep { all &= 0b101 << AFTER; }
+    }
     let rest = all & !(1 << COW);
     if w.barren() && rest != 0 { rest } else { all }
 }
@@ -314,6 +333,7 @@ pub fn observe(w: &World, near: &Near, o: &mut Obs) {
     }
     if w.sealed() { o.push((p + 9, 1.0)); }
     for k in 0..3 { if w.left[k] > 0 { o.push((p + 10 + k as u16, w.left[k] as f32 / USES[k] as f32)); } }
+    if let Some(l) = w.life { l.observe(p + 13, o); }
 }
 
 #[cfg(test)]
@@ -538,6 +558,7 @@ mod tests {
         let mut o = vec![];
         for seed in 0..20 {
             let mut s = Sim::new(seed);
+            if seed % 2 == 0 { s = s.settled(seed, crate::life::ALL); }
             let mut rng = Rng::new(seed);
             while !s.done {
                 let w = &s.w;

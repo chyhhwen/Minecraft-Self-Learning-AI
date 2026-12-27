@@ -8,7 +8,9 @@ mod estate;
 mod blaze;
 mod boxes;
 mod build;
+mod claim;
 mod dig;
+mod end;
 mod farm;
 mod fell;
 mod go;
@@ -28,6 +30,7 @@ mod reclaim;
 #[cfg(test)]
 mod scenes;
 mod see;
+mod stock;
 mod swim;
 mod trace;
 mod trek;
@@ -40,7 +43,7 @@ use azalea::registry::builtin::Attribute;
 use azalea::registry::data::WorldClock;
 use azalea::registry::item::components::AttributeModifier;
 use azalea::{DefaultPlugins, app::PluginGroup, bot::DefaultBotPlugins, logging::LogPlugin};
-use mc_self_learn::world::{ACTIONS, DAY, GOALS};
+use mc_self_learn::{task::TASKS, world::{ACTIONS, DAY, GOALS}};
 use std::collections::BTreeMap;
 use std::net::ToSocketAddrs;
 use std::sync::{Arc, Mutex, atomic::{AtomicU32, Ordering::Relaxed}};
@@ -68,6 +71,8 @@ struct Log {
     doing: String, steps: u32, goals: [bool; GOALS], fence: see::Fence, dead: bool, over: bool,
     /// 每種動作做成幾次、真的花了幾 tick、迷你世界算幾 tick
     spent: [(u32, u32, u32); ACTIONS],
+    /// 裝備齊了以後，每種任務選了幾次
+    chose: [u32; TASKS],
 }
 
 #[tokio::main]
@@ -147,6 +152,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             _ => {}
         }
     }
+    if let Event::Chat(c) = &event { claim::hear(c.message().to_string()); }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {
@@ -155,7 +161,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.doing = "站著".into();
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
-                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
+                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
                 if playing() || trip.is_some() { tokio::spawn(trace::record(bot.clone(), state.clone(), trip)); }
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
                 else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }

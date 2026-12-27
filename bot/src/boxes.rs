@@ -1,4 +1,4 @@
-//! 新家的分類箱：一個箱子放一類，滿了改放雜物箱
+//! 新家的分類箱：一個箱子放一類，滿了放上面那層，再滿就放雜物箱
 use crate::{act, build, go, home, mood::{self, Mood}, see};
 use azalea::{BlockPos, prelude::*, registry::builtin::ItemKind};
 use std::error::Error;
@@ -26,14 +26,26 @@ pub fn sort(k: ItemKind) -> usize {
 
 /// 身上留幾格，多的放箱子
 fn carry(k: ItemKind) -> usize {
-    if !home::keep(k) { 0 } else if matches!(k, ItemKind::Cobblestone | ItemKind::StonePickaxe) || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
+    if !home::keep(k) { 0 } else if k == ItemKind::StonePickaxe { crate::manor::PICKS } else if k == ItemKind::Cobblestone || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
 }
 
+/// 往上疊幾層。第 n 層的箱子編號要加 n × 6
+const LAYERS: usize = 3;
+const ALL: usize = KINDS.len() * LAYERS;
+/// 這一類的箱子是哪幾個，從下往上
+fn column(n: usize) -> impl Iterator<Item = usize> { (0..LAYERS).map(move |l| n + l * KINDS.len()) }
 fn file(n: usize) -> String { format!("{}/../runs/box{n}.txt", env!("CARGO_MANIFEST_DIR")) }
 
 /// 照上次的紀錄，箱子裡有幾個這種東西
 pub fn holds(what: &str) -> i32 {
-    (0..KINDS.len()).filter_map(|n| std::fs::read_to_string(file(n)).ok()).flat_map(|s| s.lines().filter_map(|l| l.split_once(' ')).filter(|(_, k)| *k == what).filter_map(|(n, _)| n.parse::<i32>().ok()).collect::<Vec<_>>()).sum()
+    all().get(what).copied().unwrap_or(0)
+}
+
+/// 照上次的紀錄，箱子裡全部的東西
+pub fn all() -> std::collections::BTreeMap<String, i32> {
+    let mut all = std::collections::BTreeMap::new();
+    for s in (0..ALL).filter_map(|n| std::fs::read_to_string(file(n)).ok()) { for (n, k) in s.lines().filter_map(|l| l.split_once(' ')) { *all.entry(k.to_string()).or_insert(0) += n.parse().unwrap_or(0); } }
+    all
 }
 
 /// 走到第 n 個箱子前面打開
@@ -67,12 +79,13 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
     for n in 0..KINDS.len() {
         let mut mine: Vec<usize> = spare.iter().filter(|a| a.1 == n).map(|a| a.0).collect();
         if n == KINDS.len() - 1 { mine.append(&mut left); }
-        if mine.is_empty() { continue; }
-        let Some(at) = all.get(n).copied().flatten() else { left.append(&mut mine); continue };
+        for b in column(n) {
+        if mine.is_empty() { break; }
+        let Some(at) = all.get(b).copied().flatten() else { continue };
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
-        if let Ok(before) = std::fs::read_to_string(file(n)) {
+        if let Ok(before) = std::fs::read_to_string(file(b)) {
             let diff = home::changed(&before, &home::listed(&menu.slots()[..size]));
             if !diff.is_empty() { println!("        有人動過{}箱：{}", KINDS[n], diff.join("、")); mood::say(bot, Mood::Robbed); }
         }
@@ -82,12 +95,14 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
         let menu = chest.menu()?;
         let stay: Vec<usize> = mine.iter().copied().filter(|&i| menu.slot(first + i).is_some_and(|s| s.is_present())).collect();
         let now = home::listed(&menu.slots()[..size]);
-        std::fs::write(file(n), &now)?;
+        std::fs::write(file(b), &now)?;
         println!("        {}箱放了 {} 格，裡面：{}", KINDS[n], mine.len() - stay.len(), now.trim_end().replace('\n', "、"));
         if !stay.is_empty() { println!("        {}箱滿了，還有 {} 格放不下", KINDS[n], stay.len()); }
-        if n < KINDS.len() - 1 { left.extend(stay); }
         chest.close();
         bot.wait_ticks(10).await; // 沒等關好就開下一個，會說背包還開著
+        mine = stay;
+        }
+        left.append(&mut mine);
     }
     if !left.is_empty() { println!("        還有 {} 格沒箱子可放", left.len()); }
     Ok(())
@@ -98,10 +113,13 @@ pub async fn take(bot: &Client, all: &[Option<BlockPos>], what: &str) -> Try { s
 /// 同上，最多拿 most 格
 pub async fn some(bot: &Client, all: &[Option<BlockPos>], what: &str, mut most: usize) -> Try {
     let k: ItemKind = what.parse().map_err(|_| format!("沒有 {what} 這種東西"))?;
-    let mut order = vec![sort(k)];
-    if order[0] != KINDS.len() - 1 { order.push(KINDS.len() - 1); }
+    let mut order: Vec<usize> = column(sort(k)).collect();
+    if sort(k) != KINDS.len() - 1 { order.extend(column(KINDS.len() - 1)); }
     for n in order {
+        if most == 0 { break; }
         let Some(at) = all.get(n).copied().flatten() else { continue };
+        // 上面幾層照紀錄沒有的話就不開了
+        if n >= KINDS.len() && std::fs::read_to_string(file(n)).is_ok_and(|s| !s.lines().any(|l| l.split_once(' ').is_some_and(|a| a.1 == what))) { continue; }
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
@@ -112,6 +130,32 @@ pub async fn some(bot: &Client, all: &[Option<BlockPos>], what: &str, mut most: 
         bot.wait_ticks(10).await;
     }
     println!("  身上有 {} 個 {what}", act::count(bot, &vec![k].into())?);
+    Ok(())
+}
+
+/// 照紀錄去開有的箱子，把 want 裡每種東西拿到夠，一個箱子只開一次。煤和炭都算煤
+pub async fn get(bot: &Client, all: &[Option<BlockPos>], want: &crate::stock::Pile) -> Try {
+    let mut want = want.clone();
+    let what = |k: &str| if k == "charcoal" { "coal".to_string() } else { k.to_string() };
+    for n in 0..ALL {
+        let Some(at) = all.get(n).copied().flatten() else { continue };
+        let there = std::fs::read_to_string(file(n)).unwrap_or_default();
+        if !there.lines().filter_map(|l| l.split_once(' ')).any(|(_, k)| want.get(&what(k)).is_some_and(|&n| n > 0)) { continue; }
+        let chest = open(bot, at).await?;
+        let menu = chest.menu()?;
+        let size = menu.slots().len() - 36;
+        for i in 0..size {
+            let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
+            let Some(left) = want.get_mut(&what(&name(s.kind()))).filter(|n| **n > 0) else { continue };
+            chest.shift_click(i);
+            *left -= s.count();
+            bot.wait_ticks(3).await;
+        }
+        bot.wait_ticks(10).await;
+        std::fs::write(file(n), home::listed(&chest.menu()?.slots()[..size]))?;
+        chest.close();
+        bot.wait_ticks(10).await;
+    }
     Ok(())
 }
 

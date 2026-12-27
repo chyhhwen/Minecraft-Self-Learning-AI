@@ -22,12 +22,12 @@ pub enum Part { House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, 
     Avenue, Plaza, Huts, Market, Smithy, Granary, Farms,
     WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
     Palace, Spires, Mage, Park, Statue, Flags,
-    /// 放在最後面，前面的喜好才不會變
-    Portal }
+    /// 這兩個放在最後面，前面的喜好才不會變
+    Portal, Shelves }
 use Part::*;
-pub const PARTS: [Part; 33] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
+pub const PARTS: [Part; 34] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
     Avenue, Plaza, Huts, Market, Smithy, Granary, Farms, WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
-    Palace, Spires, Mage, Park, Statue, Flags, Portal];
+    Palace, Spires, Mage, Park, Statue, Flags, Portal, Shelves];
 /// 四個時代。一個時代的東西都有了，才進到下一個
 pub const ERAS: [&str; 4] = ["莊園", "城鎮", "城堡", "帝國"];
 impl Part {
@@ -38,10 +38,10 @@ impl Part {
             Chimney => "煙囪", Enchant => "附魔區", Garden => "花園", Fence => "外圍籬笆", Field2 => "第二塊大田",
             Avenue => "大道", Plaza => "噴水池廣場", Huts => "五間小屋", Market => "市場", Smithy => "鐵匠鋪", Granary => "大倉庫", Farms => "三塊大農場",
             WallNorth => "北城牆", WallEast => "東城牆", WallSouth => "南城牆", WallWest => "西城牆", Towers => "四座角樓", Gate => "城門", Yard => "練武場",
-            Palace => "宮殿", Spires => "宮殿尖塔", Mage => "法師塔", Park => "皇家花園", Statue => "雕像", Flags => "國旗", Portal => "地獄傳送門",
+            Palace => "宮殿", Spires => "宮殿尖塔", Mage => "法師塔", Park => "皇家花園", Statue => "雕像", Flags => "國旗", Portal => "地獄傳送門", Shelves => "更多箱子",
         }
     }
-    pub fn era(self) -> usize { match self as usize { _ if self == Portal => 0, 0..=11 => 0, 12..=18 => 1, 19..=25 => 2, _ => 3 } }
+    pub fn era(self) -> usize { match self as usize { _ if self == Portal || self == Shelves => 0, 0..=11 => 0, 12..=18 => 1, 19..=25 => 2, _ => 3 } }
     /// 要先有哪個
     fn needs(self) -> &'static [Part] {
         match self { House => &[], Lamps => &[Path], Enchant => &[Pen, Chimney], Field2 => &[Field], Porch => &[Upper], Spires | Flags => &[Palace], Statue => &[Plaza], _ => &[House] }
@@ -134,6 +134,7 @@ pub fn wish_from(t: &Taste, done: &[Part], life: Life, ok: impl Fn(Part) -> bool
             Statue => (5, "立一個我自己"),
             Flags => (5, "插上我的旗子"),
             Portal => (35, "黑曜石夠了，想去看看地獄長什麼樣子"),
+            Shelves => (28, "箱子快滿了，往上再疊兩層"),
         };
         (more + t.fond[p as usize] as i32, why)
     };
@@ -147,6 +148,7 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     let mut b = Build::new();
     if has(Path) { path(t, &mut b, has(Porch), has(Field), has(Pen)); }
     if has(House) { house(t, &mut b, has(Upper), has(Chimney)); }
+    if has(Shelves) { for (n, p) in shelves(t).into_iter().enumerate().skip(6) { set(&mut b, p, case(n)); } }
     if has(Porch) { porch(t, &mut b); }
     if has(Enchant) { library(t, &mut b); }
     if has(Field) { field(&mut b, t.side(true, 11), 24, t.post); }
@@ -167,9 +169,11 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     if has(Market) { market(t, b); }
     if has(Yard) { yard(t, b); }
     for (p, side) in [(WallNorth, 0), (WallEast, 1), (WallSouth, 2), (WallWest, 3)] { if has(p) { wall(b, side); } }
-    if has(Towers) { for (x, z) in [(6, 6), (89, 6), (6, 89), (89, 89)] { tower(b, (x, z), 4, 13, "cobblestone"); } }
+    if has(Towers) { for (x, z) in [(6, 6), (89, 6), (6, 89), (89, 89)] { tower(b, (x, z), 4, 13, "cobblestone", if z < AXIS { (0, 1) } else { ((AXIS - x).signum(), 0) }); } }
     if has(Gate) { gate(b); }
-    if has(Palace) { palace(t, b, has(Spires)); }
+    if has(Palace) { palace(t, b); }
+    // 尖塔站在宮殿外面。嵌在四個角的話，要拆進蓋好的宮殿裡，裡面隔著樓板搆不到
+    if has(Spires) { for x in [26, 70] { for z in [10, 20] { tower(b, (x, z), 3, 19, "deepslate_bricks", (0, 1)); } } }
     if has(Mage) { mage(t, b); }
     if has(Park) { park(t, b); }
     if has(Flags) { flags(t, b, done); }
@@ -225,6 +229,11 @@ fn walls(t: &Taste, b: &mut Build, (x, y, z): At, w: i32, d: i32, foot: bool) {
 /// 屋裡六個分類箱的位置，從西到東
 pub fn boxes(t: &Taste) -> Vec<At> { (3..9).map(|n| (t.west() + n, 0, NORTH + 1)).collect() }
 
+/// 連上面兩層一起，從下往上，一層六個
+pub fn shelves(t: &Taste) -> Vec<At> { (0..3).flat_map(|h| boxes(t).into_iter().map(move |(x, _, z)| (x, h, z))).collect() }
+/// 第 n 個分類箱用什麼。箱子和木桶交錯放，兩個箱子並排會合成一個大箱子
+fn case(n: usize) -> &'static str { if n % 2 == 0 { "chest facing=south,type=single,waterlogged=false" } else { "barrel facing=south,open=false" } }
+
 /// 房子的大門，和 p 是不是在屋裡（二樓也算）
 pub fn entry(t: &Taste) -> At { (t.mid() + CORE.0, 0, NORTH + t.deep - 1 + CORE.1) }
 pub fn indoors(t: &Taste, (x, y, z): At) -> bool { let (x, z) = (x - CORE.0 - t.west(), z - CORE.1 - NORTH); y >= 0 && y < TALL * 2 + 1 && x > 0 && x < t.wide - 1 && z > 0 && z < t.deep - 1 }
@@ -266,8 +275,8 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     if d >= 9 { for a in [x, x + w - 1] { b.insert((a, top + 2, z + d / 2), "glass ".into()); } }
     // 家具靠北邊的牆
     for (n, what) in ["crafting_table ", "furnace facing=south,lit=false", "chest facing=south,type=single,waterlogged=false", "barrel facing=south,open=false"].into_iter().enumerate() { set(b, (x + 1 + n as i32, 0, z + 1), what); }
-    // 分類箱再多四個。箱子和木桶交錯放，兩個箱子並排會合成一個大箱子
-    for (n, p) in boxes(t).into_iter().enumerate().skip(2) { set(b, p, if n % 2 == 0 { "chest facing=south,type=single,waterlogged=false" } else { "barrel facing=south,open=false" }); }
+    // 分類箱再多四個
+    for (n, p) in boxes(t).into_iter().enumerate().skip(2) { set(b, p, case(n)); }
     for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d - 2), "torch ".into()); }
     if chimney {
         // 在西邊的外牆，比屋脊高兩格
@@ -290,7 +299,7 @@ fn library(t: &Taste, b: &mut Build) {
     let (w, x, z) = (9, if t.east { t.west() - 9 } else { t.west() + t.wide }, NORTH);
     let x = if t.east { x - 1 } else { x + 1 }; // 留一格給煙囪和屋簷
     for a in x..x + w { for c in z..z + w {
-        set(b, (a, -1, c), if (a + c) % 2 == 0 { "polished_andesite" } else { "stone_bricks" });
+        set(b, (a, -1, c), if (a + c) % 2 == 0 { "polished_deepslate" } else { "deepslate_bricks" });
         for h in 0..TALL { set(b, (a, h, c), "air"); }
         set(b, (a, TALL, c), t.wall);
     } }
@@ -413,6 +422,9 @@ pub fn enclosed((x, _, z): At) -> bool { (1..SIZE - 1).contains(&(x - CORE.0)) &
 
 /// 斜屋頂：屋脊東西向，前後左右多出一格，兩邊的三角形用 side 補滿
 fn gable(b: &mut Build, (x, top, z): At, w: i32, d: i32, roof: &str, side: &str) {
+    // 牆頂和屋頂中間要再補一圈，不然會空一條縫，上面的也沒有東西可以靠
+    for a in x..x + w { for c in z..z + d { set(b, (a, top, c), "air"); } }
+    for (a, c) in rim(x, z, w, d) { set(b, (a, top, c), side); }
     for n in 0..=d / 2 + 1 { for a in x - 1..=x + w {
         let (north, south, y) = (z - 1 + n, z + d - n, top + n);
         if north == south { b.insert((a, y, north), slab(&roof.replace("_stairs", "_slab"))); continue; }
@@ -423,7 +435,7 @@ fn gable(b: &mut Build, (x, top, z): At, w: i32, d: i32, roof: &str, side: &str)
 }
 /// 一間小屋，n 不一樣長得就不一樣
 fn hut(t: &Taste, b: &mut Build, (x, z): (i32, i32), (w, d): (i32, i32), n: usize) {
-    let (wall, post) = [(t.wall, t.post), ("cobblestone", "oak_log"), ("birch_planks", "oak_log")][n % 3];
+    let (wall, post) = [(t.wall, t.post), ("cobblestone", "oak_log"), ("oak_planks", "oak_log")][n % 3];
     let roof = ["cobblestone_stairs", "oak_stairs", "cobbled_deepslate_stairs"][(n + 1) % 3];
     let mut panes = vec![];
     for a in x..x + w { for c in z..z + d {
@@ -440,10 +452,10 @@ fn hut(t: &Taste, b: &mut Build, (x, z): (i32, i32), (w, d): (i32, i32), n: usiz
     gable(b, (x, 3, z), w, d, roof, wall);
     for (a, c) in [(x + 1, z + 1), (x + w - 2, z + 1)] { b.insert((a, 0, c), "torch ".into()); }
 }
-fn paving(a: i32, c: i32) -> &'static str { match (a * 7 + c * 5).rem_euclid(9) { 0 | 4 => "andesite", 2 => "mossy_cobblestone", 7 => "stone", _ => "cobblestone" } }
+fn paving(a: i32, c: i32) -> &'static str { match (a * 7 + c * 5).rem_euclid(9) { 0 | 2 | 4 | 7 => "cobbled_deepslate", _ => "cobblestone" } }
 /// 從莊園門口直通城門的大道，兩邊鑲邊、種樹，再一條橫的通到兩邊
 fn avenue(b: &mut Build) {
-    for c in CORE.1 + SIZE..LAND { for a in AXIS - 3..=AXIS + 3 { set(b, (a, -1, c), if (a - AXIS).abs() == 3 { "polished_andesite" } else { paving(a, c) }); } }
+    for c in CORE.1 + SIZE..LAND { for a in AXIS - 3..=AXIS + 3 { set(b, (a, -1, c), if (a - AXIS).abs() == 3 { "polished_deepslate" } else { paving(a, c) }); } }
     for a in 8..LAND - 8 { for c in 66..68 { set(b, (a, -1, c), paving(a, c)); } }
     for x in [25, 70] { for c in 24..66 { for a in x..x + 2 { set(b, (a, -1, c), paving(a, c)); } } }
 
@@ -453,14 +465,14 @@ fn plaza(b: &mut Build, statue: bool) {
     let z = 75;
     for a in AXIS - 7..=AXIS + 7 { for c in z - 7..=z + 7i32 {
         let far = (((a - AXIS).pow(2) + (c - z).pow(2)) as f32).sqrt();
-        set(b, (a, -1, c), if far < 5. { "stone_bricks" } else if (a + c) % 2 == 0 { "polished_andesite" } else { "stone_bricks" });
-        if (3.5..4.5).contains(&far) { set(b, (a, 0, c), "stone_bricks"); } else if far < 3.5 { b.insert((a, 0, c), "water level=0".into()); }
+        set(b, (a, -1, c), if far < 5. { "deepslate_bricks" } else if (a + c) % 2 == 0 { "polished_deepslate" } else { "deepslate_bricks" });
+        if (3.5..4.5).contains(&far) { set(b, (a, 0, c), "deepslate_bricks"); } else if far < 3.5 { b.insert((a, 0, c), "water level=0".into()); }
     } }
-    for h in 0..3 { set(b, (AXIS, h, z), "chiseled_stone_bricks"); }
-    for (a, c) in [(-6, -6), (6, -6), (-6, 6), (6, 6)] { for h in 0..3 { set(b, (AXIS + a, h, z + c), "stone_bricks"); } b.insert((AXIS + a, 3, z + c), "torch ".into()); }
+    for h in 0..3 { set(b, (AXIS, h, z), "chiseled_deepslate"); }
+    for (a, c) in [(-6, -6), (6, -6), (-6, 6), (6, 6)] { for h in 0..3 { set(b, (AXIS + a, h, z + c), "deepslate_bricks"); } b.insert((AXIS + a, 3, z + c), "torch ".into()); }
     if statue {
         // 一個舉著法杖的人
-        for (a, h, what) in [(-1, 3, "polished_andesite"), (1, 3, "polished_andesite"), (0, 3, "polished_andesite"), (-1, 4, "stone"), (1, 4, "stone"), (-1, 5, "stone"), (1, 5, "stone"), (-1, 6, "stone_bricks"), (0, 6, "stone_bricks"), (1, 6, "stone_bricks"), (-1, 7, "stone_bricks"), (0, 7, "stone_bricks"), (1, 7, "stone_bricks"), (-2, 7, "stone"), (2, 7, "stone"), (0, 8, "chiseled_stone_bricks"), (0, 9, "chiseled_stone_bricks"), (3, 5, "cobblestone"), (3, 6, "cobblestone"), (3, 7, "cobblestone"), (3, 8, "cobblestone"), (3, 9, "gold_block")] { set(b, (AXIS + a, h, z), what); }
+        for (a, h, what) in [(-1, 3, "polished_deepslate"), (1, 3, "polished_deepslate"), (0, 3, "polished_deepslate"), (-1, 4, "polished_deepslate"), (1, 4, "polished_deepslate"), (-1, 5, "polished_deepslate"), (1, 5, "polished_deepslate"), (-1, 6, "deepslate_bricks"), (0, 6, "deepslate_bricks"), (1, 6, "deepslate_bricks"), (-1, 7, "deepslate_bricks"), (0, 7, "deepslate_bricks"), (1, 7, "deepslate_bricks"), (-2, 7, "polished_deepslate"), (2, 7, "polished_deepslate"), (0, 8, "chiseled_deepslate"), (0, 9, "chiseled_deepslate"), (3, 5, "cobblestone"), (3, 6, "cobblestone"), (3, 7, "cobblestone"), (3, 8, "cobblestone"), (3, 9, "gold_block")] { set(b, (AXIS + a, h, z), what); }
     }
 }
 /// 一排攤子，棚子紅白相間
@@ -484,10 +496,10 @@ fn smithy(t: &Taste, b: &mut Build) {
     let side = if t.east { x + 9 } else { x - 1 };
     for h in 0..10 { for c in [z + 2, z + 3] { set(b, (side, h, c), "cobblestone"); } }
 }
-/// 練武場：沙地、圍欄、草人
+/// 練武場：石頭地、圍欄、草人
 fn yard(t: &Taste, b: &mut Build) {
     let (x, z, w, d) = (t.at(72, 13), 79, 13, 8);
-    for a in x..x + w { for c in z..z + d { set(b, (a, -1, c), "gravel"); } }
+    for a in x..x + w { for c in z..z + d { set(b, (a, -1, c), "cobblestone"); } }
     let open = x + w / 2;
     connect(b, rim(x, z, w, d).filter(|&(a, c)| c != z || (a - open).abs() > 1).map(|(a, c)| (a, 0, c)).collect(), "oak_fence", false);
     for a in [x + 2, x + 6, x + 10] { for (h, what) in ["oak_fence east=false,north=false,south=false,waterlogged=false,west=false", "hay_block axis=y", "carved_pumpkin facing=north"].into_iter().enumerate() { set(b, (a, h as i32, z + 5), what); } }
@@ -500,14 +512,14 @@ fn wall(b: &mut Build, side: i32) {
             set(b, match side { 0 => (n, h, near), 1 => (far, h, n), 2 => (n, h, far), _ => (near, h, n) }, what);
         };
         let pillar = (n - AXIS).rem_euclid(6) == 0;
-        for h in -1..7 { put(0, h, if h < 1 { "cobbled_deepslate" } else if pillar { "stone_bricks" } else if h == 6 { "polished_andesite" } else { "cobblestone" }); }
-        if n % 2 == 0 { put(0, 7, "stone_bricks"); }
-        for deep in 1..3 { put(deep, 5, "stone_bricks"); if pillar { for h in 0..5 { put(deep, h, "cobblestone"); } } }
+        for h in -1..7 { put(0, h, if h < 1 { "cobbled_deepslate" } else if pillar { "deepslate_bricks" } else if h == 6 { "polished_deepslate" } else { "cobblestone" }); }
+        if n % 2 == 0 { put(0, 7, "deepslate_bricks"); }
+        for deep in 1..3 { put(deep, 5, "deepslate_bricks"); if pillar { for h in 0..5 { put(deep, h, "cobblestone"); } } }
         if n % 12 == 0 { put(1, 6, "torch "); }
     }
 }
 /// 圓塔：外牆、每六格一層樓、窗縫、城垛，上面一個尖頂
-fn tower(b: &mut Build, (x, z): (i32, i32), r: i32, tall: i32, body: &str) {
+fn tower(b: &mut Build, (x, z): (i32, i32), r: i32, tall: i32, body: &str, out: (i32, i32)) {
     let far = |a: i32, c: i32| ((a * a + c * c) as f32).sqrt();
     let edge = r as f32 + 0.3;
     for a in -r..=r { for c in -r..=r {
@@ -516,21 +528,23 @@ fn tower(b: &mut Build, (x, z): (i32, i32), r: i32, tall: i32, body: &str) {
         let rind = f > edge - 1.;
         for h in -1..=tall {
             let slit = (a == 0 || c == 0) && (h % 6 == 2 || h % 6 == 3);
-            set(b, (x + a, h, z + c), if rind { if h < 1 { "cobbled_deepslate" } else if slit { "air" } else if h % 6 == 5 || h == tall { "stone_bricks" } else { body } } else if h == -1 || h % 6 == 5 { "oak_planks" } else { "air" });
+            set(b, (x + a, h, z + c), if rind { if h < 1 { "cobbled_deepslate" } else if slit { "air" } else if h % 6 == 5 || h == tall { "deepslate_bricks" } else { body } } else if h == -1 || h % 6 == 5 { "oak_planks" } else { "air" });
         }
     } }
     // 靠外面的一圈往外凸，再一層一層縮成尖頂
-    for a in -r - 1..=r + 1 { for c in -r - 1..=r + 1 { let f = far(a, c); if f <= edge + 1. && f > edge { set(b, (x + a, tall, z + c), "stone_bricks"); } } }
-    for n in 0..=(r + 1) * 2 {
+    for a in -r - 1..=r + 1 { for c in -r - 1..=r + 1 { let f = far(a, c); if f <= edge + 1. && f > edge { set(b, (x + a, tall, z + c), "deepslate_bricks"); } } }
+    // 收到剩中間一格就停。再高的尖端從外面搆不到，裡面又被擋住，放不上去
+    let last = (r + 1) * 2 - 2;
+    for n in 0..=last {
         let now = edge + 1. - n as f32 * 0.5;
-        for a in -r - 1..=r + 1 { for c in -r - 1..=r + 1 { let f = far(a, c); if f <= now && (f > now - 1.2 || n == (r + 1) * 2) { set(b, (x + a, tall + 1 + n, z + c), "cobbled_deepslate"); } } }
+        for a in -r - 1..=r + 1 { for c in -r - 1..=r + 1 { let f = far(a, c); if f <= now && (f > now - 1.2 || n == last) { set(b, (x + a, tall + 1 + n, z + c), "cobbled_deepslate"); } } }
     }
     // 梯子貼著北邊的牆，從地上到頂樓
     let wall = -((-r..0).rev().find(|&c| far(0, c) > edge - 1.).unwrap_or(-r));
     for h in 0..tall { set(b, (x, h, z - wall), body); b.insert((x, h, z - wall + 1), "ladder facing=south,waterlogged=false".into()); }
-    // 門朝城裡
-    let (dx, inside) = (0, if z < LAND / 2 { wall } else { -wall });
-    if inside > 0 { door(b, (x + dx, 0, z + inside), "north"); } else { let e = if x < LAND / 2 { wall } else { -wall }; door(b, (x + e, 0, z), if e > 0 { "west" } else { "east" }); }
+    // 門開在 out 那邊。北邊的牆有梯子，不能開
+    let (dx, dz) = out;
+    door(b, (x + dx * wall, 0, z + dz * wall), if dz > 0 { "north" } else if dx > 0 { "west" } else { "east" });
 }
 /// 城門：兩座方塔夾著一個拱門，上面有城垛
 fn gate(b: &mut Build) {
@@ -538,20 +552,22 @@ fn gate(b: &mut Build) {
     for a in AXIS - 8..=AXIS + 8 { for c in z..z + 8 {
         let d = (a - AXIS).abs();
         let (tall, edge) = if d >= 4 { (12, d == 4 || d == 8 || c == z || c == z + 7) } else { (9, c == z || c == z + 7) };
+        if d >= 4 { set(b, (a, -1, c), "cobbled_deepslate"); }
         for h in 0..=tall {
             // 拱門：中間高、兩邊低
             let hole = d <= 3 && h < 6 - (d == 3) as i32;
-            let what = if hole { "air" } else if h == tall || d < 4 && h == 6 || h == 5 && d >= 4 { "stone_bricks" } else if !edge { "air" } else if h < 1 { "cobbled_deepslate" } else if d == 4 || d == 8 { "stone_bricks" } else if d == 6 && (h % 5 == 2 || h % 5 == 3) { "air" } else { "cobblestone" };
+            let what = if hole { "air" } else if h == tall || d < 4 && h == 6 || h == 5 && d >= 4 { "deepslate_bricks" } else if !edge { "air" } else if h < 1 { "cobbled_deepslate" } else if d == 4 || d == 8 { "deepslate_bricks" } else if d == 6 && (h % 5 == 2 || h % 5 == 3) { "air" } else { "cobblestone" };
             set(b, (a, h, c), what);
         }
-        if (d == 8 || d == 4 || d < 8 && (c == z || c == z + 7)) && (a + c) % 2 == 0 && edge { set(b, (a, tall + 1, c), "stone_bricks"); }
+        if (d == 8 || d == 4 || d < 8 && (c == z || c == z + 7)) && (a + c) % 2 == 0 && edge { set(b, (a, tall + 1, c), "deepslate_bricks"); }
         if d == 6 && (c == z + 3) { b.insert((a, tall + 1, c), "torch ".into()); }
     } }
+    for a in [AXIS - 6, AXIS + 6] { door(b, (a, 0, z), "south"); }
     // 吊起來的鐵柵欄，用橡木籬笆代替
     connect(b, (AXIS - 2..=AXIS + 2).map(|a| (a, 5, z + 6)).collect(), "oak_fence", true);
 }
 /// 宮殿：三層樓，中間高起一座鐘樓，門前有大階梯
-fn palace(t: &Taste, b: &mut Build, spires: bool) {
+fn palace(t: &Taste, b: &mut Build) {
     let (x, z, w, d, tall) = (32, 10, 33, 13, 15);
     let mut panes = vec![];
     for a in x..x + w { for c in z..z + d {
@@ -559,42 +575,44 @@ fn palace(t: &Taste, b: &mut Build, spires: bool) {
         let n = if ez { a - x } else { c - z };
         for h in -1..tall {
             let floor = h % 5 == 4 || h == -1;
-            if !ex && !ez { set(b, (a, h, c), if floor { if (a + c) % 2 == 0 { "polished_andesite" } else { "stone_bricks" } } else { "air" }); continue; }
+            if !ex && !ez { set(b, (a, h, c), if floor { if (a + c) % 2 == 0 { "polished_deepslate" } else { "deepslate_bricks" } } else { "air" }); continue; }
             if n % 4 == 2 && (1..=3).contains(&(h % 5)) { panes.push((a, h, c)); }
-            else { set(b, (a, h, c), if h < 1 { "cobbled_deepslate" } else if n % 4 == 0 || floor { "polished_andesite" } else { "stone_bricks" }); }
+            else { set(b, (a, h, c), if h < 1 { "cobbled_deepslate" } else if n % 4 == 0 || floor { "polished_deepslate" } else { "deepslate_bricks" }); }
         }
     } }
     connect(b, panes, "glass_pane", true);
-    gable(b, (x, tall, z), w, d, "cobbled_deepslate_stairs", "stone_bricks");
+    gable(b, (x, tall, z), w, d, "cobbled_deepslate_stairs", "deepslate_bricks");
     // 中間凸出來的門廳，柱子一路到三樓
     let south = z + d - 1;
-    for a in AXIS - 3..=AXIS + 3 { set(b, (a, 10, south + 1), "polished_andesite"); set(b, (a, 10, south + 2), "polished_andesite"); for c in 1..=2 { b.insert((a, 11, south + c), slab("cobbled_deepslate_slab")); set(b, (a, -1, south + c), "polished_andesite"); } }
-    for a in [-3, -1, 1, 3] { for h in 0..10 { set(b, (AXIS + a, h, south + 2), "chiseled_stone_bricks"); } }
+    for a in AXIS - 3..=AXIS + 3 { set(b, (a, 10, south + 1), "polished_deepslate"); set(b, (a, 10, south + 2), "polished_deepslate"); for c in 1..=2 { b.insert((a, 11, south + c), slab("cobbled_deepslate_slab")); set(b, (a, -1, south + c), "polished_deepslate"); } }
+    for a in [-3, -1, 1, 3] { for h in 0..10 { set(b, (AXIS + a, h, south + 2), "chiseled_deepslate"); } }
     for a in [0] { for h in 0..2 { set(b, (AXIS + a, h, south), "air"); } door(b, (AXIS + a, 0, south), "north"); }
-    // 鐘樓從屋脊中間長出來
+    // 鐘樓從屋脊中間長出來，四個角的柱子一路到地上，不然空中沒有東西可以靠
+    for (a, c) in [(-3, -3), (3, -3), (-3, 3), (3, 3)] { for h in 0..tall { set(b, (AXIS + a, h, z + 6 + c), "polished_deepslate"); } }
     for a in -3..=3i32 { for c in -3..=3i32 { let edge = a.abs() == 3 || c.abs() == 3; for h in tall..tall + 14 {
         let corner = a.abs() == 3 && c.abs() == 3;
         let open = edge && !corner && h >= tall + 10 && h < tall + 13 && a.abs().min(c.abs()) < 2;
-        set(b, (AXIS + a, h, z + 6 + c), if corner { "polished_andesite" } else if open || !edge && h < tall + 13 { "air" } else if h == tall + 13 || h == tall + 9 { "polished_andesite" } else { "stone_bricks" });
+        set(b, (AXIS + a, h, z + 6 + c), if corner { "polished_deepslate" } else if open || !edge && h < tall + 13 { "air" } else if h == tall + 13 || h == tall + 9 { "polished_deepslate" } else { "deepslate_bricks" });
     } } }
-    for n in 0..=8 { let r = 4 - n / 2i32; for a in -r..=r { for c in -r..=r { if a.abs().max(c.abs()) == r { set(b, (AXIS + a, tall + 14 + n, z + 6 + c), "cobbled_deepslate"); } } } }
-    set(b, (AXIS, tall + 23, z + 6), "gold_block");
+    // 尖頂不能比塔身寬，不然最上面從哪裡都搆不到。第二排往裡多鋪一格，下一層才有東西可以靠
+    for n in 0..=6 { let r = 3 - n / 2i32; for a in -r..=r { for c in -r..=r { if n == 0 || a.abs().max(c.abs()) >= r - n % 2 { set(b, (AXIS + a, tall + 14 + n, z + 6 + c), "cobbled_deepslate"); } } } }
+    set(b, (AXIS, tall + 21, z + 6), "gold_block");
     // 王座：紅地毯通到最裡面
     for c in z + 2..south { set(b, (AXIS, -1, c), t.color()); }
     b.insert((AXIS, 0, z + 2), stairs("oak_stairs", "north"));
     for a in [-2, 2] { set(b, (AXIS + a, 0, z + 2), "bookshelf"); b.insert((AXIS + a, 1, z + 2), "torch ".into()); }
     // 二樓以上從西邊的梯子上去
     for h in 0..tall - 1 { b.insert((x + 1, h, z + 1), "ladder facing=south,waterlogged=false".into()); }
-    if spires { for (a, c) in [(x, z), (x + w - 1, z), (x, south), (x + w - 1, south)] { tower(b, (a, c), 3, 19, "stone_bricks"); } }
 }
-/// 法師塔：全城最高的圓塔，頂樓比下面寬，放書和附魔的東西
+/// 法師塔：全城最高的圓塔，頂樓比下面寬，一樓放書和附魔台
 fn mage(t: &Taste, b: &mut Build) {
-    let (x, z) = (t.at(80, 1), 22);
-    tower(b, (x, z), 5, 25, "stone_bricks");
-    for a in -6..=6i32 { for c in -6..=6i32 { let f = ((a * a + c * c) as f32).sqrt(); if f > 5.3 && f <= 6.3 { for h in 20..25 { let gap = (a.abs() < 2 || c.abs() < 2) && (h == 22 || h == 23); set(b, (x + a, h, z + c), if gap { "glass" } else if h == 20 { "polished_andesite" } else { "cobbled_deepslate" }); } } } }
-    for (a, c) in [(-3, 1), (-3, 0), (-3, -1), (3, 1), (3, 0), (3, -1)] { for h in 18..20 { set(b, (x + a, h, z + c), "bookshelf"); } }
-    set(b, (x, 18, z), "enchanting_table");
-    set(b, (x, 37, z), "gold_block");
+    let (x, z) = (t.at(81, 1), 22);
+    tower(b, (x, z), 5, 25, "deepslate_bricks", (0, 1));
+    for a in -6..=6i32 { for c in -6..=6i32 { let f = ((a * a + c * c) as f32).sqrt(); if f > 5.3 && f <= 6.3 { for h in 20..25 { let gap = (a.abs() < 2 || c.abs() < 2) && (h == 22 || h == 23); set(b, (x + a, h, z + c), if gap { "glass" } else if h == 20 { "polished_deepslate" } else { "cobbled_deepslate" }); } } } }
+    // 書和附魔台放一樓，樓上只有爬梯子才到得了。正中間要空著，塔頂是從那裡墊上去蓋的
+    for a in [-2, 2] { for c in -2..=0 { for h in 0..2 { set(b, (x + a, h, z + c), "bookshelf"); } } }
+    set(b, (x, 0, z - 1), "enchanting_table");
+    set(b, (x, 36, z), "gold_block");
 }
 /// 皇家花園：四塊花圃、十字小路、四棵樹
 fn park(t: &Taste, b: &mut Build) {
@@ -613,7 +631,7 @@ fn park(t: &Taste, b: &mut Build) {
 }
 /// 掛在宮殿和城門上的長條旗
 fn flags(t: &Taste, b: &mut Build, done: &[Part]) {
-    for a in [-14, -10, -6, 6, 10, 14] { for h in 6..12 { set(b, (AXIS + a, h, 23), if h == 8 || h == 9 { "white_wool" } else { t.color() }); } }
+    for a in [-10, -6, 6, 10] { for h in 6..12 { set(b, (AXIS + a, h, 23), if h == 8 || h == 9 { "white_wool" } else { t.color() }); } }
     if done.contains(&Gate) { for a in [-6, 6] { for h in 5..11 { set(b, (AXIS + a, h, 94), if h == 7 || h == 8 { "white_wool" } else { t.color() }); } } }
 }
 

@@ -19,15 +19,21 @@ const SIDES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
 const AROUND: [(i32, i32); 8] = [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (-1, 1), (1, -1), (1, 1)];
 /// 一次找路最多看幾格，才不會卡住
 const MOST: usize = 40_000;
-/// 只在這個高度裡走：再上去是基岩頂，再下去是岩漿海底
-const HIGH: std::ops::RangeInclusive<i32> = 6..=118;
+/// 只走到這麼高，再上去是地獄的基岩頂
+const HIGH: i32 = 118;
 
 pub fn lava(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Lava }
 fn next_to(p: BlockPos) -> [BlockPos; 6] { [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)] }
 /// 地獄裡挖得動、又是天然的。礦不挖：挖金礦豬布林會生氣。地獄磚也不挖，可能是別人蓋的
-fn soft(s: BlockState) -> bool {
+pub fn soft(s: BlockState) -> bool {
     use BlockKind::*;
     matches!(s.into(), Netherrack | CrimsonNylium | WarpedNylium | Basalt | SmoothBasalt | Blackstone | SoulSoil | SoulSand | Cobblestone | Dirt)
+}
+/// 終界要塞裡挖得動的：石頭、石磚、門和鐵欄杆。箱子、書櫃和傳送門框不挖
+pub fn brick(s: BlockState) -> bool {
+    use BlockKind::*;
+    matches!(s.into(), Stone | Deepslate | CobbledDeepslate | Tuff | Andesite | Diorite | Granite | Cobblestone | Dirt | StoneBricks | MossyStoneBricks | CrackedStoneBricks | ChiseledStoneBricks | StoneBrickStairs | StoneBrickSlab
+        | InfestedStone | InfestedStoneBricks | InfestedMossyStoneBricks | InfestedCrackedStoneBricks | OakDoor | IronDoor | IronBars)
 }
 
 /// 身體過得去
@@ -42,8 +48,8 @@ fn scalds(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos) -> bool {
     SIDES.iter().any(|&(x, z)| [0, 1].iter().any(|&y| bad(p + BlockPos::new(x, y, z)))) || bad(p.up(2)) || bad(p.up(3))
 }
 /// 挖掉 p 安不安全：六面都沒有岩漿，上面也沒有會掉下來的
-fn digs(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos, keep: &dyn Fn(BlockPos) -> bool) -> bool {
-    at(p).is_some_and(soft) && !keep(p) && next_to(p).iter().all(|&n| at(n).is_some_and(|s| !lava(s)))
+fn digs(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos, rules: &Rules) -> bool {
+    at(p).is_some_and(rules.soft) && !(rules.keep)(p) && next_to(p).iter().all(|&n| at(n).is_some_and(|s| !lava(s)))
         && at(p.up(1)).is_some_and(|s| !matches!(s.into(), BlockKind::Gravel | BlockKind::Sand | BlockKind::RedSand))
 }
 /// 放得下方塊：空的、岩漿，或草這種會被蓋掉的
@@ -71,6 +77,10 @@ pub struct Rules<'a> {
     pub keep: &'a dyn Fn(BlockPos) -> bool,
     /// 不能走過去的地方，例如怪物旁邊
     pub shun: &'a dyn Fn(BlockPos) -> bool,
+    /// 最低走到哪裡，地獄 6 以下是岩漿海底
+    pub low: i32,
+    /// 挖得動、也可以挖的方塊
+    pub soft: fn(BlockState) -> bool,
 }
 
 /// 從 from 找一條走到 done 說可以的地方的路。aim 只用來決定先往哪邊找，也只在 48 格的框裡找
@@ -86,7 +96,7 @@ fn seek(at: &impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, aim: Block
     // 這些格子要清空，得挖掉哪些
     let open = |cells: &[BlockPos]| {
         let dig: Vec<BlockPos> = cells.iter().copied().filter(|&p| !free(at, p)).collect();
-        dig.iter().all(|&p| digs(at, p, rules.keep) || dig.contains(&p.up(1)) && at(p).is_some_and(soft) && digs(at, p, rules.keep)).then_some(dig)
+        dig.iter().all(|&p| digs(at, p, rules)).then_some(dig)
     };
     let mut best: HashMap<BlockPos, (u32, Option<(BlockPos, Step)>)> = HashMap::from([(from, (0, None))]);
     let mut todo = BinaryHeap::from([Reverse((left(from), 0u32, (from.x, from.y, from.z)))]);
@@ -121,7 +131,7 @@ fn seek(at: &impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, aim: Block
         if let Some(dig) = open(&[me.up(2)]) { ways.push((8, Step { to: me.up(1), dig, put: None, up: true })); }
         for (c, s) in ways {
             let to = s.to;
-            if !HIGH.contains(&to.y) || !near(to.x, from.x, aim.x) || !near(to.z, from.z, aim.z) || scalds(at, to) || (rules.shun)(to) { continue; }
+            if !(rules.low..=HIGH).contains(&to.y) || !near(to.x, from.x, aim.x) || !near(to.z, from.z, aim.z) || scalds(at, to) || (rules.shun)(to) { continue; }
             let c = cost + c + s.dig.len() as u32 + risk(at, to) / dare + if bare(at, to) { 2 } else { 0 };
             if best.get(&to).is_some_and(|b| b.0 <= c) { continue; }
             best.insert(to, (c, Some((me, s))));
@@ -215,7 +225,7 @@ pub mod tests {
     pub fn start(at: impl Fn(BlockPos) -> Option<BlockState> + Copy) -> BlockPos {
         (0..40).flat_map(|r| (-r..=r).flat_map(move |x| (40..90).map(move |y| BlockPos::new(x, y, r)))).find(|&p| stands(at, p) && risk(at, p) == 0).unwrap()
     }
-    const OPEN: Rules = Rules { blocks: 128, keep: &|_| false, shun: &|_| false };
+    const OPEN: Rules = Rules { blocks: 128, keep: &|_| false, shun: &|_| false, low: 6, soft };
 
     /// 照路一步一步做，每一步都檢查：不挖到岩漿、不碰岩漿。路上挖掉了自己後來要踩的地，就停在那裡，跟真的走一樣。
     /// now 是改過的方塊。回傳走到哪裡、有沒有走完

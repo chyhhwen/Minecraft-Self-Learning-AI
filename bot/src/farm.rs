@@ -127,6 +127,13 @@ impl Farmer {
         Ok(n)
     }
 
+    /// 熟了幾株、一共種了幾株。看得到的才算
+    pub fn tally(&self, bot: &Client) -> azalea::Result<(u32, u32)> {
+        let mut all = vec![];
+        for &f in &self.farms { all.extend(ages(bot, f)?); }
+        Ok((all.iter().filter(|&&a| a == 7).count() as u32, all.len() as u32))
+    }
+
     /// 附近有種好的田，正在長。這時不用跑去找動物，走太遠小麥就不長了
     pub fn growing(&self, bot: &Client, me: BlockPos) -> azalea::Result<bool> {
         for f in self.near(me) { if ages(bot, f)?.len() >= BREAD as usize { return Ok(true); } }
@@ -361,7 +368,29 @@ fn big(water: BlockPos) -> Vec<Farm> {
 }
 /// 大田的木框和土鋪好了，就倒水、翻土、種下去；熟了就收。以前開的小田被大田蓋掉的就不再記。最多做 secs 秒
 pub async fn plough(bot: &Client, secs: u64) -> Try {
-    let Some(water) = build::field() else { return Ok(()) };
+    let begin = std::time::Instant::now();
+    for water in build::fields() {
+        let left = secs.saturating_sub(begin.elapsed().as_secs());
+        if left == 0 { return Ok(()); }
+        if let Err(e) = sow(bot, water, left).await { println!("        大田 {} {}：{e}", water.x, water.z); }
+    }
+    // 噴水池蓋好了就倒水
+    if let Some(at) = build::fountain(bot)? {
+        let fence = Fence { farms: load(), lit: crate::light::load(), ..Default::default() };
+        fill(bot, &fence).await?;
+        reach(bot, &fence, at.west(1)).await?;
+        safe(bot)?;
+        pour(bot, at.up(1)).await?;
+        println!("        噴水池有水了");
+    }
+    // 倒掉的那桶是著火時救命用的，再去裝滿
+    if !build::fields().is_empty() && act::count(bot, &ItemKind::WaterBucket.into())? == 0 {
+        let fence = Fence { farms: load(), lit: crate::light::load(), ..Default::default() };
+        if let Err(e) = fill(bot, &fence).await { println!("        水桶沒裝滿：{e}"); }
+    }
+    Ok(())
+}
+async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
     let all = big(water);
     let soil = |p: BlockPos| act::block(bot, p).map(|s| tillable(s) || BlockKind::from(s) == BlockKind::Farmland);
     for f in &all { for p in f.plots().into_iter().chain(f.lane()) { if !soil(p.down(1))? { return Ok(()); } } }
@@ -403,8 +432,6 @@ pub async fn plough(bot: &Client, secs: u64) -> Try {
         // 走出去，才不會站在田裡
         reach(bot, &fence, water.up(1) + BlockPos::new(-5, 0, 0)).await.or_else(|e| { println!("        {e}"); Try::Ok(()) })?;
     }
-    // 倒掉的那桶是著火時救命用的，再去裝滿
-    if act::count(bot, &ItemKind::WaterBucket.into())? == 0 && let Err(e) = fill(bot, &fence).await { println!("        水桶沒裝滿：{e}"); }
     Ok(())
 }
 /// 走到 to，一次幾步，看到怪物就停

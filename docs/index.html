@@ -56,9 +56,11 @@ const result=k=>{const s=k.find(m=>m.startsWith('成績')),e=k.find(m=>m.startsW
 let g=null,now=0,on=false,follow=false,last=0,view={x:0,z:0,k:1};
 const at=t=>{let a=0,b=g.P.length-1;while(a<b){const m=a+b+1>>1;g.P[m].t<=t?a=m:b=m-1}return a};
 // 事情：成績和結束、躲怪物、血很少。連在一起的合成一件
-function events(){const E=g.marks.map(m=>({...m}));let was=-99,low=false,hunt=false;
+// 她去做的大事。回過家才算下一趟
+const WENT={'地底狩獵':'去地底狩獵','探險':'去探險','往地底找岩漿':'往地底找岩漿','做黑曜石':'去做黑曜石','挖蓋東西的石頭':'到地底挖石頭','挖沙子':'去挖沙子','砍木頭':'去砍木頭'};
+function events(){const E=g.marks.map(m=>({...m}));let was=-99,low=false,did='';
  for(const p of g.P){const d=/^(保命|逃離)/.test(p.doing);if(d){if(p.t-was>20)E.push({t:p.t,what:p.doing.replace('保命：','')});was=p.t}
-  const h=p.doing==='地底狩獵';if(h&&!hunt)E.push({t:p.t,what:'去地底狩獵'});hunt=h;
+  const what=WENT[p.doing];if(what&&p.doing!==did)E.push({t:p.t,what});if(what||p.doing==='回家')did=p.doing;
   const l=p.hp<=8;if(l&&!low)E.push({t:p.t,what:`血只剩 ${p.hp}`,bad:true});low=l}
  g.P.forEach((p,i)=>{if(p.hell&&!g.P[i-1]?.hell)E.push({t:p.t,what:'進地獄'});if(!p.hell&&g.P[i-1]?.hell)E.push({t:p.t,what:'從地獄回來'})});
  return E.sort((a,b)=>a.t-b.t)}

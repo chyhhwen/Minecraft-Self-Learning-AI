@@ -80,7 +80,7 @@ fn weapon(bot: &Client) -> azalea::Result<Option<(usize, f64)>> {
     Ok(menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| i.is_present()).map(|i| (n, power(i)))).filter(|w| w.1 > 2.1).max_by(|a, b| a.1.total_cmp(&b.1)))
 }
 /// 拿起最強的武器，回傳是不是本來就拿著
-fn wield(bot: &Client) -> Try<bool> {
+pub fn wield(bot: &Client) -> Try<bool> {
     let Some((slot, best)) = weapon(bot)? else { return Ok(true) };
     if power(&bot.get_held_item()?) >= best { return Ok(true); }
     let hotbar = *bot.menu()?.hotbar_slots_range().start();
@@ -226,12 +226,12 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
 }
 
 /// 背包快滿的時候可以丟掉哪幾格：用不到的石頭和雜物，還有留夠了以後多的鵝卵石和土。不在名單上的都不丟。
-/// 每格是什麼、幾個、有沒有自己的名字。有名字的是伺服器的特殊東西，用打火石、羽毛、腐肉當外觀，不能丟
-fn rubbish(slots: &[(ItemKind, i32, bool)]) -> Vec<usize> {
+/// want 是正在蓋的還缺的原料，也不丟。每格是什麼、幾個、有沒有自己的名字。有名字的是伺服器的特殊東西，用打火石、羽毛、腐肉當外觀，不能丟
+fn rubbish(slots: &[(ItemKind, i32, bool)], want: &[ItemKind]) -> Vec<usize> {
     use ItemKind::*;
     if slots.iter().filter(|s| s.1 == 0).count() >= ROOM { return vec![]; }
     let (mut stone, mut soil, mut path, mut flint) = (0, 0, 0, 0);
-    slots.iter().enumerate().filter(|&(_, &(k, n, named))| n > 0 && !named && match see::item(k) {
+    slots.iter().enumerate().filter(|&(_, &(k, n, named))| n > 0 && !named && !want.contains(&k) && match see::item(k) {
         Some(COBBLE) => { stone += n; stone - n >= 128 }
         Some(DIRT) => { soil += n; soil - n >= 64 }
         _ if k == Andesite => { path += n; path - n >= 64 } // 石頭路要用安山岩
@@ -286,7 +286,7 @@ pub fn full(bot: &Client) -> azalea::Result<bool> { let m = bot.menu()?; Ok(m.pl
 pub async fn tidy(bot: &Client, dir: usize, me: BlockPos) -> Try<Vec<&'static str>> {
     let menu = bot.menu()?;
     let slots: Vec<usize> = menu.player_slots_range().collect();
-    let junk = rubbish(&slots.iter().map(|&i| menu.slot(i).map_or((ItemKind::Air, 0, false), |s| (s.kind(), s.count(), crate::menu::title(s).is_some()))).collect::<Vec<_>>());
+    let junk = rubbish(&slots.iter().map(|&i| menu.slot(i).map_or((ItemKind::Air, 0, false), |s| (s.kind(), s.count(), crate::menu::title(s).is_some()))).collect::<Vec<_>>(), &crate::stock::WANT.lock().unwrap());
     if junk.is_empty() { return Ok(vec![]); }
     halt(bot, me).await?;
     let what: Vec<(usize, ItemKind)> = junk.iter().filter_map(|&n| menu.slot(slots[n]).map(|s| (n, s.kind()))).collect();
@@ -583,7 +583,8 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     if BlockKind::from(before) == BlockKind::Obsidian { bot.hold(ItemKind::DiamondPickaxe)?; } // 鐵鎬挖黑曜石什麼都不會掉，鑽石鎬只留著挖這個
     else if stony(before) {
         let gem = || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > KEEP) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
-        let _ = at.y < 0 && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem();
+        let plain = crate::dig::PLAIN.load(Relaxed); // 挖蓋東西的石頭用石鎬就好
+        let _ = plain && bot.hold(ItemKind::StonePickaxe).is_ok() || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem();
     }
     else if BlockKind::from(before).to_str().ends_with("_log") || BlockKind::from(before) == BlockKind::CraftingTable { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     face(bot, point).await?;
@@ -793,7 +794,13 @@ pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPo
     let mut put = vec![];
     for at in sides(me, first) { if stuff(bot, at).await? { put.push(at); } }
     let mut shut = true;
-    for at in &sides(me, first)[..8] { shut &= !block(bot, *at)?.is_collision_shape_empty(); }
+    for at in &sides(me, first)[..8] {
+        let s = block(bot, *at)?;
+        if !s.is_collision_shape_empty() { continue; }
+        shut = false;
+        // 真的發生過：在地獄的緋紅森林差一格圍不起來，不知道是被什麼擋住
+        println!("        還差 {} {} {}，那格是 {}", at.x, at.y, at.z, BlockKind::from(s));
+    }
     Ok((put, shut))
 }
 /// 一次掉這麼多才是被打。中毒一次只掉 1 滴，不能因為這樣就跑出去：真的發生過，牆圍好了，自己挖開走出去被打死
@@ -1194,6 +1201,27 @@ async fn roast(bot: &Client, w: &World, at: BlockPos, from: Kinds, done: Kinds, 
     if got > 0 { Ok(got) } else if safe { Err(if lit { "燒好的東西沒進背包" } else { "燃料不夠" }.into()) } else { Err("有怪物，先不燒".into()) }
 }
 
+/// 不等的燒法：把燒好的拿出來，裡面空了就再放 n 個和 fuel 個煤。回傳裡面現在還有幾個在燒
+pub async fn bake(bot: &Client, at: BlockPos, what: ItemKind, n: i32, fuel: i32) -> Try<i32> {
+    face(bot, aim(bot, at, false)?.ok_or("點不到熔爐")?).await?;
+    let furnace = bot.open_container_at_with_timeout_ticks(at, Some(40)).await?;
+    if furnace.kind()? != Some(MenuKind::Furnace) { return Err("那不是熔爐".into()); }
+    bot.wait_ticks(5).await; // 等裡面的東西送過來
+    let held = |i: usize| furnace.menu().map(|m| m.slot(i).map_or(0, |s| s.count()));
+    if held(Menu::FURNACE_RESULT_SLOT)? > 0 { furnace.shift_click(Menu::FURNACE_RESULT_SLOT); bot.wait_ticks(3).await; }
+    if held(Menu::FURNACE_INGREDIENT_SLOT)? == 0 && n > 0 {
+        put(&furnace, what, Menu::FURNACE_INGREDIENT_SLOT, n)?;
+        bot.wait_ticks(1).await;
+        let more = fuel - held(Menu::FURNACE_FUEL_SLOT)?;
+        if more > 0 { put(&furnace, items::COALS, Menu::FURNACE_FUEL_SLOT, more)?; }
+        bot.wait_ticks(3).await;
+    }
+    let left = held(Menu::FURNACE_INGREDIENT_SLOT)?;
+    furnace.close();
+    bot.wait_ticks(5).await;
+    Ok(left)
+}
+
 /// 燒一個鐵錠，要等 10 秒
 async fn smelt(bot: &Client, at: BlockPos) -> Try {
     let ingot: Kinds = ItemKind::IronIngot.into();
@@ -1498,7 +1526,7 @@ pub mod tests {
         // 真的發生過：36 格全滿，木板做不出來
         let mut bag = vec![(Andesite, 64), (Andesite, 22), (Granite, 60), (Diamond, 64), (IronIngot, 64), (WheatSeeds, 6), (Beef, 2), (IronSword, 1), (Bucket, 1), (StonePickaxe, 1), (OakLog, 3), (GrayConcrete, 1), (Dirt, 5)];
         bag.extend([(Cobblestone, 64); 4]);
-        let junk = |bag: &[(ItemKind, i32)], named: bool| rubbish(&bag.iter().map(|&(k, n)| (k, n, named)).collect::<Vec<_>>());
+        let junk = |bag: &[(ItemKind, i32)], named: bool| rubbish(&bag.iter().map(|&(k, n)| (k, n, named)).collect::<Vec<_>>(), &[]);
         assert_eq!(junk(&bag, false), [1, 2, 15, 16], "安山岩留一組鋪路");
         // 伺服器的特殊素材是用打火石、羽毛、腐肉當外觀，只看種類會丟掉
         assert!(junk(&bag, true).is_empty() && junk(&[(Feather, 3), (RottenFlesh, 2), (Sand, 1)], true).is_empty());
