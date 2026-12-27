@@ -142,12 +142,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut course = crate::nether::Course::new(rng.below(360) as f64);
     let mut miner = crate::nether::Miner::new(rng.below(4) as usize);
     let mut scout = crate::nether::Scout::load(); // 順便留意岩漿在哪裡
-    let here = bot.world_name()?; // 家在哪個世界
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
         // 家旁邊有點著的傳送門，被怪物撞進去就會到地獄
-        if bot.world_name()? != here {
-            println!("[{}] 第 {} 步  跑到別的世界了，傳送回家", online(&state.0.lock().unwrap()), step + 1);
+        if crate::hell::inside(bot)? {
+            println!("[{}] 第 {} 步  跑到地獄了，傳送回家", online(&state.0.lock().unwrap()), step + 1);
             crate::hell::recall(bot).await?;
             (roamed, job, no, w.mouth) = (true, None, 0, None);
         }

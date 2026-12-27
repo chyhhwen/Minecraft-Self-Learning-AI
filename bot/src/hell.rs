@@ -4,7 +4,7 @@ use crate::{act::{self, Try}, boxes, build, go, mood, see};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::query::Without;
 use azalea::entity::LocalEntity;
-use azalea::registry::builtin::{BlockKind, ItemKind};
+use azalea::registry::builtin::{BlockKind, EntityKind, ItemKind};
 use azalea::{BlockPos, Vec3, prelude::*};
 use mc_self_learn::world::Block;
 use std::collections::BTreeMap;
@@ -17,14 +17,26 @@ const DEAR: [ItemKind; 5] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::D
 /// 怪物來到幾格內就不看了
 const NEAR: f64 = 12.;
 
+/// 人在地獄嗎
+pub fn inside(bot: &Client) -> azalea::Result<bool> { Ok(bot.world_name()?.to_string().ends_with("the_nether")) }
+
 /// 先把捨不得的東西放在家裡，進地獄看一眼就回來，再把東西拿回身上
 pub async fn trip(bot: &Client) -> Try {
-    let here = bot.world_name()?;
-    let all = build::boxes(bot)?.unwrap_or_default();
+    let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
+    let menu = bot.menu()?;
+    // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
+    let had: Vec<(ItemKind, usize)> = DEAR.iter().map(|&k| (k, menu.player_slots_range().filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k)).count())).filter(|a| a.1 > 0).collect();
     boxes::stow(bot, &all, &DEAR).await?;
-    let did = peek(bot).await;
-    if bot.world_name()? == here && bot.health()? > 0. {
-        for k in DEAR { let k = boxes::name(k); if boxes::holds(&k) > 0 && let Err(e) = boxes::take(bot, &all, &k).await { println!("        {k} 沒拿回來：{e}"); } }
+    let mut did = Err("捨不得的東西箱子放不下，不去了".into());
+    if act::count(bot, &DEAR.to_vec().into())? == 0 { did = peek(bot).await; }
+    // 不管哪裡出錯，人還在地獄就先傳送回來
+    if inside(bot)? { recall(bot).await?; }
+    // 門可能把人送到別的地方，死了會在重生點，先傳送回家再拿。傳不了又離家遠就先不拿
+    go::retreat(bot).await?;
+    let me = see::block_at(bot.position()?);
+    if build::door().is_none_or(|d| (d - me).length_squared() > 48 * 48) { println!("        離家太遠，東西先留在箱子裡"); }
+    else {
+        for (k, n) in had { let k = boxes::name(k); if let Err(e) = boxes::some(bot, &all, &k, n).await { println!("        {k} 沒拿回來：{e}"); } }
         build::leave(bot).await?;
     }
     did
@@ -38,6 +50,7 @@ async fn peek(bot: &Client) -> Try {
     if BlockKind::from(act::block(bot, gate)?) != BlockKind::NetherPortal { return Err("門沒有點著".into()); }
     if !act::menace(bot, act::WARY)?.is_empty() { return Err("附近有精英怪，先不進去".into()); }
     if bot.health()? < *crate::MOST.lock().unwrap() * 0.9 || bot.hunger()?.food < 18 { act::mend(bot).await?; }
+    println!("        從 {} 的 {} {} {} 走進傳送門", bot.world_name()?.to_string(), gate.x, gate.y, gate.z);
     mood::tell(bot, "要進地獄了，好緊張".into());
     act::walk(bot, gate.south(1)).await?;
     if !through(bot, gate, false).await? { act::walk(bot, gate.south(1)).await?; return Err("在門裡站了 20 秒，沒有傳送".into()); }
@@ -71,7 +84,7 @@ async fn back(bot: &Client, hp: f32) -> Try {
     for t in 0..60 {
         if t % 15 == 0 { bot.set_direction(t as f32 * 6., 5.); }
         bot.wait_ticks(1).await;
-        scared |= bot.health()? < hp - 0.5 || !act::menace(bot, act::WARY)?.is_empty() || crate::magic::seen(bot)?.first().is_some_and(|f| f.0 < NEAR);
+        scared |= bot.health()? < hp - 0.5 || piglins(bot)? || !act::menace(bot, act::WARY)?.is_empty() || crate::magic::seen(bot)?.first().is_some_and(|f| f.0 < NEAR);
         if scared && t >= 15 { println!("        有怪物，不看了，血 {:.1}", bot.health()?); break; }
     }
     if !through(bot, into, true).await? { return Err("在門裡站了 20 秒，沒有傳送".into()); }
@@ -87,7 +100,7 @@ async fn through(bot: &Client, into: BlockPos, home: bool) -> Try<bool> {
     while begin.elapsed() < Duration::from_secs(20) {
         // 走到一半就被送走的話，會說被推開了，不用管
         if bot.position().is_ok_and(|p| see::block_at(p) != into) { let _ = act::walk(bot, into).await; }
-        if bot.world_name().is_ok_and(|w| w != here) { bot.walk(azalea::WalkDirection::None); return arrive(bot).await.map(|_| true); }
+        if bot.world_name().is_ok_and(|w| w != here) { bot.walk(azalea::WalkDirection::None); bot.set_jumping(false); return arrive(bot).await.map(|_| true); }
         if bot.health().is_ok_and(|h| h <= 0.) { return Err("死了".into()); }
         if home && begin.elapsed().as_secs() >= asked { asked += 3; bot.chat("/home estate"); }
         bot.wait_ticks(1).await;
@@ -121,6 +134,12 @@ pub async fn recall(bot: &Client) -> Try {
         if bot.health().is_ok_and(|h| h <= 0.) { return Err("死了".into()); }
     }
     Err("傳送不回家".into())
+}
+
+/// 旁邊有野豬人。沒穿金裝牠們就會打人，在主世界才不用理
+fn piglins(bot: &Client) -> azalea::Result<bool> {
+    let me = bot.position()?;
+    Ok(see::near::<Without<LocalEntity>>(bot)?.iter().any(|e| e.kind().is_ok_and(|k| k == EntityKind::Piglin) && e.position().is_ok_and(|p| p.distance_to(me) < 16.)))
 }
 
 /// 會燒到人的

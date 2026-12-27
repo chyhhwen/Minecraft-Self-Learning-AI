@@ -98,7 +98,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "most": *crate::MOST.lock().unwrap(), "mana": mana, "home": home, "food": bot.hunger()?.food, "skin": skin,
-        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "plans": plans, "burning": crate::nether::burning(bot), "hell": bot.world_name()?.to_string().ends_with("the_nether"), "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
+        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "plans": plans, "burning": crate::nether::burning(bot), "hell": crate::hell::inside(bot)?, "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
         "todo": GOAL_NAMES.iter().zip(goals).filter(|g| !g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
