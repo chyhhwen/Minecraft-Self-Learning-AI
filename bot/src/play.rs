@@ -89,6 +89,8 @@ pub fn end(log: &mut Log, why: &str) {
     if log.over { return; }
     log.over = true;
     log.doing = format!("這場結束（{why}）");
+    crate::trace::mark(&format!("這場結束：{why}"));
+    crate::trace::make();
     let got: Vec<&str> = (0..GOALS).filter(|&g| log.goals[g]).map(|g| GOAL_NAMES[g]).collect();
     println!("[{}] 這場結束：{why}，{} 步，里程碑 {}/{GOALS}：{}", online(log), log.steps, got.len(), got.join("、"));
     for (a, (n, real, mini)) in log.spent.iter().enumerate().filter(|s| s.1.0 > 0) {
@@ -232,7 +234,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             if w.ticks >= HOUR && !judged {
                 judged = true;
                 let lacks = act::lacks(bot)?;
-                println!("[{}] 成績：活著滿 1 小時，{}", online(&log), if lacks.is_empty() { "裝備齊，過關".into() } else { format!("還缺 {}", lacks.iter().map(|l| l.0.to_str().trim_start_matches("minecraft:")).collect::<Vec<_>>().join("、")) });
+                let score = format!("成績：活著滿 1 小時，{}", if lacks.is_empty() { "裝備齊，過關".into() } else { format!("還缺 {}", lacks.iter().map(|l| l.0.to_str().trim_start_matches("minecraft:")).collect::<Vec<_>>().join("、")) });
+                println!("[{}] {score}", online(&log));
+                crate::trace::mark(&score);
             }
             if w.ticks >= most() { break; }
             (w.goals, log.steps) = (log.goals, step + 1);

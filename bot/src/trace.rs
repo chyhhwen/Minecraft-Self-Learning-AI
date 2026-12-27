@@ -1,0 +1,92 @@
+//! 真伺服器的重播：每 2 秒記一筆她在哪裡、血量、在做什麼，存在 docs/games/，一場一個檔。
+//! docs/ 會放上 GitHub Pages，網頁是 docs/index.html。每一行都是 L("…")，網頁才能直接載入，用檔案開也行
+use crate::{State, build, hell, home, mood, see};
+use azalea::prelude::*;
+use std::{fs, io::Write, path::PathBuf, sync::Mutex, time::{Duration, Instant, SystemTime}};
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/games");
+/// 有哪幾場，網頁先讀這個
+const LIST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/list.js");
+/// 這場的檔案，和什麼時候開始的
+static NOW: Mutex<Option<(PathBuf, Instant)>> = Mutex::new(None);
+
+#[derive(Clone, PartialEq, Default)]
+struct Spot { at: [i32; 3], hp: String, food: u32, hell: bool, doing: String, mind: String }
+/// 一行：秒數、座標、血、飽食、是不是在地獄、在做什麼、OS。後兩個跟上一筆一樣就留空，檔案才不會太大
+fn line(t: u64, old: &Spot, new: &Spot) -> String {
+    let clean = |old: &str, new: &str| if old == new { String::new() } else { new.replace(['\t', '\n', '\r'], " ") };
+    format!("{t}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", new.at[0], new.at[1], new.at[2], new.hp, new.food, new.hell as u8, clean(&old.doing, &new.doing), clean(&old.mind, &new.mind))
+}
+fn wrap(s: &str) -> String { format!("L({})\n", serde_json::json!(s.trim_end_matches('\n'))) }
+fn unwrap(l: &str) -> Option<String> { serde_json::from_str(l.strip_prefix("L(")?.strip_suffix(')')?).ok() }
+fn add(s: &str) {
+    let now = NOW.lock().unwrap();
+    let Some((file, _)) = &*now else { return };
+    if let Err(e) = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| f.write_all(wrap(s).as_bytes())) { println!("        重播記不下來：{e}"); }
+}
+/// 特別的事，例如成績和這場怎麼結束的
+pub fn mark(what: &str) {
+    let Some(t) = NOW.lock().unwrap().as_ref().map(|n| n.1.elapsed().as_secs()) else { return };
+    add(&format!("!\t{t}\t{what}\n"));
+}
+
+/// 從進伺服器開始記，一直記到離線。trip 是有特別要做的事，不是自己玩
+pub async fn record(bot: Client, state: State, trip: Option<&'static str>) {
+    let start = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let file = PathBuf::from(DIR).join(format!("{start}.js"));
+    if let Err(e) = fs::create_dir_all(DIR).and_then(|_| fs::write(&file, wrap(&format!("# {start}")))) { return println!("重播記不了：{e}"); }
+    *NOW.lock().unwrap() = Some((file, Instant::now()));
+    make();
+    let (mut old, begun) = (Spot::default(), Instant::now());
+    for n in 1u32.. {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let doing = trip.map_or_else(|| state.0.lock().unwrap().doing.clone(), |t| t.into());
+        if let Ok(new) = spot(&bot, doing) && new != old { add(&line(begun.elapsed().as_secs(), &old, &new)); old = new; }
+        if n.is_multiple_of(150) { let _ = tokio::task::spawn_blocking(make).await; }
+    }
+}
+fn spot(bot: &Client, doing: String) -> azalea::Result<Spot> {
+    let p = see::block_at(bot.position()?);
+    Ok(Spot { at: [p.x, p.y, p.z], hp: format!("{:.1}", bot.health()?), food: bot.hunger()?.food, hell: hell::inside(bot)?, doing, mind: mood::MIND.lock().unwrap().clone() })
+}
+
+/// 重新整理有哪幾場
+pub fn make() { if let Err(e) = write() { println!("        重播的清單沒做成：{e}"); } }
+fn write() -> std::io::Result<()> {
+    let mut all: Vec<PathBuf> = fs::read_dir(DIR)?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "js")).collect();
+    all.sort();
+    let mut games = vec![];
+    for f in all.iter().rev() { games.extend(brief(&String::from_utf8_lossy(&fs::read(f)?))); }
+    let home = build::door().or(home::load().map(|h| h.0)).map(|p| [p.x, p.y, p.z]);
+    fs::write(format!("{LIST}.new"), format!("LIST({})\n", serde_json::json!({ "games": games, "home": home })).replace("},{", "},\n{"))?;
+    fs::rename(format!("{LIST}.new"), LIST)
+}
+/// 一場的開始時間、幾秒、結果。還沒動過的不算
+fn brief(s: &str) -> Option<serde_json::Value> {
+    let rows: Vec<String> = s.lines().filter_map(unwrap).collect();
+    let start: u64 = rows.first()?.strip_prefix("# ")?.parse().ok()?;
+    let marks: Vec<&str> = rows.iter().filter(|r| r.starts_with('!')).filter_map(|r| r.split('\t').nth(2)).collect();
+    let secs = rows.iter().filter_map(|r| r.trim_start_matches("!\t").split('\t').next()?.parse::<u64>().ok()).max()?;
+    (rows.len() - marks.len() > 2).then(|| serde_json::json!({ "start": start, "secs": secs, "marks": marks }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// 一樣的字不重複寫，換行不會把一筆拆成兩筆
+    #[test]
+    fn one_line_each() {
+        let a = Spot { at: [-294, 64, -38], hp: "31.0".into(), food: 20, hell: false, doing: "回家一趟".into(), mind: "好累\n\t喔".into() };
+        assert_eq!(line(2, &Spot::default(), &a), "2\t-294\t64\t-38\t31.0\t20\t0\t回家一趟\t好累  喔\n");
+        assert_eq!(line(4, &a, &Spot { hell: true, ..a.clone() }), "4\t-294\t64\t-38\t31.0\t20\t1\t\t\n");
+    }
+    /// 寫進去的讀得回來，引號也不會壞掉。只有開頭的不列出來
+    #[test]
+    fn lists_what_was_written() {
+        let odd = "說 \"嗨\" \\ </script>";
+        assert_eq!(unwrap(wrap(&format!("{odd}\n")).trim_end()).unwrap(), odd);
+        let all: String = ["# 100", "2\t0\t64\t0\t20\t20\t0\t走路\t", "4\t1\t64\t0\t20\t20\t0\t\t", "!\t9\t這場結束：死了"].map(wrap).concat();
+        assert_eq!(brief(&all).unwrap(), serde_json::json!({ "start": 100, "secs": 9, "marks": ["這場結束：死了"] }));
+        assert!(brief(&wrap("# 100")).is_none());
+    }
+}

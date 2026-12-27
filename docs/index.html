@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>真伺服器重播</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#1b1f1a;color:#e8eadf;font:15px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+main{max-width:1320px;margin:auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;color:#b4bba6;font-weight:600}
+.bar{display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap}
+button,select{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:6px 14px;max-width:100%}
+button:hover{background:#3d4438}button.on{background:#4f6f3a}
+input[type=range]{flex:1;min-width:140px;accent-color:#3987e5}
+#map{width:100%;height:560px;display:block;background:#23281f;border-radius:4px;cursor:grab;touch-action:none}
+.plot{position:relative}.plot canvas{width:100%;height:90px;display:block;cursor:crosshair}
+.tip{position:absolute;top:0;pointer-events:none;background:#0f120e;border:1px solid #525a4b;border-radius:4px;padding:2px 8px;font-size:13px;white-space:nowrap}
+#clock{font-variant-numeric:tabular-nums;white-space:nowrap}
+#doing{font-size:17px;margin:4px 0}#mind{color:#b4bba6;min-height:1.5em;margin:0}
+dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:8px 0}dt{color:#b4bba6}dd{margin:0}
+#events{list-style:none;margin:0;padding:0;max-height:330px;overflow:auto}
+#events button{display:flex;gap:10px;width:100%;text-align:left;background:none;border:0;border-radius:4px;padding:4px 6px}#events button:hover{background:#33392f}
+#events time{color:#b4bba6;font-variant-numeric:tabular-nums}
+small,.note{color:#b4bba6;font-size:13px}
+table{border-collapse:collapse;font-size:13px;width:100%}td,th{text-align:left;padding:3px 10px 3px 0;border-bottom:1px solid #33392f}
+details div{max-height:320px;overflow:auto}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}#map{height:380px}}
+</style></head><body><main>
+<section>
+<div class="bar"><h1>真伺服器重播</h1><select id="game" aria-label="哪一場"></select></div>
+<canvas id="map" role="img" aria-label="走過的路線，上面是北"></canvas>
+<div class="bar"><button id="play">播放</button><input id="t" type="range" min="0" value="0" aria-label="時間"><span id="clock"></span>
+<select id="speed" aria-label="速度"><option value="10">10 倍</option><option value="60" selected>60 倍</option><option value="300">300 倍</option></select>
+<button id="follow">跟著她</button><button id="fit">看整場</button></div>
+<p class="note">白點是她，藍線是走過的路，灰線是之後會走的，虛線是傳送。拖曳移動地圖，滾輪放大縮小。沒有記地形，所以只有路線。</p>
+<h2>血量</h2><div class="plot"><canvas id="hp"></canvas><div class="tip" hidden></div></div>
+<h2>高度（海平面 63）</h2><div class="plot"><canvas id="high"></canvas><div class="tip" hidden></div></div>
+<details><summary>用表格看（每分鐘一筆）</summary><div><table id="table"></table></div></details>
+</section>
+<aside><p id="doing"></p><p id="mind"></p><dl id="stat"></dl><h2>發生的事（點了跳過去）</h2><ul id="events"></ul></aside>
+</main><script>
+let D;const $=i=>document.getElementById(i),BLUE='#3987e5',INK='#e8eadf',DIM='#b4bba6',LINE='#33392f',BAD='#dc3c3d';
+const two=n=>String(n).padStart(2,'0'),clock=s=>`${s>=3600?(s/3600|0)+':':''}${two((s/60|0)%60)}:${two(s%60|0)}`;
+const safe=s=>s.replace(/[&<>"]/g,c=>`&#${c.charCodeAt()};`);
+// 一筆：t 秒數、x y z、hp、food、hell、doing、mind、jump 是傳送過來的
+function parse(lines){const P=[],marks=[];let start=0,o=null;
+ for(const l of lines){const w=l.split('\t');
+  if(l[0]==='#')start=+l.slice(2);
+  else if(w[0]==='!')marks.push({t:+w[1],what:w[2]});
+  else if(w.length>8){const p={t:+w[0],x:+w[1],y:+w[2],z:+w[3],hp:+w[4],food:w[5]===''?(o?.food??null):+w[5],hell:w[6]==='1',doing:w[7]||o?.doing||'',mind:w[8]||o?.mind||''};
+   const far=o?Math.hypot(p.x-o.x,p.z-o.z):0;
+   // 舊紀錄兩筆隔很久，回家或逃跑時一下子差很遠就是傳送
+   p.jump=!!o&&(p.hell!==o.hell||far>10*(p.t-o.t)+14||far>40&&/回家|逃離/.test(o.doing));P.push(p);o=p}}
+ return{start,P,marks,end:Math.max(P.at(-1)?.t??0,marks.at(-1)?.t??0)}}
+const result=k=>{const s=k.find(m=>m.startsWith('成績')),e=k.find(m=>m.startsWith('這場結束'));
+ return[s&&(s.includes('過關')?'過關':'滿 1 小時，沒過關'),e&&e.replace('這場結束：','')].filter(Boolean).join('，')||'沒有寫結果'};
+let g=null,now=0,on=false,follow=false,last=0,view={x:0,z:0,k:1};
+const at=t=>{let a=0,b=g.P.length-1;while(a<b){const m=a+b+1>>1;g.P[m].t<=t?a=m:b=m-1}return a};
+// 事情：成績和結束、躲怪物、血很少。連在一起的合成一件
+function events(){const E=g.marks.map(m=>({...m}));let was=-99,low=false;
+ for(const p of g.P){const d=/^(保命|逃離)/.test(p.doing);if(d){if(p.t-was>20)E.push({t:p.t,what:p.doing.replace('保命：','')});was=p.t}
+  const l=p.hp<=8;if(l&&!low)E.push({t:p.t,what:`血只剩 ${p.hp}`,bad:true});low=l}
+ g.P.forEach((p,i)=>{if(p.hell&&!g.P[i-1]?.hell)E.push({t:p.t,what:'進地獄'});if(!p.hell&&g.P[i-1]?.hell)E.push({t:p.t,what:'從地獄回來'})});
+ return E.sort((a,b)=>a.t-b.t)}
+function size(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;if(c.width!==Math.round(r.width*d)||c.height!==Math.round(r.height*d)){c.width=Math.round(r.width*d);c.height=Math.round(r.height*d)}const x=c.getContext('2d');x.setTransform(d,0,0,d,0,0);x.clearRect(0,0,r.width,r.height);x.font='12px system-ui,"Microsoft JhengHei",sans-serif';return[x,r.width,r.height]}
+function fit(){const world=g.P[at(now)].hell,q=g.P.filter(p=>p.hell===world),X=q.map(p=>p.x),Z=q.map(p=>p.z),r=$('map').getBoundingClientRect();
+ const a=Math.min(...X),b=Math.max(...X),c=Math.min(...Z),d=Math.max(...Z);view={x:(a+b)/2,z:(c+d)/2,k:Math.min(12,(r.width-80)/(b-a+1),(r.height-80)/(d-c+1))}}
+function map(i){const[x,W,H]=size($('map')),p=g.P[i];if(follow){view.x=p.x;view.z=p.z}
+ const sx=v=>(v-view.x)*view.k+W/2,sz=v=>(v-view.z)*view.k+H/2;
+ const step=[10,20,50,100,200,500,1000,2000,5000].find(s=>s*view.k>=80)??10000;
+ x.lineWidth=1;x.strokeStyle=LINE;x.fillStyle=DIM;
+ for(let v=Math.ceil((view.x-W/2/view.k)/step)*step;sx(v)<W;v+=step){x.beginPath();x.moveTo(sx(v),0);x.lineTo(sx(v),H);x.stroke();x.fillText(v,sx(v)+4,H-6)}
+ for(let v=Math.ceil((view.z-H/2/view.k)/step)*step;sz(v)<H;v+=step){x.beginPath();x.moveTo(0,sz(v));x.lineTo(W,sz(v));x.stroke();if(sz(v)>30&&sz(v)<H-24)x.fillText(v,4,sz(v)-4)}
+ const path=(from,to,color,wide)=>{for(const jump of[false,true]){x.beginPath();x.strokeStyle=color;x.lineWidth=jump?1:wide;x.setLineDash(jump?[4,5]:[]);x.lineJoin='round';
+  for(let n=from+1;n<=to;n++){const a=g.P[n-1],b=g.P[n];if(a.hell!==p.hell||b.hell!==p.hell||b.jump!==jump)continue;x.moveTo(sx(a.x),sz(a.z));x.lineTo(sx(b.x),sz(b.z))}x.stroke()}x.setLineDash([])};
+ path(i,g.P.length-1,'#5d6656',1.5);path(0,i,BLUE,2);
+ const word=(s,a,b)=>{x.textAlign=a>W-110?'right':'left';const d=a>W-110?-10:10;x.lineWidth=3;x.strokeStyle='#23281f';x.strokeText(s,a+d,b+4);x.fillStyle=INK;x.fillText(s,a+d,b+4);x.textAlign='left'};
+ if(D.home&&!p.hell){const a=sx(D.home[0]),b=sz(D.home[2]);x.fillStyle=INK;x.fillRect(a-5,b-3,10,8);x.beginPath();x.moveTo(a-8,b-3);x.lineTo(a,b-10);x.lineTo(a+8,b-3);x.fill();word('現在的家',a,b)}
+ const e=g.marks.find(m=>/死了/.test(m.what)),z=g.P.at(-1);
+ if(e&&z.hell===p.hell){const a=sx(z.x),b=sz(z.z);x.strokeStyle=BAD;x.lineWidth=3;x.beginPath();x.moveTo(a-6,b-6);x.lineTo(a+6,b+6);x.moveTo(a+6,b-6);x.lineTo(a-6,b+6);x.stroke();word(e.t-z.t>5?'最後記到這裡，之後死了':'死在這裡',a,b+14)}
+ const a=sx(p.x),b=sz(p.z);x.beginPath();x.arc(a,b,8,0,7);x.fillStyle='#23281f';x.fill();x.beginPath();x.arc(a,b,6,0,7);x.fillStyle=INK;x.fill();
+ x.fillStyle=DIM;x.fillText(p.hell?'地獄　上面是北':'上面是北',8,18)}
+const EDGE=34;
+function plot(id,key,min,max){const[x,W,H]=size($(id)),X=t=>EDGE+t/(g.end||1)*(W-EDGE-8),Y=v=>H-16-(v-min)/(max-min||1)*(H-26);
+ x.lineWidth=1;x.strokeStyle=LINE;x.fillStyle=DIM;for(const v of[min,max]){x.beginPath();x.moveTo(EDGE,Y(v));x.lineTo(W-8,Y(v));x.stroke();x.textAlign='right';x.fillText(v,EDGE-6,Y(v)+4)}
+ x.textAlign='left';x.fillText('0 分',EDGE,H-2);x.textAlign='right';x.fillText(Math.round(g.end/60)+' 分',W-8,H-2);x.textAlign='left';
+ x.beginPath();x.strokeStyle=BLUE;x.lineWidth=2;x.lineJoin='round';g.P.forEach((p,n)=>{if(n)x.lineTo(X(p.t),Y(g.P[n-1][key]));x[n?'lineTo':'moveTo'](X(p.t),Y(p[key]))});x.stroke();
+ x.strokeStyle=INK;x.lineWidth=1;x.beginPath();x.moveTo(X(now),4);x.lineTo(X(now),H-16);x.stroke()}
+let lim;
+function draw(){if(!g)return;const i=at(now),p=g.P[i];map(i);plot('hp','hp',0,lim.hp);plot('high','y',lim.low,lim.high);
+ $('t').value=now;$('clock').textContent=`${clock(now)} / ${clock(g.end)}`;$('doing').textContent=p.doing||'—';$('mind').textContent=p.mind?`「${p.mind}」`:'';
+ $('stat').innerHTML=`<dt>血量</dt><dd>${p.hp}</dd><dt>飽食</dt><dd>${p.food===null?'這時沒記':p.food+' / 20'}</dd><dt>座標</dt><dd>${p.x} / ${p.y} / ${p.z}</dd><dt>這場結果</dt><dd>${safe(result(g.marks.map(m=>m.what)))}</dd>`;
+ $('follow').className=follow?'on':'';$('play').textContent=on?'暫停':'播放'}
+function show(){now=0;on=false;$('t').max=g.end;const Y=g.P.map(p=>p.y);lim={hp:Math.max(20,Math.ceil(Math.max(...g.P.map(p=>p.hp)))),low:Math.min(...Y,60),high:Math.max(...Y,70)};fit();
+ const E=events();$('events').innerHTML=E.map(e=>`<li><button data-t="${e.t}"><time>${clock(e.t)}</time><span>${e.bad?'⚠ ':''}${safe(e.what)}</span></button></li>`).join('')||'<li class="note">這場沒有特別的事</li>';
+ $('table').innerHTML='<tr><th>時間</th><th>座標</th><th>血量</th><th>飽食</th><th>在做什麼</th></tr>'+Array.from({length:Math.floor(g.end/60)+1},(_,m)=>{const p=g.P[at(m*60)];return`<tr><td>${clock(m*60)}</td><td>${p.x} ${p.y} ${p.z}</td><td>${p.hp}</td><td>${p.food??'—'}</td><td>${safe(p.doing)}</td></tr>`}).join('');draw()}
+// 讀一個檔。用 script 載入，直接點開檔案也能看
+const load=(src,then)=>{const s=document.createElement('script');s.src=src;s.onload=()=>{s.remove();then()};s.onerror=()=>{s.remove();$('doing').textContent='讀不到 '+src};document.head.append(s)};
+let rows=[],turn=0;window.L=l=>rows.push(l);window.LIST=d=>D=d;
+function pick(n){$('game').value=n;const my=++turn;rows=[];const mine=rows;on=false;load('games/'+D.games[n].start+'.js?'+D.games[n].secs,()=>{if(my!==turn)return;const p=parse(mine);if(p.P.length<2)return;g=p;show()})}
+$('game').onchange=e=>pick(+e.target.value);
+$('t').oninput=e=>{now=+e.target.value;on=false;draw()};
+$('play').onclick=()=>{if(!on&&now>=g.end)now=0;on=!on;draw()};
+$('follow').onclick=()=>{follow=!follow;if(follow)view.k=Math.max(view.k,3);draw()};
+$('fit').onclick=()=>{follow=false;fit();draw()};
+$('events').onclick=e=>{const b=e.target.closest('button');if(b){now=+b.dataset.t;on=false;draw()}};
+const m=$('map');let drag=null;
+m.onpointerdown=e=>{drag=[e.clientX,e.clientY];m.setPointerCapture(e.pointerId)};m.onpointerup=()=>drag=null;
+m.onpointermove=e=>{if(!drag)return;follow=false;view.x-=(e.clientX-drag[0])/view.k;view.z-=(e.clientY-drag[1])/view.k;drag=[e.clientX,e.clientY];draw()};
+m.addEventListener('wheel',e=>{e.preventDefault();const r=m.getBoundingClientRect(),a=e.clientX-r.left-r.width/2,b=e.clientY-r.top-r.height/2,k=Math.min(40,Math.max(.05,view.k*Math.exp(-e.deltaY*.0015)));if(!follow){view.x+=a/view.k-a/k;view.z+=b/view.k-b/k}view.k=k;draw()},{passive:false});
+for(const[id,name,key]of[['hp','血量','hp'],['high','高度','y']]){const c=$(id),tip=c.nextElementSibling,time=e=>{const r=c.getBoundingClientRect();return Math.max(0,Math.min(g.end,(e.clientX-r.left-EDGE)/(r.width-EDGE-8)*g.end))};
+ c.onpointermove=e=>{const t=time(e),r=c.getBoundingClientRect(),a=e.clientX-r.left;tip.hidden=false;tip.textContent=`${clock(t)}　${name} ${g.P[at(t)][key]}`;tip.style.left=Math.max(0,Math.min(a+12,r.width-150))+'px'};c.onpointerleave=()=>tip.hidden=true;c.onclick=e=>{now=time(e);on=false;draw()}}
+addEventListener('resize',draw);
+function loop(t){const dt=Math.min(t-last,100);last=t;if(on){now=Math.min(g.end,now+dt/1000*+$('speed').value);if(now>=g.end)on=false;draw()}requestAnimationFrame(loop)}
+load('list.js?'+Date.now(),()=>{if(!D?.games.length)return $('doing').textContent='還沒有紀錄';
+ $('game').innerHTML=D.games.map((g,i)=>{const d=new Date(g.start*1000);return`<option value="${i}">${d.getMonth()+1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}　${Math.round(g.secs/60)} 分鐘　${safe(result(g.marks))}</option>`}).join('');
+ pick(0);requestAnimationFrame(loop)});
+</script></body></html>

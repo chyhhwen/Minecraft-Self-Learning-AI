@@ -28,6 +28,7 @@ mod reclaim;
 mod scenes;
 mod see;
 mod swim;
+mod trace;
 mod trek;
 mod web;
 
@@ -70,6 +71,8 @@ struct Log {
 
 #[tokio::main]
 async fn main() {
+    // 只重做真伺服器的重播網頁，不進伺服器
+    if std::env::args().nth(1).as_deref() == Some("replay") { return trace::make(); }
     // 自己的程式出錯就直接離線，不然角色會呆站在原地被打
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |why| {
@@ -151,6 +154,8 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.doing = "站著".into();
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
+                let rods = std::env::args().any(|a| a.starts_with("rods:"));
+                if playing() || rods { tokio::spawn(trace::record(bot.clone(), state.clone(), rods.then_some("去地獄找堡壘"))); }
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
                 else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }
                 else if let Some((to, really)) = going() { tokio::spawn(go::go(bot, state.clone(), to, really)); }

@@ -73,7 +73,8 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
         Some(w.view().iter().map(|k| format!("{k:x}")).collect())
     } else { None };
     // 養了什麼、進地獄還差什麼，變得慢，跟四周的格子一起送
-    let plans = if map { Some(json!({ "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)? })) } else { None };
+    let plans = if map { Some(json!({ "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)?, "left": crate::reclaim::left(), "fort": crate::blaze::found(),
+        "rods": crate::act::count(bot, &azalea::registry::builtin::ItemKind::BlazeRod.into())? + crate::boxes::holds("blaze_rod") })) } else { None };
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {
         // 一次全部拿，不要一樣一樣拿：手上同時有兩個讀取鎖就可能卡死

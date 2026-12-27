@@ -19,6 +19,8 @@ fn read(s: &str) -> Vec<BlockPos> {
     all
 }
 fn load() -> Vec<BlockPos> { read(&std::fs::read_to_string(FILE).unwrap_or_default()) }
+/// 還有幾個沒收回來
+pub fn left() -> usize { load().len() }
 fn save(all: &[BlockPos]) { if let Err(e) = std::fs::write(FILE, all.iter().map(|p| format!("{} {} {}\n", p.x, p.y, p.z)).collect::<String>()) { println!("        放過的位置記不下來：{e}"); } }
 /// 剛放了一個
 pub fn note(p: BlockPos) { let mut all = load(); all.push(p); save(&all); }
@@ -60,6 +62,11 @@ pub async fn sweep(bot: &Client, fence: &Fence, reach: i32, fire: bool) -> Try<b
 }
 async fn take(bot: &Client, fence: &Fence, p: BlockPos, k: ItemKind) -> Try {
     if act::aim(bot, p, false)?.is_none() { go::hop_by(bot, fence, p, 40, 2).await?; }
+    // 到了旁邊還是被擋住，就換四邊和上面試試。真的發生過：中間隔著籬笆，5 個都收不到
+    for q in [p.north(1), p.south(1), p.east(1), p.west(1), p.up(1)] {
+        if act::aim(bot, p, false)?.is_some() { break; }
+        let _ = go::hop_by(bot, fence, q, 40, 0).await;
+    }
     act::halt(bot, see::block_at(bot.position()?)).await?;
     let had = act::count(bot, &k.into())?;
     act::break_block(bot, p).await?;

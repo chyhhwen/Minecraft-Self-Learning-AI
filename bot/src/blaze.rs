@@ -35,6 +35,9 @@ fn here(bot: &Client) -> azalea::Result<BlockPos> { Ok(see::block_at(bot.positio
 fn chunks(bot: &Client) -> azalea::Result<ChunkStorage> { Ok(bot.world()?.read().chunks.clone()) }
 fn most() -> f32 { *crate::MOST.lock().unwrap() }
 
+/// 找到過地獄堡壘嗎
+pub fn found() -> bool { Notes::load().fort.is_some() }
+
 /// 記得的事：看過的區塊、要塞上看過的落腳處、走過的地方
 #[derive(Default)]
 struct Notes { seen: HashSet<(i32, i32)>, fort: Option<BlockPos>, tops: Vec<BlockPos>, been: Vec<BlockPos> }
