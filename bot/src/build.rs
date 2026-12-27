@@ -222,7 +222,10 @@ fn stoop(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockP
     };
     let ways = [out, (out.1, out.0), (-out.1, -out.0)];
     // 有一邊本來就走得通就不用挖
-    ways.into_iter().filter_map(side).min_by_key(|a| a.len()).unwrap_or_default().into_iter().map(|(a, b, c)| from + BlockPos::new(a, b, c)).collect()
+    let dig: Vec<BlockPos> = ways.into_iter().filter_map(side).min_by_key(|a| a.len()).unwrap_or_default().into_iter().map(|(a, b, c)| from + BlockPos::new(a, b, c)).collect();
+    // 上面長著小麥的話先割掉。真的發生過：小麥擋住視線，看不到底下的田土，門口一直挖不開
+    let crops: Vec<BlockPos> = dig.iter().map(|p| p.up(1)).filter(|p| at(*p).is_some_and(|s| BlockKind::from(s) == BlockKind::Wheat)).collect();
+    crops.into_iter().chain(dig).collect()
 }
 /// 蓋在水上的話，水的源頭在哪裡。本來就要有水的不算
 fn springs(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockPos) -> Vec<BlockPos> {
@@ -257,6 +260,8 @@ async fn drain(bot: &Client, fence: &Fence, w: BlockPos) -> Try<bool> {
     Err("水沒撈起來".into())
 }
 fn springs_at(bot: &Client, w: BlockPos) -> azalea::Result<bool> { Ok(BlockKind::from(act::block(bot, w)?) == BlockKind::Water && act::block(bot, w)?.to_trait().property_map().get("level").is_some_and(|l| *l == "0")) }
+/// 拿掉已經蓋了房子的田
+pub fn unbury(farms: &mut Vec<crate::farm::Farm>) { if let Some(site) = Site::load() { let plan = site.draft(); farms.retain(|f| !buried(&plan, site.from, f)); } }
 /// 這塊田被設計圖上的東西壓住了嗎
 fn buried(plan: &Draft, from: BlockPos, f: &crate::farm::Farm) -> bool {
     f.plots().into_iter().flat_map(|p| [p, p.down(1)]).any(|p| { let c = p - from; plan.get(&(c.x, c.y, c.z)).is_some_and(|w| !matches!(kind(w), "wheat" | "farmland" | "water")) })
@@ -815,17 +820,14 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
     let plan = site.draft();
     let from = site.from;
-    let mut farms = crate::farm::load();
-    let had = farms.len();
-    farms.retain(|f| !buried(&plan, from, f));
-    if farms.len() < had { println!("        有 {} 塊舊田在房子底下，不要了", had - farms.len()); crate::farm::save(&farms); }
+    let farms = crate::farm::load();
     let fence = Fence { lit: crate::light::load(), farms, ..Default::default() };
     // 趁還在工作台旁邊，先做一個空水桶
     let sunk = { let world = bot.world()?; let world = world.read(); !springs(|p| world.get_block_state(p), &plan, from).is_empty() };
     if sunk && act::count(bot, &ItemKind::Bucket.into())? == 0 && act::count(bot, &ItemKind::IronIngot.into())? >= 3 && let Err(e) = make(bot, "bucket", 1).await { println!("        空水桶沒做成：{e}"); }
     let begin = std::time::Instant::now();
     let want = |p: BlockPos| wanted(&plan, from, p).to_string();
-    let (mut tried, mut drains) = (-1, 0); // 做到第幾件的時候試過撈水、撈了幾次
+    let (mut tried, mut drains) = (None, 0); // 做到第幾件、人在哪一邊的時候試過撈水，和撈了幾次
     // 在屋子裡面嗎，在外圍籬笆裡面嗎
     let (t, fenced) = (Taste::new(site.seed, site.east), !posterns().is_empty());
     let side = |p: BlockPos| { let d = p - from; let d = (d.x, d.y, d.z); (estate::indoors(&t, d), fenced && estate::enclosed(d)) };
@@ -850,8 +852,9 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         };
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
         if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪，先不蓋了，做了 {did} 件"); return Ok(total); }
-        if sunk && did != tried && drains < 6 {
-            tried = did;
+        // 真的發生過：在屋子裡試過一次走不到，出了門也沒有再試
+        if sunk && tried != Some((did, side(me))) && drains < 6 {
+            tried = Some((did, side(me)));
             let w = { let world = bot.world()?; let world = world.read(); springs(|p| world.get_block_state(p), &plan, from).first().copied() };
             if let Some(w) = w { match drain(bot, &fence, w).await {
                 Ok(true) => { drains += 1; later.clear(); bad.clear(); continue; }
@@ -1121,9 +1124,26 @@ mod tests {
         let mut me = to(n[0], n[1], n[2]);
         let at = |p| chunks.get_block_state(p);
         let real = |p: BlockPos| (p.x + a[0], p.y, p.z + a[2]);
-        let fence = Fence::default();
+        let fence = { let mut farms: Vec<_> = crate::farm::load().into_iter().map(|f| crate::farm::Farm { spot: to(f.spot.x, f.spot.y, f.spot.z), ..f }).collect(); farms.retain(|f| !buried(&plan, from, f)); Fence { farms, ..Default::default() } };
         for &(d, out) in &plan.doors { let s = stoop(at, &plan, from, d, out); if !s.is_empty() { println!("門 {d:?} 外面 {out:?}，要挖 {:?}", s.iter().map(|&p| real(p)).collect::<Vec<_>>()); } }
-        for p in plan.doors.iter().flat_map(|&(d, out)| stoop(at, &plan, from, d, out)).collect::<Vec<_>>() { chunks.set_block_state(p, BlockState::AIR); }
+        // 一步一步挖，站得到又看得到的才算
+        for _ in 0..40 {
+            let at = |p| chunks.get_block_state(p);
+            let left: Vec<(BlockPos, Need)> = plan.doors.iter().flat_map(|&(d, out)| stoop(at, &plan, from, d, out)).map(|p| (p, Need::Clear)).collect();
+            if left.is_empty() { break; }
+            let mut bad: HashSet<(Perch, BlockPos)> = HashSet::new();
+            let p = loop {
+                let p = next(&chunks, &plan, from, me, &left, 4.4, &bad).unwrap_or_else(|_| panic!("沒地方站：{:?}", left.iter().map(|a| real(a.0)).collect::<Vec<_>>()));
+                if crate::go::route(at, &fence, &[], me, p.base, 0).is_some() { break p; }
+                bad.insert(lost(p.base));
+            };
+            me = p.base;
+            let did: Vec<BlockPos> = left.iter().map(|a| a.0).filter(|&t| can(&chunks, p, 4.4, t, Need::Clear, wanted(&plan, from, t)).is_some()).take(1).collect();
+            println!("站 {:?} 高 {}，挖 {:?}", real(p.base), p.high, did.iter().map(|&t| real(t)).collect::<Vec<_>>());
+            for t in did { chunks.set_block_state(t, BlockState::AIR); }
+        }
+        let at = |p| chunks.get_block_state(p);
+        assert!(plan.doors.iter().all(|&(d, out)| stoop(at, &plan, from, d, out).is_empty()), "門口沒挖完");
         for w in springs(at, &plan, from) {
             let path = crate::go::reach(at, &fence, &[], me, w, |p| (p - w).length_squared() < 30 && dips(at, p.center_bottom().up(1.62), w).is_some());
             println!("水在 {:?}，從 {:?} 撈", real(w), path.as_ref().and_then(|p| p.last()).map(|m| real(m.to)));

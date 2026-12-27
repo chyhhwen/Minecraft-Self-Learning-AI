@@ -65,7 +65,8 @@ impl Farm {
     fn far(&self, p: BlockPos) -> i32 { (self.spot.x - p.x).abs().max((self.spot.z - p.z).abs()) }
 }
 
-pub fn load() -> Vec<Farm> { std::fs::read_to_string(FILE).unwrap_or_default().lines().filter_map(parse).collect() }
+/// 後來蓋了房子的地方不算。真的發生過：蓋房子時從檔案拿掉了，種田的又把舊的整份存回來
+pub fn load() -> Vec<Farm> { let mut all: Vec<Farm> = std::fs::read_to_string(FILE).unwrap_or_default().lines().filter_map(parse).collect(); crate::build::unbury(&mut all); all }
 fn parse(line: &str) -> Option<Farm> {
     let n: Vec<i32> = line.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
     let [x, y, z, east] = n[..] else { return None };

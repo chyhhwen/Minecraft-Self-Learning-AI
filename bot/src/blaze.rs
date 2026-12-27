@@ -157,6 +157,8 @@ pub async fn hunt(bot: &Client, goal: Goal, minutes: u64) -> Try {
         if begin.elapsed() > Duration::from_secs(minutes * 60) { break Err("時間到了".to_string()); }
         if trek::blocks(bot)? < BLOCKS { break Err("方塊快用完了".into()); }
         if !act::has_food(bot) { break Err("沒東西吃了".into()); }
+        // 真的發生過：3 把石鎬 10 分鐘就挖斷了，後面都用手挖，一格要 5 秒
+        if act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into())? == 0 { break Err("鎬都挖斷了".into()); }
         if q.fails >= 12 { break Err("一直走不動".into()); }
         match tokio::time::timeout(Duration::from_secs(400), q.turn()).await {
             Ok(Ok(())) => q.fails = 0,

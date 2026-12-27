@@ -1,4 +1,5 @@
-LIST({"games":[{"start":1798413209,"secs":301,"marks":[]},
+LIST({"games":[{"start":1798414180,"secs":608,"marks":["這場結束：死了"]},
+{"start":1798413209,"secs":911,"marks":[]},
 {"start":1798409610,"secs":3578,"marks":[]},
 {"start":1798409364,"secs":224,"marks":["這場結束：斷線"]},
 {"start":1798408637,"secs":437,"marks":[]},

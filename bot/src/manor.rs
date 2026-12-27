@@ -22,6 +22,7 @@ async fn dream(bot: &Client) -> Try {
 pub async fn settle(bot: &Client) -> Try {
     act::unbury(bot).await?;
     build::inspect(bot).await?;
+    if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
     // 缺錢的話，挖回來的先賣掉再放箱子
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }

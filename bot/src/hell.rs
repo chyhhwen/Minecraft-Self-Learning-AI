@@ -12,6 +12,21 @@ use std::time::{Duration, Instant};
 
 /// 地獄那邊的門在哪裡，和走出來站哪一格
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/nether.txt");
+/// 進地獄前放在家裡的東西，一行一種：名字和幾格。拿回來就刪掉
+const STASH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/stash.txt");
+fn stashed(s: &str) -> Vec<(String, usize)> { s.lines().filter_map(|l| { let (k, n) = l.trim().split_once(' ')?; Some((k.to_string(), n.parse().ok()?)) }).collect() }
+/// 站在家裡：上一趟寄放的還沒拿回來，就拿回身上。
+/// 真的發生過：在地獄斷線，重連後鑽石劍和頭盔都還在箱子裡，以為裝備不齊，帶著鐵劍下去挖鐵，被精英怪打死
+pub async fn redeem(bot: &Client) -> Try {
+    let all = stashed(&std::fs::read_to_string(STASH).unwrap_or_default());
+    if all.is_empty() { return Ok(()); }
+    let chests = build::boxes(bot)?.ok_or("沒有箱子")?;
+    println!("        把進地獄前寄放的拿回來：{}", all.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join("、"));
+    let mut lost = vec![];
+    for (k, n) in all { if let Err(e) = boxes::some(bot, &chests, &k, n).await { println!("        {k} 沒拿回來：{e}"); lost.push(format!("{k} {n}\n")); } }
+    if lost.is_empty() { std::fs::remove_file(STASH)?; } else { std::fs::write(STASH, lost.concat())?; }
+    Ok(())
+}
 /// 死在地獄很難撿回來，這些先放在家裡
 const DEAR: [ItemKind; 5] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::DiamondPickaxe, ItemKind::DiamondSword, ItemKind::Mace];
 /// 怪物來到幾格內就不看了
@@ -26,6 +41,7 @@ pub fn shielded(bot: &Client) -> azalea::Result<bool> { Ok(bot.menu()?.slot(azal
 /// 先把捨不得的東西放在家裡，進地獄再回來，再把東西拿回身上。
 /// find 是去找什麼、最多幾分鐘，沒有的話看一眼就回來。找終界傳送門是在主世界走，不進地獄
 pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
+    redeem(bot).await?;
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
@@ -33,6 +49,8 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     // 去久一點的話只帶用得到的，死了才不會全部掉在那裡
     if let Some((goal, _)) = find { for s in &menu.slots()[menu.player_slots_range()] { if s.is_present() && !blaze::kit(s.kind(), goal) && !kinds.contains(&s.kind()) { kinds.push(s.kind()); } } }
     let had: Vec<(ItemKind, usize)> = kinds.iter().map(|&k| (k, menu.player_slots_range().filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k)).count())).filter(|a| a.1 > 0).collect();
+    // 先記下來，中途斷線或死了，下次回家才知道要拿什麼
+    std::fs::write(STASH, had.iter().map(|(k, n)| format!("{} {n}\n", boxes::name(*k))).collect::<String>())?;
     boxes::stow(bot, &all, &kinds).await?;
     let mut did = Err("捨不得的東西箱子放不下，不去了".into());
     if act::count(bot, &DEAR.to_vec().into())? == 0 {
@@ -55,7 +73,7 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     else {
         // 拿到的先收進箱子
         if let Some((what, _)) = find.and_then(|f| f.0.prize()) && let n = act::count(bot, &what.into())? && n > 0 { println!("        帶回 {n} 個{}", find.map_or("", |f| f.0.name())); boxes::stow(bot, &all, &[what]).await?; }
-        for (k, n) in had { let k = boxes::name(k); if let Err(e) = boxes::some(bot, &all, &k, n).await { println!("        {k} 沒拿回來：{e}"); } }
+        redeem(bot).await?;
         build::leave(bot).await?;
     }
     did
@@ -63,7 +81,7 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
 
 /// 從箱子補滿搭橋的、吃的和鎬
 async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
-    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, 3, 1), (ItemKind::Bread, 32, 64)] {
+    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, 8, 1), (ItemKind::Bread, 32, 64)] {
         let lack = want - act::count(bot, &vec![k].into())?;
         let name = boxes::name(k);
         if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(slot)).await?; }
@@ -254,6 +272,8 @@ fn thought(biome: &str, lava: i32, ghast: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remembers_what_it_left_at_home() { assert_eq!(stashed("diamond_sword 1\niron_ingot 2\n壞掉\n\n"), [("diamond_sword".to_string(), 1), ("iron_ingot".to_string(), 2)]); assert!(stashed("").is_empty()); }
     use BlockKind::*;
     use std::collections::HashMap;
 
