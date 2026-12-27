@@ -343,7 +343,7 @@ impl Miner {
     }
 }
 /// 在附近找個地方，挖進地底，把洞口封好
-async fn down(bot: &Client, fence: &Fence) -> Try {
+pub async fn down(bot: &Client, fence: &Fence) -> Try {
     let me = see::block_at(bot.position()?);
     let land = build::land();
     let top = {

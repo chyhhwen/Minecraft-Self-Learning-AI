@@ -14,6 +14,7 @@ mod fell;
 mod go;
 mod hell;
 mod home;
+mod hunt;
 mod light;
 mod magic;
 mod manor;
@@ -154,8 +155,8 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.doing = "站著".into();
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
-                let rods = std::env::args().any(|a| a.starts_with("rods:"));
-                if playing() || rods { tokio::spawn(trace::record(bot.clone(), state.clone(), rods.then_some("去地獄找堡壘"))); }
+                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
+                if playing() || trip.is_some() { tokio::spawn(trace::record(bot.clone(), state.clone(), trip)); }
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
                 else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }
                 else if let Some((to, really)) = going() { tokio::spawn(go::go(bot, state.clone(), to, really)); }

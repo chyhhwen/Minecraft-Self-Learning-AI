@@ -148,6 +148,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut judged = false; // 滿 1 小時記過成績了沒
     let land = crate::build::land();
     let mut rancher = crate::ranch::Rancher::default();
+    let mut hunter = crate::hunt::Habit::default();
     let mut course = crate::nether::Course::new(rng.below(360) as f64);
     let mut miner = crate::nether::Miner::new(rng.below(4) as usize);
     let mut scout = crate::nether::Scout::load(); // 順便留意岩漿在哪裡
@@ -510,6 +511,23 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 // 看得到可以打的就先打。白天的蜘蛛不算在 w.foes 裡，不看 aim 的話會一直出發又停下來
                 let left = useful(&w, legal, hunt);
                 if done && !weak && left == 0 && w.mouth.is_none() && w.foes.is_empty() && aim.is_none() && crate::magic::learned() && act::menace(bot, act::CLOSE)?.is_empty() {
+                    // 地面幾乎沒有普通怪，在家的時候隔一陣子就去地底狩獵點練等級
+                    if healthy && hunter.due(w.ticks) && land.as_ref().is_some_and(|l| l.holds(me)) {
+                        println!("[{}] 第 {} 步  地底狩獵  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
+                        state.0.lock().unwrap().doing = "地底狩獵".into();
+                        mood::think(bot, "練等級");
+                        let went = crate::hunt::able(bot);
+                        let could = went.is_ok();
+                        let did = match went { Ok(()) => crate::hunt::trip(bot, &fence, crate::hunt::LONG).await, e => e };
+                        if let Err(e) = did { println!("        狩獵：{e}"); }
+                        // 挖到一半沒回到家的話，照平常在地底的規則處理
+                        let hp = bot.health()? / *crate::MOST.lock().unwrap();
+                        hunter.done(TICKS.load(Relaxed) - begin, could, hp);
+                        if could { fought = true; back = TICKS.load(Relaxed) - begin; }
+                        (roamed, job, no) = (true, None, 0);
+                        all = crate::bag(bot)?;
+                        continue;
+                    }
                     // 還不知道哪裡有岩漿，就順便走遠一點找
                     let search = crate::nether::searching(bot)?;
                     let home = crate::build::door().filter(|h| (h.x - me.x).abs().max((h.z - me.z).abs()) > PATROL);

@@ -50,6 +50,7 @@ cargo run --release -- go 10 64 -20
 - 它會往腳下挖很深去找石頭和礦，再用土和鵝卵石墊回來；看到怪物也會就地挖洞躲。地上會留下洞和柱子。
 - 平坦世界的地底只有兩層土，沒有石頭可以挖，要自己擺，或換成一般生成的世界。
 - bot 開著時，用瀏覽器開 <http://127.0.0.1:8264> 就能即時看它的畫面：身上穿的裝備、手上拿的東西、背包每一格、最近做的動作、牠的 OS 和心情、家在哪個方向，還有附近的精英怪、找到地獄堡壘了沒、有幾根烈焰棒、還有幾個工作台和熔爐沒收回來。在技能模式時也看得到法力。只有這台電腦連得到，也只能看。方塊、生物、物品的樣子從你裝的 Minecraft 讀，沒裝的話方塊只有單色、生物只有名字。玩家的皮膚由瀏覽器跟 Mojang 的網站拿。
+- `cargo run --release -- menu visit hunt:10`：回家整理後，到地底狩獵點打怪練等級 10 分鐘，做完回家。`play` 時她自己每 30 分鐘也會去一次（未驗，規則在 [rules.md](rules.md)）。
 - 真伺服器的重播：用瀏覽器開 `docs/index.html`，或看 GitHub Pages（<https://chyhhwen.github.io/Minecraft-Self-Learning-AI/>，要先在 repo 的 Settings → Pages 選 `main` 和 `/docs`）。選哪一場，看她走過的路線、血量、高度、在做什麼和 OS，點「發生的事」可以跳過去。沒有記地形，所以只有路線。`play` 時每 2 秒記一筆，一場一個檔存在 `docs/games/`；清單 `docs/list.js` 在開場、每 5 分鐘和結束時更新。commit 並推上去，網站才會更新。`cargo run --release -- replay` 只重做清單，不進伺服器。2026-12-28 以前的場次是從文字紀錄轉來的，一步才一筆，比較粗。
 - 要連別台伺服器，先設環境變數 `MC_SERVER`。伺服器要正版帳號的話，再設 `MC_ACCOUNT`（名字隨便取），第一次會印出微軟的登入連結。
 - 在 `bot/` 執行 `cargo test --release` 會檢查方塊有沒有轉對、走路會不會衝過頭，不用連伺服器。
@@ -73,6 +74,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/blaze.rs`：找地獄要塞、躲怪物、蓋掩體打烈焰人、拿烈焰棒
 - `bot/src/dig.rs`：從家旁邊往地底挖，找岩漿池
 - `bot/src/points.rs`：升級拿到的屬性點和技能點，自己點
+- `bot/src/hunt.rs`：地底狩獵點，躲在石頭裡開一格窗用火球打怪
 - `bot/src/reclaim.rs`：回收自己放的工作台和熔爐
 - `bot/src/ranch.rs`：養動物，引進柵欄、餵食、養多了才吃
 - `bot/src/farm.rs`：種小麥、收成、做麵包

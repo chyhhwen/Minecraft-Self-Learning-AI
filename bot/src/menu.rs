@@ -106,6 +106,17 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         if what == "peek" { crate::hell::trip(bot, None).await?; println!("  看完回來了，血 {:.1}", bot.health()?); continue; }
         // 進地獄找要塞、打烈焰人拿烈焰棒，最多待幾分鐘
         if let Some(m) = what.strip_prefix("rods:") { crate::hell::trip(bot, Some(m.parse()?)).await?; println!("  從地獄回來了，血 {:.1}", bot.health()?); continue; }
+        // 從家往地底挖狩獵點，躲在石頭裡用火球打普通怪練等級，最多幾分鐘
+        if let Some(m) = what.strip_prefix("hunt:") {
+            let exp = || crate::menu::RPG.lock().unwrap().lines.join("　");
+            read(bot).await?;
+            println!("  狩獵前：{}", exp());
+            let did = crate::hunt::trip(bot, &crate::see::Fence { farms: crate::farm::load(), ..Default::default() }, m.parse()?).await;
+            read(bot).await?;
+            println!("  狩獵後：{}，血 {:.1}", exp(), bot.health()?);
+            if let Err(e) = did { println!("  狩獵：{e}"); }
+            continue;
+        }
         // 去湖邊把水桶裝滿
         if what == "fill" { crate::farm::fill(bot, &crate::see::Fence { farms: crate::farm::load(), ..Default::default() }).await?; println!("  水桶滿了"); continue; }
         // 在家做打火石和鑽石鎬

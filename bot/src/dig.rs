@@ -13,7 +13,7 @@ const EAR: i32 = 16;
 /// 聽到幾格以上才去，太少的不夠做一個門
 const LOUD: i32 = 6;
 /// 一次挖幾格。挖完就讓外面看一下怪物、血和背包
-const LEG: i32 = 8;
+pub const LEG: i32 = 8;
 /// 挖開一格石頭算 4，走過洞穴一格算這麼多
 const CAVE: u32 = 30;
 /// 挖破洞穴的牆，每通一格算這麼多。用家附近的地形算過：不算的話一趟平均破 64 格，算 80 剩 0.2 格，時間差不多
@@ -166,10 +166,10 @@ impl Trip {
     }
 }
 /// 是因為有怪物或受傷才停的，不是做不到
-fn scary(e: &Box<dyn std::error::Error + Send + Sync>) -> bool { [act::DISTURBED, nether::WOUNDED].contains(&&*e.to_string()) }
+pub fn scary(e: &Box<dyn std::error::Error + Send + Sync>) -> bool { [act::DISTURBED, nether::WOUNDED].contains(&&*e.to_string()) }
 /// 被打，或附近有怪物看得到人，就結束。
 /// 真的發生過：第一隻苦力怕炸到以後還照原路挖，4 秒內又炸兩次，死了
-async fn alarm(bot: &Client) -> Try {
+pub async fn alarm(bot: &Client) -> Try {
     let hp = bot.health()?;
     loop {
         bot.wait_ticks(2).await;
@@ -178,7 +178,7 @@ async fn alarm(bot: &Client) -> Try {
     }
 }
 /// 把四面和頭頂封起來，怪物來的那面先封，在裡面吃東西回血。封不住就傳送回家
-async fn hide(bot: &Client) -> Try {
+pub async fn hide(bot: &Client) -> Try {
     let me = see::block_at(bot.position()?);
     let d = crate::magic::seen(bot)?.first().map_or(me, |f| f.2) - me;
     let (put, shut) = act::shell(bot, me, (0..4).max_by_key(|&w| DIRS[w].0 * d.x + DIRS[w].1 * d.z).unwrap()).await?;
@@ -194,7 +194,7 @@ fn sound(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, path: &[Move]) -> b
         && (m.way == Way::Down || [m.to, m.to.up(1)].iter().all(|p| m.dig.contains(p) || !full(*p))))
 }
 /// 照 path 走會暴露在洞穴裡幾次：挖破幾格牆，加上在洞穴裡走幾步
-fn bare(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, path: &[Move]) -> usize {
+pub fn bare(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, path: &[Move]) -> usize {
     let mut from = me;
     path.iter().map(|m| { let n = if m.way == Way::Walk && m.dig.is_empty() { 1 } else { go::mouths(&at, from, if m.way == Way::Down { from_ref(&m.to) } else { &m.dig }).len() }; from = m.to; n }).sum()
 }
@@ -209,7 +209,7 @@ fn leaks(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, path: &[Mo
     all
 }
 /// 照 path 挖 LEG 步，挖破洞穴的牆就馬上補
-async fn bore(bot: &Client, path: &[Move]) -> Try {
+pub async fn bore(bot: &Client, path: &[Move]) -> Try {
     for (n, m) in path.iter().enumerate().take(LEG as usize) {
         let from = see::block_at(bot.position()?);
         let leaks = { let world = bot.world()?; let world = world.read(); leaks(|p| world.get_block_state(p), from, &path[n..]) };
@@ -219,7 +219,7 @@ async fn bore(bot: &Client, path: &[Move]) -> Try {
     Ok(())
 }
 /// 剛走完 path 的話，把身後堵起來：隧道裡很黑，不堵的話會生怪物，從後面走過來
-async fn plug(bot: &Client, path: &[Move]) -> Try {
+pub async fn plug(bot: &Client, path: &[Move]) -> Try {
     let [.., a, b] = path else { return Ok(()) };
     if b.way != Way::Walk || a.to.y != b.to.y { return Ok(()); }
     for p in [a.to, a.to.up(1)] { act::stuff(bot, p).await?; }
