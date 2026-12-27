@@ -27,6 +27,8 @@ impl Home {
     pub fn chest(&self) -> BlockPos { self.at(-1, 0, -1) }
     fn table(&self) -> BlockPos { self.at(1, 0, -1) }
     fn furnace(&self) -> BlockPos { self.at(0, 0, -1) }
+    /// 屋裡的工作台和熔爐，要留著
+    pub fn stations(&self) -> [BlockPos; 2] { [self.table(), self.furnace()] }
     fn torch(&self) -> BlockPos { self.at(1, 0, 1) }
     /// 第 y 層的牆，門的位置空著。先放牆角，不然會被旁邊的擋住看不到
     fn wall(&self, y: i32) -> Vec<BlockPos> {
@@ -444,7 +446,7 @@ pub fn keep(k: ItemKind) -> bool {
     use ItemKind::*;
     let s = k.to_str();
     act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS)
-        || matches!(k, Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | WheatSeeds | Wheat | CraftingTable)
+        || matches!(k, Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | WheatSeeds | Wheat | CraftingTable | Furnace)
         || ["_log", "_planks", "_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e))
 }
 /// 站在家裡，把用不到的放進箱子

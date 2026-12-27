@@ -585,7 +585,7 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
         let gem = || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > KEEP) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
         let _ = at.y < 0 && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem();
     }
-    else if BlockKind::from(before).to_str().ends_with("_log") { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
+    else if BlockKind::from(before).to_str().ends_with("_log") || BlockKind::from(before) == BlockKind::CraftingTable { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     face(bot, point).await?;
     let hp = bot.health()?;
     bot.start_mining(at);
@@ -1114,7 +1114,8 @@ async fn place(bot: &Client, column: BlockPos, item: ItemKind) -> Try {
     for _ in 0..40 {
         bot.wait_ticks(1).await;
         if matches!((item, block(bot, at)?.into()), (ItemKind::CraftingTable, BlockKind::CraftingTable) | (ItemKind::Furnace, BlockKind::Furnace)) {
-            println!("        放在 {} {} {}", at.x, at.y, at.z); // 之後要收才找得到
+            println!("        放在 {} {} {}", at.x, at.y, at.z);
+            crate::reclaim::note(at); // 之後要收才找得到
             return Ok(());
         }
     }

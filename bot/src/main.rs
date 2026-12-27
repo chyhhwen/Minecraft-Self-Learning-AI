@@ -23,6 +23,7 @@ mod nether;
 mod play;
 mod points;
 mod ranch;
+mod reclaim;
 #[cfg(test)]
 mod scenes;
 mod see;

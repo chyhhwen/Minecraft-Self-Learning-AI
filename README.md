@@ -72,6 +72,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/blaze.rs`：找地獄要塞、躲怪物、蓋掩體打烈焰人、拿烈焰棒
 - `bot/src/dig.rs`：從家旁邊往地底挖，找岩漿池
 - `bot/src/points.rs`：升級拿到的屬性點和技能點，自己點
+- `bot/src/reclaim.rs`：回收自己放的工作台和熔爐
 - `bot/src/ranch.rs`：養動物，引進柵欄、餵食、養多了才吃
 - `bot/src/farm.rs`：種小麥、收成、做麵包
 - `bot/src/swim.rs`：趴平快泳

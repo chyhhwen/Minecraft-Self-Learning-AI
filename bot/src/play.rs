@@ -477,6 +477,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         if rising && !weak && bench.is_none() && float.is_none() {
             (bench, why) = (Some(task::next(&w, &Near::new(&w), can, 0).map_or(WAIT, |n| n.0)), if w.foes.is_empty() { "回到地面" } else { "躲怪物" });
         }
+        // 沒有正在準備什麼，就把用完的工作台和熔爐收回來。沒事做的時候，以前留在路邊的也順路收
+        if bench.is_none() && job.is_none() && !weak && !rising && w.foes.is_empty() && float.is_none() {
+            let reach = if done && w.mouth.is_none() { crate::reclaim::DETOUR } else { 4 };
+            if crate::reclaim::sweep(bot, &fence, reach, w.inv[ORE] > 0 || raw > 0).await? { state.0.lock().unwrap().doing = "回收工作台和熔爐".into(); (roamed, no) = (true, 0); all = crate::bag(bot)?; continue; }
+        }
         if bench.is_some() { job = None; }
         // 人在外圍籬笆裡面，AI 走路不會開門，要先出去。巡邏自己會開，不用
         if step >= pent && (bench.is_some_and(|a| a != WAIT) || !done) && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::build::enclosed(me) {
@@ -541,6 +546,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (t, task::LIMIT, task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
+        // 身上有收回來的工作台或熔爐，就直接放，不用做新的
+        let fire = bench.is_some() && why.starts_with("準備燒炭") | why.starts_with("準備煮肉") || bench.is_none() && TASK_NAMES[t] == "燒鐵錠";
+        let ready = {
+            let has = |k: ItemKind| act::count(bot, &k.into()).is_ok_and(|n| n > 0);
+            let open = tidy == 0 && w.foes.is_empty() && float.is_none() && why != "做火把" && act::cannot(bot, &w)? >> 7 & 1 == 0;
+            if open { crate::reclaim::handy(a, fire, (has(ItemKind::CraftingTable), has(ItemKind::Furnace)), (w.near(Block::Table), w.near(Block::Furnace)), w.inv[PLANK]) } else { a }
+        };
+        let (a, last) = if ready == a { (a, last) } else { (ready, bench.is_some()) };
         if bot.health()? <= act::HURT { mood::say(bot, Mood::Hurt); }
         // 怪物還有一段距離就用魔法打
         if let Some(foe) = aim {
