@@ -42,7 +42,7 @@ pub fn on(bot: &Client) -> azalea::Result<bool> {
     let menu = bot.menu()?;
     Ok(menu.hotbar_slots_range().filter_map(|i| menu.slot(i)).any(|i| crate::menu::title(i).is_some_and(|t| t.contains("技能模式"))))
 }
-async fn switch(bot: &Client, to: bool) -> azalea::Result<bool> {
+pub async fn switch(bot: &Client, to: bool) -> azalea::Result<bool> {
     if on(bot)? == to { return Ok(true); }
     bot.chat("/foila skillmode");
     for _ in 0..30 {
@@ -124,8 +124,10 @@ async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
     }
     Ok(n)
 }
+/// 在技能模式裡，第 1 格的技能現在放得出來
+pub fn charged() -> bool { ready(&BAR.lock().unwrap()) }
 /// 看準，換到第 1 格就會放。伺服器收到以後會把手換回第 9 格
-async fn shoot(bot: &Client, at: Vec3) {
+pub async fn shoot(bot: &Client, at: Vec3) {
     bot.walk(WalkDirection::None);
     if let Ok(eye) = bot.eye_position() {
         let d = azalea::bot::direction_looking_at(eye, at);

@@ -5,6 +5,7 @@ mod act;
 #[allow(dead_code)] // 還沒接上：先看過設計再動工
 mod estate;
 #[allow(dead_code)]
+mod blaze;
 mod boxes;
 mod build;
 mod dig;
@@ -26,6 +27,7 @@ mod ranch;
 mod scenes;
 mod see;
 mod swim;
+mod trek;
 mod web;
 
 use azalea::prelude::*;

@@ -1,5 +1,5 @@
 //! 進出地獄：走進傳送門，看看四周，再走回來。走不回來就用指令傳送回家。
-//! 只有人下 menu peek 才會去，玩的時候不會自己進去
+//! 只有人下 menu peek 或 menu rods 才會去，玩的時候不會自己進去
 use crate::{act::{self, Try}, boxes, build, go, mood, see};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::query::Without;
@@ -20,29 +20,57 @@ const NEAR: f64 = 12.;
 /// 人在地獄嗎
 pub fn inside(bot: &Client) -> azalea::Result<bool> { Ok(bot.world_name()?.to_string().ends_with("the_nether")) }
 
-/// 先把捨不得的東西放在家裡，進地獄看一眼就回來，再把東西拿回身上
-pub async fn trip(bot: &Client) -> Try {
+/// 拿著盾牌
+pub fn shielded(bot: &Client) -> azalea::Result<bool> { Ok(bot.menu()?.slot(azalea::inventory::Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield)) }
+
+/// 先把捨不得的東西放在家裡，進地獄再回來，再把東西拿回身上。
+/// rods 是去拿烈焰棒最多待幾分鐘，沒有的話看一眼就回來
+pub async fn trip(bot: &Client, rods: Option<u64>) -> Try {
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
-    let had: Vec<(ItemKind, usize)> = DEAR.iter().map(|&k| (k, menu.player_slots_range().filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k)).count())).filter(|a| a.1 > 0).collect();
-    boxes::stow(bot, &all, &DEAR).await?;
+    let mut kinds: Vec<ItemKind> = DEAR.into();
+    // 去久一點的話只帶用得到的，死了才不會全部掉在那裡
+    if rods.is_some() { for s in &menu.slots()[menu.player_slots_range()] { if s.is_present() && !crate::blaze::kit(s.kind()) && !kinds.contains(&s.kind()) { kinds.push(s.kind()); } } }
+    let had: Vec<(ItemKind, usize)> = kinds.iter().map(|&k| (k, menu.player_slots_range().filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k)).count())).filter(|a| a.1 > 0).collect();
+    boxes::stow(bot, &all, &kinds).await?;
     let mut did = Err("捨不得的東西箱子放不下，不去了".into());
-    if act::count(bot, &DEAR.to_vec().into())? == 0 { did = peek(bot).await; }
+    if act::count(bot, &DEAR.to_vec().into())? == 0 {
+        did = match rods {
+            None => peek(bot, None).await,
+            Some(_) => async { pack(bot, &all).await?; crate::blaze::ready(bot)?; peek(bot, rods).await }.await,
+        };
+    }
     // 不管哪裡出錯，人還在地獄就先傳送回來
-    if inside(bot)? { recall(bot).await?; }
+    for n in 0..3 {
+        if !inside(bot)? || bot.health()? <= 0. { break; }
+        if let Err(e) = recall(bot).await { println!("        {e}"); if n == 2 { return Err(e); } }
+    }
+    if bot.health()? <= 0. { return Err("死在地獄裡了，東西在那邊的墓碑裡".into()); }
     // 門可能把人送到別的地方，死了會在重生點，先傳送回家再拿。傳不了又離家遠就先不拿
     go::retreat(bot).await?;
     let me = see::block_at(bot.position()?);
     if build::door().is_none_or(|d| (d - me).length_squared() > 48 * 48) { println!("        離家太遠，東西先留在箱子裡"); }
     else {
+        // 拿到的烈焰棒先收進箱子
+        if crate::blaze::rods(bot)? > 0 { println!("        帶回 {} 根烈焰棒", crate::blaze::rods(bot)?); boxes::stow(bot, &all, &[ItemKind::BlazeRod]).await?; }
         for (k, n) in had { let k = boxes::name(k); if let Err(e) = boxes::some(bot, &all, &k, n).await { println!("        {k} 沒拿回來：{e}"); } }
         build::leave(bot).await?;
     }
     did
 }
 
-async fn peek(bot: &Client) -> Try {
+/// 從箱子補滿搭橋的、吃的和鎬
+async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, 3, 1), (ItemKind::Bread, 32, 64)] {
+        let lack = want - act::count(bot, &vec![k].into())?;
+        let name = boxes::name(k);
+        if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(slot)).await?; }
+    }
+    Ok(())
+}
+
+async fn peek(bot: &Client, rods: Option<u64>) -> Try {
     let gate = build::portal().ok_or("還沒蓋門")?;
     let front = gate.south(2);
     build::cross(bot, front).await?;
@@ -56,6 +84,12 @@ async fn peek(bot: &Client) -> Try {
     if !through(bot, gate, false).await? { act::walk(bot, gate.south(1)).await?; return Err("在門裡站了 20 秒，沒有傳送".into()); }
     let hp = bot.health()?;
     if let Err(e) = report(bot) { println!("        看不到四周：{e}"); }
+    if let Some(m) = rods {
+        out(bot).await?;
+        crate::blaze::hunt(bot, m).await?;
+        mood::tell(bot, format!("我拿到 {} 根烈焰棒了！", crate::blaze::rods(bot)?));
+        return Ok(());
+    }
     if let Err(e) = back(bot, hp).await {
         if bot.health()? <= 0. { return Err("死在地獄裡了".into()); }
         println!("        走不回去：{e}。用指令傳送");
@@ -70,8 +104,8 @@ async fn peek(bot: &Client) -> Try {
     Ok(())
 }
 
-/// 記下門的位置，走出來轉頭看一圈，再走回門裡。有危險就馬上回去
-async fn back(bot: &Client, hp: f32) -> Try {
+/// 記下門的位置，走出來。回傳門裡和門外站哪一格
+async fn out(bot: &Client) -> Try<(BlockPos, BlockPos)> {
     let me = see::block_at(bot.position()?);
     let all = { let world = bot.world()?; let world = world.read(); exits(|p| world.get_block_state(p), me) };
     let &(into, out) = all.first().ok_or("門旁邊沒有安全的地方可以站")?;
@@ -79,6 +113,11 @@ async fn back(bot: &Client, hp: f32) -> Try {
     println!("        門在 {} {} {}，走到 {} {} {} 看看", into.x, into.y, into.z, out.x, out.y, out.z);
     if me != into { act::walk(bot, into).await?; }
     act::walk(bot, out).await?;
+    Ok((into, out))
+}
+/// 走出來轉頭看一圈，再走回門裡。有危險就馬上回去
+async fn back(bot: &Client, hp: f32) -> Try {
+    let (into, _) = out(bot).await?;
     // 離開門超過半秒，再走進去伺服器才會送人，所以至少站 15 tick
     let mut scared = false;
     for t in 0..60 {
@@ -126,9 +165,11 @@ async fn arrive(bot: &Client) -> Try {
 }
 
 /// 用指令傳送回家。剛被打過伺服器不給傳，就每 2 秒再試，最多 40 秒
-pub async fn recall(bot: &Client) -> Try {
+pub async fn recall(bot: &Client) -> Try { call(bot, 20).await }
+/// 同上，試 n 次，一次 2 秒
+pub async fn call(bot: &Client, n: usize) -> Try {
     let here = bot.world_name()?;
-    for _ in 0..20 {
+    for _ in 0..n {
         bot.chat("/home estate");
         for _ in 0..40 {
             bot.wait_ticks(1).await;

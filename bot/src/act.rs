@@ -623,9 +623,11 @@ pub fn mark_own(p: BlockPos) { OWN.lock().unwrap().insert((p.x, p.y, p.z)); }
 /// p 這塊鵝卵石是自己放的
 pub fn own(p: BlockPos, s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Cobblestone | BlockKind::CobbledDeepslate | BlockKind::Blackstone) && OWN.lock().unwrap().contains(&(p.x, p.y, p.z)) }
 fn hold_fill(bot: &Client) -> Try {
-    if bot.hold(dirt()).is_err() { bot.hold(items::STONE_TOOL_MATERIALS)?; }
+    if bot.hold(dirt()).is_err() && bot.hold(items::STONE_TOOL_MATERIALS).is_err() { bot.hold(ItemKind::Netherrack)?; }
     Ok(())
 }
+/// 拿來搭橋、圍牆的
+pub fn filler() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt, ItemKind::Cobblestone, ItemKind::CobbledDeepslate, ItemKind::Blackstone, ItemKind::Netherrack].into() }
 pub fn dirt() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt].into() }
 
 /// 封住頭頂：貼著旁邊的牆，在頭上那格放一塊
