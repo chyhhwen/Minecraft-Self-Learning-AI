@@ -16,7 +16,7 @@ pub const AREA: usize = 96;
 /// AI 玩的時候看得到前後左右幾格
 pub const EYES: i32 = 16;
 /// 離別人蓋的東西幾格以內不要挖，也不要打那裡的動物
-const HOME: i32 = 5;
+pub const HOME: i32 = 5;
 
 /// bot 不能去的地方，AI 會看成過不去
 #[derive(Clone, Default)]

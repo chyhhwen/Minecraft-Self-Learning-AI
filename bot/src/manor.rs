@@ -21,7 +21,8 @@ pub async fn settle(bot: &Client) -> Try<i32> {
     build::inspect(bot).await?;
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
     let tasks = TASKS.load(Relaxed);
-    if tasks > 0 && let Some((what, why)) = build::plan_next(bot)? {
+    // 裝備齊了就沒有什麼任務可以做，蓋東西就是正事，不用等
+    if (tasks > 0 || act::lacks(bot)?.is_empty()) && let Some((what, why)) = build::plan_next(bot)? {
         TASKS.store(0, Relaxed);
         println!("        完成了 {tasks} 個任務，接下來加蓋：{what}。{why}");
         mood::tell(bot, format!("接下來要蓋{what}，{why}"));
@@ -45,6 +46,9 @@ pub async fn settle(bot: &Client) -> Try<i32> {
     }
     // 蓋完把剩的材料放回去。真的發生過：拿出來的木頭一直帶著，背包滿了，挖到的東西撿不起來
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
+    // 大田出門才種，種子要帶夠。真的發生過：種子都在箱子裡，48 株只種了 31 株
+    if build::field().is_some() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
+        && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "wheat_seeds", 1).await { println!("        拿不出種子：{e}"); }
     // 沒受傷也不餓就不用休息
     if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
     Ok(logs)
@@ -93,8 +97,11 @@ async fn prepare(bot: &Client) -> Try<i32> {
     println!("        還缺：{}", need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
     let all = build::boxes(bot)?.unwrap_or_default();
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
+    // 只拿用得到的份量，全部拿出來背包會沒有地方放做好的東西
+    let logs = budget(|k| need.get(k).copied().unwrap_or(0), of(ItemKind::OakPlanks)?, of(ItemKind::Stick)?).2;
     for k in need.keys().map(|k| k.as_str()).chain(raw(&need)) {
-        if boxes::holds(k) > 0 && let Err(e) = boxes::take(bot, &all, k).await { println!("        拿不出 {k}：{e}"); }
+        let n = if k == "oak_log" { logs } else { need.get(k).copied().unwrap_or(64) };
+        if n > 0 && boxes::holds(k) > 0 && let Err(e) = boxes::some(bot, &all, k, (n as usize).div_ceil(64) + 1).await { println!("        拿不出 {k}：{e}"); }
     }
     let need = build::lacking(bot)?;
     // 原木和木板要算總共要放幾個，不然會把留給柱子的原木也做成木板

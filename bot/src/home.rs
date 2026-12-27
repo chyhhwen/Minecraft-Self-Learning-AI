@@ -283,7 +283,10 @@ pub async fn visit(bot: &Client) -> Try<bool> {
     if crate::build::indoors(see::block_at(bot.position()?)) {
         let logs = match crate::manor::settle(bot).await { Ok(n) => n, Err(e) => { println!("        {e}"); 0 } };
         leave(bot).await?;
+        if let Err(e) = crate::farm::plough(bot, 240).await { println!("        大田：{e}"); }
         crate::manor::chop(bot, logs).await?;
+        let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+        if let Err(e) = crate::build::shut(bot, &fence).await { println!("        外圍的門：{e}"); }
         return Ok(true);
     }
     let h = load().ok_or("還沒有家")?;

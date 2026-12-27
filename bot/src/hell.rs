@@ -87,6 +87,9 @@ async fn back(bot: &Client, hp: f32) -> Try {
         scared |= bot.health()? < hp - 0.5 || piglins(bot)? || !act::menace(bot, act::WARY)?.is_empty() || crate::magic::seen(bot)?.first().is_some_and(|f| f.0 < NEAR);
         if scared && t >= 15 { println!("        有怪物，不看了，血 {:.1}", bot.health()?); break; }
     }
+    // 剛到的時候生物還沒載入，看完才數。真的發生過：一到就數，說一隻也沒有，其實旁邊有豬布林蠻兵
+    let mobs = crowd(bot)?;
+    println!("        48 格內的生物：{}", if mobs.is_empty() { "沒有".into() } else { mobs.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、") });
     if !through(bot, into, true).await? { return Err("在門裡站了 20 秒，沒有傳送".into()); }
     Ok(())
 }
@@ -179,15 +182,19 @@ fn report(bot: &Client) -> azalea::Result<()> {
     let short = |s: &str| s.trim_start_matches("minecraft:").to_string();
     println!("        到了 {}：{} {} {}，生態系 {biome}，血 {:.1}", bot.world_name()?.to_string(), me.x, me.y, me.z, bot.health()?);
     println!("        16 格內：{}", kinds.iter().take(10).map(|(k, n)| format!("{} {n}", short(k.to_str()))).collect::<Vec<_>>().join("、"));
-    let mut mobs = BTreeMap::<String, i32>::new();
-    for e in see::near::<Without<LocalEntity>>(bot)? {
-        let (Ok(k), Ok(p)) = (e.kind(), e.position()) else { continue };
-        if p.distance_to(bot.position()?) < 48. { *mobs.entry(format!("{}{}", if see::named(&e) { "有名字的 " } else { "" }, short(k.to_str()))).or_default() += 1; }
-    }
-    println!("        48 格內的生物：{}", if mobs.is_empty() { "沒有".into() } else { mobs.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、") });
+    let mobs = crowd(bot)?;
     let lava = kinds.iter().find(|k| k.0 == BlockKind::Lava).map_or(0, |k| k.1);
     mood::tell(bot, thought(&biome, lava, mobs.contains_key("ghast")).into());
     Ok(())
+}
+/// 48 格內有哪些生物，各幾隻
+fn crowd(bot: &Client) -> azalea::Result<BTreeMap<String, i32>> {
+    let mut mobs = BTreeMap::<String, i32>::new();
+    for e in see::near::<Without<LocalEntity>>(bot)? {
+        let (Ok(k), Ok(p)) = (e.kind(), e.position()) else { continue };
+        if p.distance_to(bot.position()?) < 48. { *mobs.entry(format!("{}{}", if see::named(&e) { "有名字的 " } else { "" }, k.to_str().trim_start_matches("minecraft:"))).or_default() += 1; }
+    }
+    Ok(mobs)
 }
 /// 看到這個地方的感想
 fn thought(biome: &str, lava: i32, ghast: bool) -> &'static str {

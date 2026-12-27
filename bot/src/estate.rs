@@ -194,7 +194,7 @@ fn connect(b: &mut Build, cells: Vec<At>, kind: &str, full: bool) {
     for &c in &cells { let s = joined(b, kind, c, full); b.insert(c, s); }
 }
 /// 長方形的邊
-fn rim(x: i32, z: i32, w: i32, d: i32) -> impl Iterator<Item = (i32, i32)> { (x..x + w).flat_map(move |a| (z..z + d).map(move |c| (a, c))).filter(move |&(a, c)| a == x || c == z || a == x + w - 1 || c == z + d - 1) }
+pub fn rim(x: i32, z: i32, w: i32, d: i32) -> impl Iterator<Item = (i32, i32)> { (x..x + w).flat_map(move |a| (z..z + d).map(move |c| (a, c))).filter(move |&(a, c)| a == x || c == z || a == x + w - 1 || c == z + d - 1) }
 
 /// 房子最北邊的 z
 const NORTH: i32 = 6;
@@ -306,13 +306,16 @@ fn library(t: &Taste, b: &mut Build) {
     connect(b, rail, "oak_fence", false);
     for (a, c) in [(x, z), (x + w - 1, z), (x, z + w - 1), (x + w - 1, z + w - 1)] { b.insert((a, TALL + 2, c), "torch ".into()); }
 }
-/// 11×11 的田：外圈原木，中間一格水，剛好澆得到裡面 9×9 全部，可以種 80 株
+/// 11×11 的田：外圈原木，中間一格水，剛好澆得到裡面 9×9 全部。
+/// 種的排法跟 farm.rs 的小田一樣，中間那塊以外的八塊各種 6 株，留三條走道，共 48 株
 fn field(b: &mut Build, x: i32, z: i32, post: &str) {
     for (a, c) in rim(x, z, 11, 11) { b.insert((a, -1, c), log(post, if c == z || c == z + 10 { 'x' } else { 'z' })); }
     for a in x + 1..x + 10 { for c in z + 1..z + 10 {
         if (a, c) == (x + 5, z + 5) { b.insert((a, -1, c), "water level=0".into()); continue; }
+        let (i, j) = (a - x - 5, c - z - 5);
+        if i.abs() <= 1 && j.abs() <= 1 { set(b, (a, -1, c), "dirt"); continue; }
         b.insert((a, -1, c), "farmland moisture=7".into());
-        b.insert((a, 0, c), "wheat age=7".into());
+        if j % 3 != 0 { b.insert((a, 0, c), "wheat age=7".into()); }
     } }
 }
 /// 養動物的地方：一圈籬笆，中間隔開，牛和羊分兩邊，都有門
@@ -340,12 +343,13 @@ fn path(t: &Taste, b: &mut Build, porch: bool, field: bool, pen: bool) {
     let from = NORTH + t.deep + if porch { 3 } else { 0 };
     let stone = |a: i32, c: i32| if (a * 7 + c * 5) % 4 == 0 { "andesite" } else { "cobblestone" };
     for c in from..SIZE - 1 { for a in t.mid() - 1..=t.mid() + 1 { set(b, (a, -1, c), stone(a, c)); } }
-    for (there, far) in [(field, true), (pen, false)] {
-        if !there { continue; }
-        let (to, z) = (if far { t.side(true, 11) + 5 } else { t.side(false, 13) + 6 }, 22);
+    // 到田的路走到田邊的正中間，從走道就能進去
+    if field { let x = t.side(true, 11); for a in (x + 11).min(t.mid())..=(x - 1).max(t.mid()) { for c in [28, 29] { set(b, (a, -1, c), stone(a, c)); } } }
+    if pen {
+        let (to, z) = (t.side(false, 13) + 6, 22);
         for a in to.min(t.mid())..=to.max(t.mid()) { for c in [z, z + 1] { set(b, (a, -1, c), stone(a, c)); } }
-        if !far { for a in [to - 3, to + 3] { for c in z..26 { set(b, (a, -1, c), stone(a, c)); } } }
-        if !far { for a in to - 3..=to + 3 { for c in [z, z + 1] { set(b, (a, -1, c), stone(a, c)); } } }
+        for a in [to - 3, to + 3] { for c in z..26 { set(b, (a, -1, c), stone(a, c)); } }
+        for a in to - 3..=to + 3 { for c in [z, z + 1] { set(b, (a, -1, c), stone(a, c)); } }
     }
 }
 fn lamps(t: &Taste, b: &mut Build) {
@@ -372,6 +376,40 @@ fn outside(t: &Taste, b: &mut Build) {
     connect(b, cells, "oak_fence", false);
     for (a, c) in rim(0, 0, SIZE, SIZE) { if a % 13 == 0 && c % 13 == 0 { b.insert((a, 0, c), log(t.post, 'y')); b.insert((a, 1, c), "torch ".into()); } }
 }
+
+/// 跟著真的地形圍的籬笆。ground 是那一格的地面和水面各有多高（最上面那塊的 y），還沒載入就是 None。
+/// 旁邊的地比較高的話就疊高，不然怪物從高的那邊一步就跨過來。四邊都有門，開在裡外一樣高的平地，南邊的門對著路
+pub fn rails(t: &Taste, ground: impl Fn(i32, i32) -> Option<(i32, i32)>) -> Option<Build> {
+    let (w, n) = (CORE, SIZE - 1);
+    let ground = |a: i32, c: i32| ground(a + w.0, c + w.1);
+    let around = |a: i32, c: i32| (-1..=1).flat_map(move |i| (-1..=1).map(move |j| (a + i, c + j)));
+    let flat = |a: i32, c: i32| { let me = ground(a, c)?; Some(me.0 == me.1 && around(a, c).map(|(i, j)| ground(i, j)).collect::<Option<Vec<_>>>()?.iter().all(|&g| g == me)) };
+    let mut gates: Vec<(i32, i32)> = vec![];
+    let road: Vec<_> = (t.mid() - 1..=t.mid() + 1).map(|a| (a, n)).collect();
+    for side in 0..4 {
+        if side == 0 && road.iter().map(|&(a, c)| flat(a, c)).collect::<Option<Vec<_>>>()?.iter().all(|&f| f) { gates.extend(&road); continue; }
+        // 離中間近的先。兩頭的角落附近不開
+        let mut all: Vec<i32> = (3..=n - 3).collect();
+        all.sort_by_key(|&k| (k - if side < 2 { t.mid() } else { SIZE / 2 }).abs());
+        for k in all { let p = [(k, n), (k, 0), (0, k), (n, k)][side]; if flat(p.0, p.1)? { gates.push(p); break; } }
+    }
+    let mut b = Build::new();
+    let mut cells = vec![];
+    for (a, c) in rim(0, 0, SIZE, SIZE) {
+        let low = ground(a, c)?.0 + 1;
+        if gates.contains(&(a, c)) { b.insert((a, low, c), format!("oak_fence_gate facing={},in_wall=false,open=false,powered=false", if c == 0 || c == n { "north" } else { "west" })); continue; }
+        let top = around(a, c).map(|(i, j)| ground(i, j).map(|g| g.0.max(g.1) + 1)).collect::<Option<Vec<_>>>()?.into_iter().max()?.clamp(low, low + 4);
+        let post = a % 13 == 0 && c % 13 == 0;
+        // 原木只有一格高，跳得過去，要比柵欄多疊一格
+        let top = if post { top + 1 } else { top };
+        for y in low..=top { if post { b.insert((a, y, c), log(t.post, 'y')); } else { cells.push((a, y, c)); } }
+        if post { b.insert((a, top + 1, c), "torch ".into()); }
+    }
+    connect(&mut b, cells, "oak_fence", false);
+    Some(b.into_iter().map(|((x, y, z), s)| ((x + w.0, y, z + w.1), s)).collect())
+}
+/// 圍在籬笆裡面嗎
+pub fn enclosed((x, _, z): At) -> bool { (1..SIZE - 1).contains(&(x - CORE.0)) && (1..SIZE - 1).contains(&(z - CORE.1)) }
 
 /// 斜屋頂：屋脊東西向，前後左右多出一格，兩邊的三角形用 side 補滿
 fn gable(b: &mut Build, (x, top, z): At, w: i32, d: i32, roof: &str, side: &str) {
@@ -646,6 +684,28 @@ mod tests {
             let (x, z) = b.keys().map(|k| (k.0, k.2)).min().unwrap();
             for a in 1..3 { for y in 0..3 { assert!(!b.contains_key(&(x + a, y, z))); } assert_eq!(b[&(x + a, -1, z)], "obsidian"); assert_eq!(b[&(x + a, 3, z)], "obsidian"); }
         }
+    }
+    /// 籬笆跟著地形：斜坡上從高的那邊也跨不過去，水裡也有，四邊都有門而且門口是平的
+    #[test]
+    fn fence_follows_the_land() {
+        let t = Taste::new(2, true);
+        // 往東越來越高，東南角有湖，北邊有一格土堆
+        let land = |x: i32, z: i32| { let (a, c) = (x - CORE.0, z - CORE.1); if a > 35 && (30..34).contains(&c) { return Some((-3, -2)); } let g = if (a, c) == (19, -1) { 1 } else { a / 11 - 2 }; Some((g, g)) };
+        let b = rails(&t, land).unwrap();
+        let gates: Vec<_> = b.iter().filter(|(_, s)| s.contains("_gate")).map(|a| *a.0).collect();
+        assert_eq!(gates.len(), 6, "南邊三格，其他各一格");
+        for &(x, y, z) in &gates { for (i, j) in [(0, 1), (0, -1), (1, 0), (-1, 0)] { assert_eq!(land(x + i, z + j), Some((y - 1, y - 1)), "門口要平"); } }
+        for (a, c) in rim(CORE.0, CORE.1, SIZE, SIZE) {
+            let (floor, _) = land(a, c).unwrap();
+            assert!(b.contains_key(&(a, floor + 1, c)), "底下有縫 {a} {c}");
+            let top = b.keys().filter(|k| (k.0, k.2) == (a, c)).map(|k| k.1).max().unwrap();
+            for i in -1..=1 { for j in -1..=1 { let g = land(a + i, c + j).unwrap(); assert!(top > g.0.max(g.1), "跨得過去 {a} {c}"); } }
+            let logs = b.iter().filter(|(k, s)| (k.0, k.2) == (a, c) && s.contains("_log")).count();
+            assert!(logs != 1, "一格高的柱子跳得過去 {a} {c}");
+        }
+        for s in b.values() { assert!(state(s).is_some(), "沒有這種方塊：{s}"); }
+        assert!(rails(&t, |x, z| if (x, z) == CORE { None } else { land(x, z) }).is_none(), "沒看清楚就先不蓋");
+        assert!(enclosed((CORE.0 + 1, 0, CORE.1 + 1)) && !enclosed((CORE.0, 0, CORE.1 + 5)));
     }
     /// 附魔台旁邊剛好 15 個書櫃，中間是空的才有用
     #[test]

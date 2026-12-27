@@ -12,7 +12,7 @@ const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/model.bin");
 const SHUT: u32 = 30;
 /// 每玩幾 tick 回家一趟，10 分鐘
 const VISIT: u32 = 12_000;
-/// 裝備齊了就常回家蓋東西，5 分鐘
+/// 裝備齊了、還有東西要蓋，就常回家，5 分鐘
 const GEARED: u32 = 6_000;
 /// 一步裡同一種東西多出超過這麼多，就不是自己挖或做的。自己一次最多做 4 個，順路多撿幾個也不會到
 const GIFT: i32 = 16;
@@ -57,6 +57,9 @@ fn may_eat(w: &World) -> bool {
 }
 /// 裝備齊了又在洞裡：石頭夠了就往上爬，開始爬了就爬到地面為止
 fn climbs(rising: bool, w: &World) -> bool { w.mouth.is_some() && (rising || w.inv[COBBLE] >= STONES.1) }
+/// 血少到該傳送回家了嗎：在水裡沒辦法休息，低於要補血的線就回；在陸地上剩 10 滴以下才回。
+/// 真的發生過：從精英怪手上逃開，剩 1.9 滴血，在水裡就跳過補血，照平常找樹，又游回怪物旁邊
+fn flees_home(hp: f32, low: i32, wet: bool) -> bool { hp <= if wet { low as f32 } else { act::HURT } }
 /// 裝備齊了還在洞裡，要不要傳送回家：離地面 deep 格，躲了 hid tick。
 /// 剛挖的淺洞自己爬出來就好，不然每次躲怪物都會回家；躲了半分鐘怪物還不走也回家
 fn sunk(deep: i32, hid: u32) -> bool { deep > 5 || hid >= 600 }
@@ -66,7 +69,7 @@ async fn levels(bot: &Client) -> act::Try {
 }
 
 /// 裝備齊了又只剩砍樹可以做，就出去巡邏找怪物。離家最遠這麼多格
-const PATROL: i32 = 120;
+const PATROL: i32 = 300;
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
@@ -134,6 +137,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let (mut runs, mut ran) = (0, 0); // 連續逃了幾次，和到第幾步以前先不要再逃
     let mut magic = 0; // 到第幾步以前先不要再試著用魔法
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
+    let mut boxed = 0; // 巡邏連續幾次四面都走不出去
+    let mut limp = 0; // 到第幾 tick 以前先不要再試血少傳送回家
+    let mut pent = 0; // 到第幾步以前先不要再試著從外圍的門出去
+    let mut heading = rng.below(360) as f64; // 巡邏往哪邊走
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let mut judged = false; // 滿 1 小時記過成績了沒
@@ -233,8 +240,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 迷你世界打到牛就算吃了。真的要餓了才吃得下，有食物就先當作吃過，不然會一直殺牛
         w.goals[13] |= act::has_food(bot);
         // 剛剛沒做成的先不要再試，換一個
-        // 自己的領地裡不放工作台和熔爐：放了也會當成別人的不敢用，還會擋住門口
-        let tidy = if land.as_ref().is_some_and(|l| l.holds(me)) { 1 << 7 | 1 << 10 } else { 0 };
+        // 自己的領地裡和籬笆旁邊不放工作台和熔爐：放了也會當成別人的不敢用，還會擋住門口。
+        // 真的發生過：在籬笆外連放好幾個都不敢用，還在原地打轉
+        let tidy = if land.as_ref().is_some_and(|l| l.close(me)) { 1 << 7 | 1 << 10 } else { 0 };
         let can = w.legal() & !tidy & !act::cannot(bot, &w)? & !no & !(((step < uncapped || act::plugged(bot, me)?) as u32) << CAP);
         // 鐵錠夠就先做鐵甲、鐵劍、盾牌和水桶，做好才照 AI 選的玩。有怪物就先不做
         // 背包快滿就丟垃圾。丟了可能又撿回來，所以隔 20 步才再丟
@@ -276,12 +284,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Ok(true) => {
                     println!("        找岩漿：到現在看過 {} 個區塊，知道 {} 個池子", scout.count(), crate::nether::load().len());
                     course.turn(); // 下一趟換一個方向
-                    back = now + if act::lacks(bot)?.is_empty() { GEARED } else { VISIT }; prepare = PREPARE; w.mouth = None;
+                    back = now + if act::lacks(bot)?.is_empty() && crate::build::more() { GEARED } else { VISIT }; prepare = PREPARE; w.mouth = None;
                 }
                 Ok(false) => {} // 沒有家，或剛打完架不能傳送，一分鐘後再試
                 Err(e) => println!("        {e}"),
             }
             all = crate::bag(bot)?; // 從箱子拿的不是別人給的，中途出錯也一樣
+            farmer.farms = crate::farm::load(); // 大田是回家的時候開的
+            state.0.lock().unwrap().fence.farms = farmer.farms.clone();
             continue;
         }
         let lacks = act::lacks(bot)?;
@@ -291,6 +301,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let fed = act::has_food(bot);
         // 裝備齊了就不趕時間，夠飽的話血補到九成再出去
         w.low = act::low(*crate::MOST.lock().unwrap(), std::mem::take(&mut resting) || done && w.food >= 18);
+        // 在水裡不能休息，血很少的話在外面休息也危險，先傳送回家。剛打完架伺服器不給傳，就隔兩秒再試
+        if w.mouth.is_none() && w.ticks >= limp && flees_home(bot.health()?, w.low, float.is_some()) {
+            limp = w.ticks + 40;
+            if crate::go::retreat(bot).await? {
+                println!("        血剩 {:.1}，傳送回家", bot.health()?);
+                (roamed, job, no, back) = (true, None, 0, w.ticks);
+                continue;
+            }
+        }
         if float.is_none() && let Some(a) = task::recover(&w, &Near::new(&w), can, fed) { resting = a == WAIT; (bench, why) = (Some(a), if a == WAIT { "休息回血" } else { mood::say(bot, Mood::Hungry); "先找食物" }); }
         let weak = bench.is_some() || task::weak(&w) && fed;
         if !weak && prepare > 0 && w.foes.is_empty() && float.is_none() {
@@ -459,6 +478,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             (bench, why) = (Some(task::next(&w, &Near::new(&w), can, 0).map_or(WAIT, |n| n.0)), if w.foes.is_empty() { "回到地面" } else { "躲怪物" });
         }
         if bench.is_some() { job = None; }
+        // 人在外圍籬笆裡面，AI 走路不會開門，要先出去。巡邏自己會開，不用
+        if step >= pent && (bench.is_some_and(|a| a != WAIT) || !done) && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::build::enclosed(me) {
+            println!("        從外圍籬笆的門出去");
+            if let Err(e) = crate::build::go_out(bot, &fence).await { println!("        {e}"); pent = step + 30; }
+            (roamed, job, no) = (true, None, 0);
+            continue;
+        }
         let more = job.filter(|j: &(usize, u32)| j.1 > 0 && (!done || useful(&w, 1 << j.0, hunt) != 0)).and_then(|(t, left)| Some((t, left, task::next(&w, &Near::of(&w, t), can, t)?)));
         // 做完了或做不下去，就讓 AI 選下一個任務
         let (t, left, (a, last)) = match (bench, more) {
@@ -478,17 +504,27 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     // 還不知道哪裡有岩漿，就順便走遠一點找
                     let search = crate::nether::searching(bot)?;
                     let home = crate::build::door().filter(|h| (h.x - me.x).abs().max((h.z - me.z).abs()) > PATROL);
-                    let turn = if let (true, Some(h)) = (search, crate::build::door()) { course.next(me, h, &scout.seen) } else { home.map_or_else(|| { let mut t = 0.; for _ in 0..8 { t = rng.below(360) as f64; if !course.risky(me, t) { break; } } t }, |h| ((h.z - me.z) as f64).atan2((h.x - me.x) as f64).to_degrees()) };
+                    // 大致往同一個方向走，才走得遠。真的發生過：每 20 格隨便換方向，一場都在家附近繞，一隻怪物也沒看到
+                    let turn = if let (true, Some(h)) = (search, crate::build::door()) { course.next(me, h, &scout.seen) } else {
+                        if let Some(h) = home { heading = ((h.z - me.z) as f64).atan2((h.x - me.x) as f64).to_degrees(); }
+                        else { heading += rng.below(41) as f64 - 20.; for _ in 0..8 { if !course.risky(me, heading) { break; } heading = rng.below(360) as f64; } }
+                        heading
+                    };
                     let what = if search { "找岩漿" } else { "巡邏找怪物" };
                     state.0.lock().unwrap().doing = what.into();
                     println!("[{}] 第 {} 步  {what}  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
                     mood::think(bot, if search { "找岩漿" } else { "練等級" });
                     // 現在不能用魔法的話，就不要為了怪物停下來
-                    if let Err(e) = crate::go::patrol(bot, &fence, turn, 20., if able { 16. } else { 0. }).await {
+                    let went = crate::go::patrol(bot, &fence, turn, 20., if able { 16. } else { 0. }).await;
+                    if went.is_ok() { boxed = 0; }
+                    if let Err(e) = went {
                         println!("        {e}");
-                        if e.to_string() != crate::go::SPOTTED { bot.wait_ticks(20).await; }
+                        if e.to_string() != crate::go::SPOTTED { heading = rng.below(360) as f64; bot.wait_ticks(20).await; }
+                        // 真的發生過：掉進凹地，每秒試一次，站在同一格 100 多秒。傳送回家再出門
+                        boxed = if e.to_string() == crate::go::BOXED { boxed + 1 } else { 0 };
+                        if boxed >= 3 { println!("        走不出去，先回家"); (boxed, back) = (0, w.ticks); }
                         // 是精英怪就記住那裡，換個方向繞開
-                        else if let Some(&p) = act::menace(bot, act::WARY)?.first() { println!("        精英怪在 {} {} {}，繞開", p.x, p.y, p.z); course.avoid(p); }
+                        else if let Some(&p) = act::menace(bot, act::WARY)?.first() { println!("        精英怪在 {} {} {}，繞開", p.x, p.y, p.z); course.avoid(p); heading += 180.; }
                     }
                     roamed = true;
                     job = None;
@@ -717,6 +753,12 @@ mod tests {
         let at = |food: i32, far: Option<i32>| { let mut w = World::blank(); w.food = food; w.foes = far.map(|d| Foe { kind: Kind::Archer, x: w.x + d, y: w.y, z: w.z }).into_iter().collect(); w };
         assert!(may_eat(&at(20, None)) && may_eat(&at(9, Some(15))));
         assert!(!may_eat(&at(9, Some(4))) && !may_eat(&at(15, Some(15))));
+    }
+    /// 剩 1.9 滴血又在水裡，要回家；血夠就不用
+    #[test]
+    fn goes_home_when_nearly_dead() {
+        assert!(flees_home(1.9, 18, true) && flees_home(1.9, 18, false) && flees_home(17., 18, true));
+        assert!(!flees_home(17., 18, false) && !flees_home(25., 18, true));
     }
     /// 真的發生過：為了躲怪物挖了 3 格深的洞，就被當成待在地底，傳送回家，出門又躲，一直重複
     #[test]

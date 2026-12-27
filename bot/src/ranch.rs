@@ -116,7 +116,7 @@ impl Rancher {
         let pen = pens[i];
         let work = async {
             match &job {
-                Job::Lead(_, k) => { let a = wild.iter().find(|a| a.1 == *k).ok_or("動物走了")?; lead(bot, fence, pen, &a.0, feed(*k).ok_or("不知道牠吃什麼")?).await }
+                Job::Lead(_, k) => { let a = wild.iter().find(|a| a.1 == *k).ok_or("動物走了")?; go::HOLD.store(true, Relaxed); lead(bot, fence, pen, &a.0, feed(*k).ok_or("不知道牠吃什麼")?).await }
                 Job::Breed(_) => {
                     let two: Vec<_> = all.iter().filter(|a| pen.holds(a.2) && a.1 == inside[i][0]).take(2).collect();
                     enter(bot, fence, pen).await?;
@@ -127,8 +127,10 @@ impl Rancher {
             }
         };
         let mut did = tokio::time::timeout(Duration::from_secs(if matches!(job, Job::Lead(..)) { 240 } else { 90 }), work).await.unwrap_or_else(|_| Err("時間到了還沒做完".into()));
+        go::HOLD.store(false, Relaxed);
         // 不管成不成，人要出來，門要關好
         let shut = leave(bot, fence, pen).await;
+        if matches!(job, Job::Lead(..)) && let Err(e) = build::shut(bot, fence).await { println!("        外圍的門沒關好：{e}"); }
         // 門關好了再看一次，牠還在裡面才算
         if let (Job::Lead(_, k), true) = (&job, did.is_ok()) {
             bot.wait_ticks(20).await;
@@ -233,6 +235,7 @@ async fn lead(bot: &Client, fence: &Fence, pen: Pen, a: &EntityRef, food: ItemKi
             let gap = || -> Try<f64> { Ok(a.position().map_err(|_| "動物不見了")?.distance_to(bot.position()?)) };
             for _ in 0..80 { if gap()? < 4. { break; } bot.wait_ticks(1).await; }
             if gap()? > 7. { near(bot, fence, a).await?; bot.hold(food)?; continue; }
+            bot.hold(food)?; // 開過外圍的門，手會空著
             toward(bot, fence, to, 2, 0).await?;
         }
         if open { home::swing(bot, pen.0, true).await?; }

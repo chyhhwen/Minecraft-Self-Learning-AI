@@ -137,8 +137,8 @@ impl Farmer {
     pub async fn next(&mut self, bot: &Client, fence: &Fence, w: &World, me: BlockPos, can: u32) -> Try<Next> {
         let (food, seeds) = (act::count(bot, &act::food())?, act::count(bot, &ItemKind::WheatSeeds.into())?);
         let roam = || task::next(w, &Near::of(w, task::COW), can, task::COW).map_or(Next::Rest, |n| Next::Act(n.0));
-        // 有小麥就做麵包。在自己的領地裡不亂放工作台，回家再做
-        if self.left > 0 && act::count(bot, &ItemKind::Wheat.into())? >= BREAD && !self.land.as_ref().is_some_and(|l| l.holds(me)) { return self.make(bot, w, me, can, ItemKind::Bread, false, 0).await; }
+        // 有小麥就做麵包。在自己的領地裡和籬笆旁邊不亂放工作台，回家再做
+        if self.left > 0 && act::count(bot, &ItemKind::Wheat.into())? >= BREAD && !self.land.as_ref().is_some_and(|l| l.close(me)) { return self.make(bot, w, me, can, ItemKind::Bread, false, 0).await; }
         if food >= PLENTY || self.quit { return Ok(Next::Rest); }
         // 在地底就不為了種田爬上來，路上常常有怪物。真的發生過，爬到一半被打死
         if w.mouth.is_some() { return Ok(Next::Rest); }
@@ -353,6 +353,69 @@ async fn scoop(bot: &Client, at: BlockPos) -> Try {
     }
     Err("沒撈到水".into())
 }
+/// 大田總共種幾株
+pub const BIG: i32 = 48;
+/// 大田分成 3×3 塊，中間那塊是水，四周八塊照小田的方法種。走道排成三條，從田邊走得進去
+fn big(water: BlockPos) -> Vec<Farm> {
+    (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))).filter(|&c| c != (0, 0)).map(|(x, z)| Farm { spot: water.up(1) + BlockPos::new(x * 3, 0, z * 3), east: true }).collect()
+}
+/// 大田的木框和土鋪好了，就倒水、翻土、種下去；熟了就收。以前開的小田被大田蓋掉的就不再記。最多做 secs 秒
+pub async fn plough(bot: &Client, secs: u64) -> Try {
+    let Some(water) = build::field() else { return Ok(()) };
+    let all = big(water);
+    let soil = |p: BlockPos| act::block(bot, p).map(|s| tillable(s) || BlockKind::from(s) == BlockKind::Farmland);
+    for f in &all { for p in f.plots().into_iter().chain(f.lane()) { if !soil(p.down(1))? { return Ok(()); } } }
+    let mut farms = load();
+    let over = |f: &Farm| f.far(water) <= 6 && !all.contains(f);
+    if farms.iter().any(over) || all.iter().any(|f| !farms.contains(f)) {
+        farms.retain(|f| !over(f));
+        for &f in &all { if !farms.contains(&f) { farms.push(f); } }
+        save(&farms);
+    }
+    let fence = Fence { farms, lit: crate::light::load(), ..Default::default() };
+    let begin = std::time::Instant::now();
+    if !wet(act::block(bot, water)?) {
+        // 四邊和底下都是實心的，水才不會流掉
+        for (x, y, z) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] { if see::solid(act::block(bot, water + BlockPos::new(x, y, z))?).is_none() { return Err("放水的地方旁邊還有洞，先不倒水".into()); } }
+        fill(bot, &fence).await?;
+        reach(bot, &fence, water.up(1).west(1)).await?;
+        safe(bot)?;
+        pour(bot, water.up(1)).await?;
+        println!("        大田倒好水了");
+    }
+    let mut did = 0;
+    for f in all {
+        if begin.elapsed().as_secs() >= secs { println!("        大田整理了 {did} 塊，剩下的下次再弄"); return Ok(()); }
+        let bare_soil = f.plots().into_iter().chain(f.lane()).filter(|&p| act::block(bot, p.down(1)).is_ok_and(tillable)).count();
+        let gaps = if act::count(bot, &ItemKind::WheatSeeds.into())? > 0 { empty(bot, f)? } else { 0 };
+        if bare_soil + gaps == 0 && ages(bot, f)?.iter().filter(|&&a| a == 7).count() < BREAD as usize { continue; }
+        if act::count(bot, &HOES.to_vec().into())? == 0 { return Err("沒有鋤頭，大田先不翻土".into()); }
+        reach(bot, &fence, f.spot).await?;
+        let r = tokio::time::timeout(std::time::Duration::from_secs(60), tend(bot, f)).await.unwrap_or_else(|_| Err("60 秒內沒做完".into()));
+        bot.set_crouching(false);
+        r?;
+        did += 1;
+    }
+    if did > 0 {
+        let mut grown = 0;
+        for f in big(water) { grown += ages(bot, f)?.len(); }
+        println!("        大田整理了 {did} 塊，現在有 {grown} 株小麥");
+        // 走出去，才不會站在田裡
+        reach(bot, &fence, water.up(1) + BlockPos::new(-5, 0, 0)).await.or_else(|e| { println!("        {e}"); Try::Ok(()) })?;
+    }
+    // 倒掉的那桶是著火時救命用的，再去裝滿
+    if act::count(bot, &ItemKind::WaterBucket.into())? == 0 && let Err(e) = fill(bot, &fence).await { println!("        水桶沒裝滿：{e}"); }
+    Ok(())
+}
+/// 走到 to，一次幾步，看到怪物就停
+async fn reach(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
+    for _ in 0..40 {
+        if see::block_at(bot.position()?) == to { return act::halt(bot, to).await; }
+        safe(bot)?;
+        crate::ranch::toward(bot, fence, to, 8, 0).await?;
+    }
+    Err("走不到田裡".into())
+}
 /// 去領地旁邊的湖把水桶裝滿
 pub async fn fill(bot: &Client, fence: &Fence) -> Try {
     if act::count(bot, &ItemKind::WaterBucket.into())? > 0 { return Ok(()); }
@@ -369,7 +432,7 @@ pub async fn fill(bot: &Client, fence: &Fence) -> Try {
 /// 把 at 腳下那格挖掉，倒水進去，水就跟地面一樣高
 async fn pour(bot: &Client, at: BlockPos) -> Try {
     if !act::block(bot, at)?.is_air() { act::break_block(bot, at).await?; }
-    act::break_block(bot, at.down(1)).await?;
+    if !act::block(bot, at.down(1))?.is_air() { act::break_block(bot, at.down(1)).await?; }
     bot.hold(ItemKind::WaterBucket)?;
     act::face(bot, act::aim(bot, at.down(2), true)?.ok_or("看不到坑底")?).await?;
     act::use_held(bot)?;

@@ -39,10 +39,11 @@ pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<
     let start = see::block_at(bot.position()?);
     for _ in 0..30 {
         let me = see::block_at(bot.position()?);
+        let doors = crate::build::posterns();
         let path = {
             let world = bot.world()?;
             let world = world.read();
-            plan(|p| world.get_block_state(p), start, me, to, |p| (p.x, p.z) == (to.x, to.z) && (p.y - to.y).abs() <= 2).ok_or("找不到路")?
+            plan(|p| ajar(world.get_block_state(p), p, &doors), start, me, to, |p| (p.x, p.z) == (to.x, to.z) && (p.y - to.y).abs() <= 2).ok_or("找不到路")?
         };
         println!("從 {} {} {} 走 {} 步，要挖 {} 格：", me.x, me.y, me.z, path.len(), path.iter().map(|m| m.dig.len()).sum::<usize>());
         for m in path.iter().filter(|m| m.way != Way::Walk || !m.dig.is_empty()) {
@@ -62,6 +63,8 @@ pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<
     Err("重找 30 次路還是走不到".into())
 }
 
+/// 八個方向都沒有路
+pub const BOXED: &str = "四面都走不出去";
 /// 走到一半看到怪物，馬上要處理，不用等
 pub const SPOTTED: &str = "看到怪物，先停";
 /// 往 turn 度那邊走 far 格左右，那邊不通就換方向。不挖東西，也不踩自己種的小麥
@@ -70,14 +73,15 @@ pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Tr
 pub async fn patrol(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> act::Try { stray(bot, fence, turn, far, alert).await }
 async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> act::Try {
     let me = see::block_at(bot.position()?);
+    let doors = crate::build::posterns();
     let path = {
         let world = bot.world()?;
         let world = world.read();
-        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
+        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors) };
         (0..8).find_map(|n| {
             let mid = leg(me, me + BlockPos::new(100, 0, 0), turn + n as f64 * 45., far);
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
-        }).ok_or("四面都走不出去")?
+        }).ok_or(BOXED)?
     };
     // 邊走邊看，精英怪靠近就停。真的發生過：一次走 20 格不看四周，走完才發現精英怪在 4 格外，被打死了。
     // 出發時就在附近、還不算近的，只要沒有更靠近就繼續走開，不然會走一步停一步
@@ -170,13 +174,14 @@ async fn hike(bot: &Client, to: BlockPos) -> act::Try {
     for _ in 0..40 {
         let me = see::block_at(bot.position()?);
         if ((to.x - me.x) as f64).hypot((to.z - me.z) as f64) <= LEG { return Ok(()); }
+        let doors = crate::build::posterns();
         let path = {
             let world = bot.world()?;
             let world = world.read();
             // 前面不通就往旁邊繞
             [0., 40., -40., 80., -80.].iter().find_map(|&turn| {
                 let mid = leg(me, to, turn, LEG);
-                plan(|p| world.get_block_state(p), me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 5)
+                plan(|p| ajar(world.get_block_state(p), p, &doors), me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 5)
             }).ok_or("找不到路")?
         };
         println!("從 {} {} {} 往前走 {} 步", me.x, me.y, me.z, path.len());
@@ -199,6 +204,12 @@ fn railing(s: BlockState) -> BlockState {
     let k = BlockKind::from(s).to_str();
     if k.ends_with("_fence_gate") && s.is_collision_shape_empty() { BlockState::AIR } else if k.ends_with("_fence") || k.ends_with("_fence_gate") || k.ends_with("_wall") { BlockKind::Cactus.into() } else { s }
 }
+/// 外圍籬笆的門關著也走得過去，走到的時候會自己開、過了再關。逃跑的時候來不及開，不算
+fn ajar(s: Option<BlockState>, p: BlockPos, doors: &[BlockPos]) -> Option<BlockState> {
+    s.map(|s| if doors.contains(&p) && BlockKind::from(s).to_str().ends_with("_fence_gate") { BlockState::AIR } else { s })
+}
+/// 帶著動物的時候不要關門，不然牠會被關在外面。帶完再一起關
+pub static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
 pub async fn hop(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try { hop_by(bot, fence, to, most, 0).await }
 /// 同上，走到離 to 這麼多格以內就好
@@ -207,10 +218,11 @@ pub async fn hop_by(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
 pub async fn chase(bot: &Client, fence: &Fence, to: BlockPos, most: usize) -> act::Try { leap(bot, fence, to, most, 0, false).await }
 async fn leap(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32, swim: bool) -> act::Try {
     let me = see::block_at(bot.position()?);
+    let doors = crate::build::posterns();
     let path = {
         let world = bot.world()?;
         let world = world.read();
-        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p).map(railing) };
+        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors).map(railing) };
         // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
         plan(get, me + BlockPos::new(1000, 0, 1000), me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by).ok_or("找不到路")?
     };
@@ -316,10 +328,22 @@ async fn follow(bot: &Client, path: &[Move], fast: bool) -> act::Try {
     let plain = |m: &Move| m.way == Way::Walk && m.dig.is_empty();
     let mut from = see::block_at(bot.position()?);
     let mut skip = 0; // 快泳已經游過的
+    let doors = crate::build::posterns();
+    let mut behind = Some(from).filter(|p| doors.contains(p)); // 剛走過的門，離開那格再關
     for (i, m) in path.iter().enumerate() {
         let way = m.to - from;
         from = m.to;
         if i < skip { continue; }
+        // 外圍籬笆的門：停下來開，過去再關
+        let gate = m.way == Way::Walk && doors.contains(&m.to);
+        if !fast && (gate || behind.is_some()) && m.way == Way::Walk && m.dig.is_empty() {
+            act::halt(bot, m.to - way).await?;
+            if gate { crate::home::swing(bot, m.to, true).await?; }
+            act::walk(bot, m.to).await?;
+            if let Some(b) = behind.take() && !HOLD.load(std::sync::atomic::Ordering::Relaxed) { crate::home::swing(bot, b, false).await?; }
+            if gate { behind = Some(m.to); }
+            continue;
+        }
         // 前面是一長段直的、夠深的水就快泳
         if m.way == Way::Swim && way.y == 0 && bot.physics()?.is_in_water() {
             let line: Vec<BlockPos> = {
@@ -549,6 +573,22 @@ mod tests {
             assert!(go(ring(BlockKind::OakFence), false).is_none(), "圍起來 {railed}");
             assert!(go(ring(BlockKind::OakFenceGate), false).is_none(), "門關著 {railed}");
             assert!(go(ring(BlockKind::OakFenceGate), true).is_some_and(|p| p.iter().any(|m| m.to == at(2, 0, 0))), "門開著 {railed}");
+        }
+    }
+
+    /// 自己外圍籬笆的門關著也算走得過去，別的門（例如豬圈的）不算
+    #[test]
+    fn walks_through_its_own_gates() {
+        let ring: HashMap<_, _> = (-2..=2).flat_map(|a| [(a, 2), (a, -2), (2, a), (-2, a)]).map(|(x, z)| (at(x, 0, z), if (x, z) == (2, 0) { BlockKind::OakFenceGate } else { BlockKind::OakFence })).collect();
+        for railed in [false, true] {
+            let go = |doors: &[BlockPos]| plan(|p| {
+                let s = ajar(Some(ring.get(&p).copied().unwrap_or(if p.y < 0 { BlockKind::Stone } else { BlockKind::Air }).into()), p, doors)?;
+                Some(if railed { railing(s) } else { s })
+            }, at(1000, 0, 1000), at(0, 0, 0), GOAL, |p| p == GOAL);
+            assert!(go(&[]).is_none(), "別的門 {railed}");
+            assert!(go(&[at(0, 0, 2)]).is_none(), "那裡是柵欄不是門 {railed}");
+            let path = go(&[at(2, 0, 0)]).expect("自己的門");
+            assert!(path.iter().any(|m| m.to == at(2, 0, 0) && m.way == Way::Walk && m.dig.is_empty()), "用走的過門 {railed}");
         }
     }
 
