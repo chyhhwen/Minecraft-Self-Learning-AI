@@ -57,6 +57,8 @@ pub fn found() -> bool { Notes::load(Goal::Rods).fort.is_some() }
 /// 記得的事：看過的區塊、要塞上看過的落腳處、走過的地方
 #[derive(Default)]
 struct Notes { seen: HashSet<(i32, i32)>, fort: Option<BlockPos>, tops: Vec<BlockPos>, been: Vec<BlockPos> }
+/// 找堡壘時看過哪些區塊，和找到的堡壘在哪裡，給重播頁看
+pub fn known() -> (Vec<(i32, i32)>, Option<[i32; 3]>) { let n = Notes::load(Goal::Rods); let mut all: Vec<_> = n.seen.into_iter().collect(); all.sort(); (all, n.fort.map(|f| [f.x, f.y, f.z])) }
 impl Notes {
     fn load(goal: Goal) -> Self {
         let mut n = Notes::default();
@@ -175,6 +177,7 @@ pub async fn hunt(bot: &Client, goal: Goal, minutes: u64) -> Try {
     // 馬上傳送。剛被打過傳不了的話，先圍起來再等，不要站在外面等
     if bot.health()? > 0. && hell::call(bot, 1).await.is_err() && hell::inside(bot)? { let me = here(bot)?; if let Err(e) = act::shell(bot, me, 0).await { println!("        {e}"); } }
     println!("        在地獄待了 {} 秒，拿到 {got} 個{}，血 {:.1}", begin.elapsed().as_secs(), goal.name(), bot.health()?);
+    crate::trace::mark(&format!("地獄：{} 秒，{got} 個{}{}", begin.elapsed().as_secs(), goal.name(), did.as_ref().err().map_or(String::new(), |e| format!("，{e}"))));
     match did { Err(e) if got == 0 => Err(e.into()), _ => Ok(()) }
 }
 pub fn still(bot: &Client) { bot.walk(WalkDirection::None); bot.set_jumping(false); bot.set_crouching(false); }
@@ -257,6 +260,8 @@ impl<'a> Quest<'a> {
         let me = here(self.bot)?;
         let Some(w) = self.notes.way(me, self.way, &self.shut) else { self.shut.clear(); return Err("四面都走不出去".into()) };
         self.way = w;
+        // 邊走邊存。真的發生過：走了 414 格後斷線，看過哪裡全沒記到
+        self.notes.save(self.goal);
         println!("        找{}：從 {} {} {} 往 {w:.0} 度走，看過 {} 個區塊", self.goal.place(), me.x, me.y, me.z, self.notes.seen.len());
         self.toward(leg(me, w, 100.)).await
     }
@@ -328,7 +333,8 @@ impl<'a> Quest<'a> {
         let first = near.first().map_or(0, |f| { let d = *f - me; if d.x.abs() > d.z.abs() { if d.x > 0 { 3 } else { 2 } } else if d.z > 0 { 1 } else { 0 } });
         println!("        圍起來躲一下，血 {:.1}", bot.health()?);
         let mut shut = false;
-        for _ in 0..2 { shut = act::shell(bot, me, first).await?.1; if shut { break; } }
+        // 剛停下來的時候眼睛的位置可能還沒跟上，等一下再放
+        for _ in 0..4 { still(bot); bot.wait_ticks(4).await; shut = act::shell(bot, me, first).await?.1; if shut { break; } }
         if !shut { println!("        圍不起來"); return Err(HOME.into()); }
         // 圍起來還是被打，就是躲不了
         if act::mend(bot).await.is_err() { return Err(HOME.into()); }

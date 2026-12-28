@@ -811,7 +811,7 @@ pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPo
         shut = false;
         let foe = see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(*at, p, d.width as f64, d.height as f64)));
         let under = block(bot, at.down(1))?;
-        println!("        還差 {} {} {}，那格是 {}，底下是 {}{}", at.x, at.y, at.z, BlockKind::from(s), BlockKind::from(under), if foe { "，怪物站在那裡" } else { "" });
+        println!("        還差 {} {} {}，那格是 {}，底下是 {}{}，眼睛在 {:.2}", at.x, at.y, at.z, BlockKind::from(s), BlockKind::from(under), if foe { "，怪物站在那裡" } else { "" }, bot.eye_position()?);
     }
     Ok((put, shut))
 }

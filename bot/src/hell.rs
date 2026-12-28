@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// 地獄那邊的門在哪裡，和走出來站哪一格
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/nether.txt");
+/// 地獄那邊的門在哪裡，給重播頁看
+pub fn gate() -> Option<Vec<i32>> { let v: Vec<i32> = std::fs::read_to_string(FILE).ok()?.split_whitespace().take(3).filter_map(|n| n.parse().ok()).collect(); (v.len() == 3).then_some(v) }
 /// 進地獄前放在家裡的東西，一行一種：名字和幾格。拿回來就刪掉
 const STASH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/stash.txt");
 fn stashed(s: &str) -> Vec<(String, usize)> { s.lines().filter_map(|l| { let (k, n) = l.trim().split_once(' ')?; Some((k.to_string(), n.parse().ok()?)) }).collect() }
@@ -88,12 +90,19 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     did
 }
 
+/// 搭橋圍牆的要帶幾塊
+const FILL: i32 = 192;
 /// 從箱子補滿搭橋的、吃的和鎬
 async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, blaze::PICKS, 1), (ItemKind::Bread, 32, 64)] {
         let lack = want - act::count(bot, &vec![k].into())?;
         let name = boxes::name(k);
         if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(slot)).await?; }
+    }
+    // 搭橋圍牆的還不夠，就拿地獄岩補。真的發生過：做石鎬用掉鵝卵石，差 2 塊去不成，箱子裡卻有 384 塊地獄岩
+    for k in [ItemKind::Netherrack, ItemKind::CobbledDeepslate] {
+        let (lack, name) = (FILL - act::count(bot, &act::filler())?, boxes::name(k));
+        if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(64)).await?; }
     }
     Ok(())
 }

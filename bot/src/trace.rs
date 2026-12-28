@@ -55,11 +55,32 @@ pub fn make() { if let Err(e) = write() { println!("        重播的清單沒�
 fn write() -> std::io::Result<()> {
     let mut all: Vec<PathBuf> = fs::read_dir(DIR)?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "js")).collect();
     all.sort();
-    let mut games = vec![];
-    for f in all.iter().rev() { games.extend(brief(&String::from_utf8_lossy(&fs::read(f)?))); }
+    let (mut games, mut trips) = (vec![], vec![]);
+    for f in all.iter().rev() { let s = fs::read(f)?; let s = String::from_utf8_lossy(&s); games.extend(brief(&s)); trips.extend(below(&s)); }
     let home = build::door().or(home::load().map(|h| h.0)).map(|p| [p.x, p.y, p.z]);
-    fs::write(format!("{LIST}.new"), format!("LIST({})\n", serde_json::json!({ "games": games, "home": home })).replace("},{", "},\n{"))?;
+    fs::write(format!("{LIST}.new"), format!("LIST({})\n", serde_json::json!({ "games": games, "home": home, "nether": { "trips": trips, "gate": hell::gate(), "seen": crate::blaze::known().0, "fort": crate::blaze::known().1 } })).replace("},{", "},\n{"))?;
     fs::rename(format!("{LIST}.new"), LIST)
+}
+/// 一場裡進地獄的每一趟，新的在前：哪一場、走過的 [秒, x, y, z, 血]、最後怎樣。走不到 3 格又沒掉血的點省略
+fn below(s: &str) -> Vec<serde_json::Value> {
+    let rows: Vec<String> = s.lines().filter_map(unwrap).collect();
+    let Some(start) = rows.first().and_then(|r| r.strip_prefix("# ")?.parse::<u64>().ok()) else { return vec![] };
+    let mut trips: Vec<(Vec<[f64; 5]>, Option<String>)> = vec![];
+    let mut inside = false;
+    for r in &rows[1..] {
+        let w: Vec<&str> = r.split('\t').collect();
+        if w[0] == "!" { if let (Some(what), Some(t)) = (w.get(2).filter(|m| m.starts_with("地獄：") || m.contains("死了")), trips.last_mut()) { if t.1.is_none() && (inside || what.starts_with("地獄：")) { t.1 = Some(what.trim_start_matches("地獄：").to_string()); } } continue; }
+        let n: Vec<f64> = [0, 1, 2, 3, 4].iter().filter_map(|&i| w.get(i)?.parse().ok()).collect();
+        let Ok(p) = <[f64; 5]>::try_from(n) else { continue };
+        let now = w.get(6) == Some(&"1");
+        if now {
+            if !inside { trips.push((vec![], None)); }
+            let path = &mut trips.last_mut().unwrap().0;
+            if path.last().is_none_or(|o| (o[1] - p[1]).abs().max((o[2] - p[2]).abs()).max((o[3] - p[3]).abs()) >= 3. || (o[4] - p[4]).abs() >= 0.5) { path.push(p); }
+        } else if inside && let Some(o) = trips.last_mut().unwrap().0.last().copied() { trips.last_mut().unwrap().0.push([p[0], o[1], o[2], o[3], p[4]]); } // 什麼時候離開的
+        inside = now;
+    }
+    trips.into_iter().rev().map(|(path, end)| serde_json::json!({ "start": start, "path": path, "end": end })).collect()
 }
 /// 一場的開始時間、幾秒、結果。還沒動過的不算
 fn brief(s: &str) -> Option<serde_json::Value> {
@@ -79,6 +100,15 @@ mod tests {
         let a = Spot { at: [-294, 64, -38], hp: "31.0".into(), food: 20, hell: false, doing: "回家一趟".into(), mind: "好累\n\t喔".into() };
         assert_eq!(line(2, &Spot::default(), &a), "2\t-294\t64\t-38\t31.0\t20\t0\t回家一趟\t好累  喔\n");
         assert_eq!(line(4, &a, &Spot { hell: true, ..a.clone() }), "4\t-294\t64\t-38\t31.0\t20\t1\t\t\n");
+    }
+    /// 一場進兩次地獄算兩趟，沒動的點不重複記，最後怎樣要接在對的那趟
+    #[test]
+    fn finds_every_trip_below() {
+        let all: String = ["# 100", "2\t0\t64\t0\t20\t20\t0\t走路\t", "4\t-49\t52\t-13\t20\t20\t1\t\t", "6\t-49\t52\t-14\t20\t20\t1\t\t", "8\t-40\t52\t-14\t15\t20\t1\t\t", "10\t0\t64\t0\t15\t20\t0\t\t", "!\t10\t地獄：6 秒，太危險", "20\t-49\t52\t-13\t20\t20\t1\t\t", "!\t22\t這場結束：死了"].map(wrap).concat();
+        assert_eq!(serde_json::Value::from(below(&all)), serde_json::json!([
+            { "start": 100, "path": [[20., -49., 52., -13., 20.]], "end": "這場結束：死了" },
+            { "start": 100, "path": [[4., -49., 52., -13., 20.], [8., -40., 52., -14., 15.], [10., -40., 52., -14., 15.]], "end": "6 秒，太危險" }]));
+        assert!(below(&wrap("# 100")).is_empty());
     }
     /// 寫進去的讀得回來，引號也不會壞掉。只有開頭的不列出來
     #[test]

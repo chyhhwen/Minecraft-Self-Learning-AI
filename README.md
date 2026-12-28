@@ -102,7 +102,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/web.rs`：把 bot 的狀態和四周的方塊送給瀏覽器
 - `bot/src/view.html`：看畫面的網頁
 - `bot/src/trace.rs`：記錄真伺服器的場次，做成重播
-- `docs/`：真伺服器重播的網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址
+- `docs/`：真伺服器重播和地獄追蹤的網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址
 - `bot/server.ps1`：開本機測試伺服器
 
 ## 規則

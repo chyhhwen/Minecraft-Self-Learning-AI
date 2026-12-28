@@ -9,9 +9,10 @@ main{max-width:1320px;margin:auto;padding:16px;display:grid;grid-template-column
 h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;color:#b4bba6;font-weight:600}
 .bar{display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap}
 button,select{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:6px 14px;max-width:100%}
+main[hidden]{display:none}nav{max-width:1320px;margin:auto;padding:16px 16px 0;display:flex;gap:10px}
 button:hover{background:#3d4438}button.on{background:#4f6f3a}
 input[type=range]{flex:1;min-width:140px;accent-color:#3987e5}
-#map{width:100%;height:560px;display:block;background:#23281f;border-radius:4px;cursor:grab;touch-action:none}
+#map,#nmap{width:100%;height:560px;display:block;background:#23281f;border-radius:4px;cursor:grab;touch-action:none}
 .plot{position:relative}.plot canvas{width:100%;height:90px;display:block;cursor:crosshair}
 .tip{position:absolute;top:0;pointer-events:none;background:#0f120e;border:1px solid #525a4b;border-radius:4px;padding:2px 8px;font-size:13px;white-space:nowrap}
 #clock{font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -23,8 +24,12 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:8px 0}dt{colo
 small,.note{color:#b4bba6;font-size:13px}
 table{border-collapse:collapse;font-size:13px;width:100%}td,th{text-align:left;padding:3px 10px 3px 0;border-bottom:1px solid #33392f}
 details div{max-height:320px;overflow:auto}
-@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}#map{height:380px}}
-</style></head><body><main>
+#trips{overflow-x:auto}#trips tr[data-n]{cursor:pointer}#trips tr[data-n]:hover{background:#262b22}#trips tr.on{background:#33392f}#trips td{white-space:nowrap}#trips td:last-child{white-space:normal;min-width:160px}
+#trips td button{padding:2px 8px;font-size:13px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}#map,#nmap{height:380px}}
+</style></head><body>
+<nav><button id="tab0">每場重播</button><button id="tab1">地獄追蹤</button></nav>
+<main id="games">
 <section>
 <div class="bar"><h1>真伺服器重播</h1><select id="game" aria-label="哪一場"></select></div>
 <canvas id="map" role="img" aria-label="走過的路線，上面是北"></canvas>
@@ -37,6 +42,16 @@ details div{max-height:320px;overflow:auto}
 <details><summary>用表格看（每分鐘一筆）</summary><div><table id="table"></table></div></details>
 </section>
 <aside><p id="doing"></p><p id="mind"></p><dl id="stat"></dl><h2>發生的事（點了跳過去）</h2><ul id="events"></ul></aside>
+</main>
+<main id="nether" hidden>
+<section>
+<h1>地獄追蹤</h1>
+<canvas id="nmap" role="img" aria-label="在地獄走過的路線，上面是北"></canvas>
+<div class="bar"><button id="nfit">看全部</button></div>
+<p class="note">藍線是選到的那一趟，灰線是其他趟，深綠色格子是找堡壘時看過的地方。拖曳移動地圖，滾輪放大縮小。</p>
+<h2>每一趟（點一列在地圖上看）</h2><div id="trips"></div>
+</section>
+<aside><h2>全部加起來</h2><dl id="nsum"></dl><h2>選到的這一趟</h2><dl id="none"></dl><button id="nplay">看這趟重播</button></aside>
 </main><script>
 let D;const $=i=>document.getElementById(i),BLUE='#3987e5',INK='#e8eadf',DIM='#b4bba6',LINE='#33392f',BAD='#dc3c3d';
 const two=n=>String(n).padStart(2,'0'),clock=s=>`${s>=3600?(s/3600|0)+':':''}${two((s/60|0)%60)}:${two(s%60|0)}`;
@@ -67,16 +82,18 @@ function events(){const E=g.marks.map(m=>({...m}));let was=-99,low=false,did='';
 function size(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;if(c.width!==Math.round(r.width*d)||c.height!==Math.round(r.height*d)){c.width=Math.round(r.width*d);c.height=Math.round(r.height*d)}const x=c.getContext('2d');x.setTransform(d,0,0,d,0,0);x.clearRect(0,0,r.width,r.height);x.font='12px system-ui,"Microsoft JhengHei",sans-serif';return[x,r.width,r.height]}
 function fit(){const world=g.P[at(now)].hell,q=g.P.filter(p=>p.hell===world),X=q.map(p=>p.x),Z=q.map(p=>p.z),r=$('map').getBoundingClientRect();
  const a=Math.min(...X),b=Math.max(...X),c=Math.min(...Z),d=Math.max(...Z);view={x:(a+b)/2,z:(c+d)/2,k:Math.min(12,(r.width-80)/(b-a+1),(r.height-80)/(d-c+1))}}
+function grid(x,W,H,v,sx,sz){const step=[10,20,50,100,200,500,1000,2000,5000].find(s=>s*v.k>=80)??10000;
+ x.lineWidth=1;x.strokeStyle=LINE;x.fillStyle=DIM;
+ for(let n=Math.ceil((v.x-W/2/v.k)/step)*step;sx(n)<W;n+=step){x.beginPath();x.moveTo(sx(n),0);x.lineTo(sx(n),H);x.stroke();x.fillText(n,sx(n)+4,H-6)}
+ for(let n=Math.ceil((v.z-H/2/v.k)/step)*step;sz(n)<H;n+=step){x.beginPath();x.moveTo(0,sz(n));x.lineTo(W,sz(n));x.stroke();if(sz(n)>30&&sz(n)<H-24)x.fillText(n,4,sz(n)-4)}}
+const label=(x,W)=>(s,a,b,left=a>W-110)=>{x.textAlign=left?'right':'left';const d=left?-10:10;x.lineWidth=3;x.strokeStyle='#23281f';x.strokeText(s,a+d,b+4);x.fillStyle=INK;x.fillText(s,a+d,b+4);x.textAlign='left'};
 function map(i){const[x,W,H]=size($('map')),p=g.P[i];if(follow){view.x=p.x;view.z=p.z}
  const sx=v=>(v-view.x)*view.k+W/2,sz=v=>(v-view.z)*view.k+H/2;
- const step=[10,20,50,100,200,500,1000,2000,5000].find(s=>s*view.k>=80)??10000;
- x.lineWidth=1;x.strokeStyle=LINE;x.fillStyle=DIM;
- for(let v=Math.ceil((view.x-W/2/view.k)/step)*step;sx(v)<W;v+=step){x.beginPath();x.moveTo(sx(v),0);x.lineTo(sx(v),H);x.stroke();x.fillText(v,sx(v)+4,H-6)}
- for(let v=Math.ceil((view.z-H/2/view.k)/step)*step;sz(v)<H;v+=step){x.beginPath();x.moveTo(0,sz(v));x.lineTo(W,sz(v));x.stroke();if(sz(v)>30&&sz(v)<H-24)x.fillText(v,4,sz(v)-4)}
+ grid(x,W,H,view,sx,sz);
  const path=(from,to,color,wide)=>{for(const jump of[false,true]){x.beginPath();x.strokeStyle=color;x.lineWidth=jump?1:wide;x.setLineDash(jump?[4,5]:[]);x.lineJoin='round';
   for(let n=from+1;n<=to;n++){const a=g.P[n-1],b=g.P[n];if(a.hell!==p.hell||b.hell!==p.hell||b.jump!==jump)continue;x.moveTo(sx(a.x),sz(a.z));x.lineTo(sx(b.x),sz(b.z))}x.stroke()}x.setLineDash([])};
  path(i,g.P.length-1,'#5d6656',1.5);path(0,i,BLUE,2);
- const word=(s,a,b)=>{x.textAlign=a>W-110?'right':'left';const d=a>W-110?-10:10;x.lineWidth=3;x.strokeStyle='#23281f';x.strokeText(s,a+d,b+4);x.fillStyle=INK;x.fillText(s,a+d,b+4);x.textAlign='left'};
+ const word=label(x,W);
  if(D.home&&!p.hell){const a=sx(D.home[0]),b=sz(D.home[2]);x.fillStyle=INK;x.fillRect(a-5,b-3,10,8);x.beginPath();x.moveTo(a-8,b-3);x.lineTo(a,b-10);x.lineTo(a+8,b-3);x.fill();word('現在的家',a,b)}
  const e=g.marks.find(m=>/死了/.test(m.what)),z=g.P.at(-1);
  if(e&&z.hell===p.hell){const a=sx(z.x),b=sz(z.z);x.strokeStyle=BAD;x.lineWidth=3;x.beginPath();x.moveTo(a-6,b-6);x.lineTo(a+6,b+6);x.moveTo(a+6,b-6);x.lineTo(a-6,b+6);x.stroke();word(e.t-z.t>5?'最後記到這裡，之後死了':'死在這裡',a,b+14)}
@@ -89,7 +106,7 @@ function plot(id,key,min,max){const[x,W,H]=size($(id)),X=t=>EDGE+t/(g.end||1)*(W
  x.beginPath();x.strokeStyle=BLUE;x.lineWidth=2;x.lineJoin='round';g.P.forEach((p,n)=>{if(n)x.lineTo(X(p.t),Y(g.P[n-1][key]));x[n?'lineTo':'moveTo'](X(p.t),Y(p[key]))});x.stroke();
  x.strokeStyle=INK;x.lineWidth=1;x.beginPath();x.moveTo(X(now),4);x.lineTo(X(now),H-16);x.stroke()}
 let lim;
-function draw(){if(!g)return;const i=at(now),p=g.P[i];map(i);plot('hp','hp',0,lim.hp);plot('high','y',lim.low,lim.high);
+function draw(){if(!g||$('games').hidden)return;const i=at(now),p=g.P[i];map(i);plot('hp','hp',0,lim.hp);plot('high','y',lim.low,lim.high);
  $('t').value=now;$('clock').textContent=`${clock(now)} / ${clock(g.end)}`;$('doing').textContent=p.doing||'—';$('mind').textContent=p.mind?`「${p.mind}」`:'';
  $('stat').innerHTML=`<dt>血量</dt><dd>${p.hp}</dd><dt>飽食</dt><dd>${p.food===null?'這時沒記':p.food+' / 20'}</dd><dt>座標</dt><dd>${p.x} / ${p.y} / ${p.z}</dd><dt>這場結果</dt><dd>${safe(result(g.marks.map(m=>m.what)))}</dd>`;
  $('follow').className=follow?'on':'';$('play').textContent=on?'暫停':'播放'}
@@ -99,22 +116,56 @@ function show(){now=0;on=false;$('t').max=g.end;const Y=g.P.map(p=>p.y);lim={hp:
 // 讀一個檔。用 script 載入，直接點開檔案也能看
 const load=(src,then)=>{const s=document.createElement('script');s.src=src;s.onload=()=>{s.remove();then()};s.onerror=()=>{s.remove();$('doing').textContent='讀不到 '+src};document.head.append(s)};
 let rows=[],turn=0;window.L=l=>rows.push(l);window.LIST=d=>D=d;
-function pick(n){$('game').value=n;const my=++turn;rows=[];const mine=rows;on=false;load('games/'+D.games[n].start+'.js?'+D.games[n].secs,()=>{if(my!==turn)return;const p=parse(mine);if(p.P.length<2)return;g=p;show()})}
+function pick(n,t=0){$('game').value=n;const my=++turn;rows=[];const mine=rows;on=false;load('games/'+D.games[n].start+'.js?'+D.games[n].secs,()=>{if(my!==turn)return;const p=parse(mine);if(p.P.length<2)return;g=p;show();if(t){now=Math.min(t,g.end);fit();draw()}})}
 $('game').onchange=e=>pick(+e.target.value);
 $('t').oninput=e=>{now=+e.target.value;on=false;draw()};
 $('play').onclick=()=>{if(!on&&now>=g.end)now=0;on=!on;draw()};
 $('follow').onclick=()=>{follow=!follow;if(follow)view.k=Math.max(view.k,3);draw()};
 $('fit').onclick=()=>{follow=false;fit();draw()};
 $('events').onclick=e=>{const b=e.target.closest('button');if(b){now=+b.dataset.t;on=false;draw()}};
-const m=$('map');let drag=null;
-m.onpointerdown=e=>{drag=[e.clientX,e.clientY];m.setPointerCapture(e.pointerId)};m.onpointerup=()=>drag=null;
-m.onpointermove=e=>{if(!drag)return;follow=false;view.x-=(e.clientX-drag[0])/view.k;view.z-=(e.clientY-drag[1])/view.k;drag=[e.clientX,e.clientY];draw()};
-m.addEventListener('wheel',e=>{e.preventDefault();const r=m.getBoundingClientRect(),a=e.clientX-r.left-r.width/2,b=e.clientY-r.top-r.height/2,k=Math.min(40,Math.max(.05,view.k*Math.exp(-e.deltaY*.0015)));if(!follow){view.x+=a/view.k-a/k;view.z+=b/view.k-b/k}view.k=k;draw()},{passive:false});
+// 地圖可以拖曳和縮放。held 是正在跟著她，縮放時中心不動
+function pan(m,v,draw,held=()=>false,free=()=>{}){let drag=null;
+ m.onpointerdown=e=>{drag=[e.clientX,e.clientY];m.setPointerCapture(e.pointerId)};m.onpointerup=()=>drag=null;
+ m.onpointermove=e=>{if(!drag)return;free();v().x-=(e.clientX-drag[0])/v().k;v().z-=(e.clientY-drag[1])/v().k;drag=[e.clientX,e.clientY];draw()};
+ m.addEventListener('wheel',e=>{e.preventDefault();const w=v(),r=m.getBoundingClientRect(),a=e.clientX-r.left-r.width/2,b=e.clientY-r.top-r.height/2,k=Math.min(40,Math.max(.05,w.k*Math.exp(-e.deltaY*.0015)));if(!held()){w.x+=a/w.k-a/k;w.z+=b/w.k-b/k}w.k=k;draw()},{passive:false})}
+pan($('map'),()=>view,()=>draw(),()=>follow,()=>follow=false);
 for(const[id,name,key]of[['hp','血量','hp'],['high','高度','y']]){const c=$(id),tip=c.nextElementSibling,time=e=>{const r=c.getBoundingClientRect();return Math.max(0,Math.min(g.end,(e.clientX-r.left-EDGE)/(r.width-EDGE-8)*g.end))};
  c.onpointermove=e=>{const t=time(e),r=c.getBoundingClientRect(),a=e.clientX-r.left;tip.hidden=false;tip.textContent=`${clock(t)}　${name} ${g.P[at(t)][key]}`;tip.style.left=Math.max(0,Math.min(a+12,r.width-150))+'px'};c.onpointerleave=()=>tip.hidden=true;c.onclick=e=>{now=time(e);on=false;draw()}}
-addEventListener('resize',draw);
+// ---------- 地獄追蹤
+let nv={x:0,z:0,k:1},one=0;
+const N=()=>D.nether,far=t=>{const o=N().gate??t.path[0].slice(1,4);return Math.round(Math.max(...t.path.map(p=>Math.hypot(p[1]-o[0],p[3]-o[2]))))};
+const took=t=>t.path.at(-1)[0]-t.path[0][0],low=t=>Math.min(...t.path.map(p=>p[4])),when=t=>{const d=new Date((t.start+t.path[0][0])*1000);return`${d.getMonth()+1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`};
+// 一連上就在地獄、又離門很遠：上一趟斷線後接著的，不算新的一趟
+const rest=t=>t.path[0][0]<10&&!!N().gate&&Math.hypot(t.path[0][1]-N().gate[0],t.path[0][3]-N().gate[2])>16;
+const ended=t=>t.end??(rest(t)?'上一趟斷線，重連後回家':'沒有記原因'),died=t=>/死了/.test(t.end??'')||low(t)<=0;
+function nfit(){const P=N().trips.flatMap(t=>t.path),X=P.map(p=>p[1]),Z=P.map(p=>p[3]),r=$('nmap').getBoundingClientRect();if(N().fort){X.push(N().fort[0]);Z.push(N().fort[2])}
+ const a=Math.min(...X),b=Math.max(...X),c=Math.min(...Z),d=Math.max(...Z);nv={x:(a+b)/2,z:(c+d)/2,k:Math.min(8,(r.width-120)/(b-a+1),(r.height-100)/(d-c+1))}}
+function ndraw(){if($('nether').hidden)return;const[x,W,H]=size($('nmap')),sx=v=>(v-nv.x)*nv.k+W/2,sz=v=>(v-nv.z)*nv.k+H/2,word=label(x,W);
+ x.fillStyle='#2f3d2a';for(const[a,b]of N().seen)x.fillRect(sx(a*16),sz(b*16),16*nv.k+.5,16*nv.k+.5);
+ grid(x,W,H,nv,sx,sz);
+ const path=(t,color,wide)=>{x.beginPath();x.strokeStyle=color;x.lineWidth=wide;x.lineJoin='round';t.path.forEach((p,n)=>x[n?'lineTo':'moveTo'](sx(p[1]),sz(p[3])));x.stroke()};
+ N().trips.forEach((t,n)=>{if(n!==one)path(t,'#8b947f',1.5)});
+ const t=N().trips[one];path(t,BLUE,2.5);
+ const mark=(p,s,shape,left)=>{const a=sx(p[0]),b=sz(p[2]);x.fillStyle=INK;x.strokeStyle='#23281f';x.lineWidth=2;x.beginPath();shape==='dot'?x.arc(a,b,6,0,7):x.rect(a-6,b-6,12,12);x.fill();x.stroke();word(s,a,b,left)};
+ const e=t.path.at(-1),d=N().gate?sx(e[1])-sx(N().gate[0]):0;
+ // 終點在門的右邊就把門的字放左邊，才不會疊在一起
+ if(N().gate)mark(N().gate,'傳送門','box',d>0&&d<110);if(N().fort)mark(N().fort,'堡壘');
+ if(died(t)){const a=sx(e[1]),b=sz(e[3]);x.strokeStyle=BAD;x.lineWidth=3;x.beginPath();x.moveTo(a-6,b-6);x.lineTo(a+6,b+6);x.moveTo(a+6,b-6);x.lineTo(a-6,b+6);x.stroke();word('死在這裡',a,b+14)}
+ else if(!N().gate||Math.hypot(sx(e[1])-sx(N().gate[0]),sz(e[3])-sz(N().gate[2]))>24)mark(e.slice(1,4),'這趟走到這裡','dot');
+ x.fillStyle=DIM;x.fillText('地獄　上面是北',8,18)}
+function nshow(){const T=N().trips,t=T[one],mins=s=>s<60?s+' 秒':(s/60).toFixed(1)+' 分鐘';
+ $('nsum').innerHTML=`<dt>進去過</dt><dd>${T.filter(t=>!rest(t)).length} 趟</dd><dt>一共待了</dt><dd>${mins(T.reduce((a,t)=>a+took(t),0))}</dd><dt>看過的地方</dt><dd>${N().seen.length} 個區塊</dd><dt>堡壘</dt><dd>${N().fort?'在 '+N().fort.join(' / '):'還沒找到'}</dd><dt>死在那裡</dt><dd>${T.filter(died).length} 次</dd>`;
+ $('none').innerHTML=`<dt>時間</dt><dd>${when(t)}</dd><dt>待了</dt><dd>${mins(took(t))}</dd><dt>離門最遠</dt><dd>${far(t)} 格</dd><dt>血最低</dt><dd>${low(t)}</dd><dt>結果</dt><dd>${safe(ended(t))}</dd>`;
+ $('trips').innerHTML='<table><tr><th>時間</th><th>待了</th><th>離門最遠</th><th>血最低</th><th>結果</th></tr>'+T.map((t,n)=>`<tr data-n="${n}" class="${n===one?'on':''}"><td><button data-n="${n}" aria-pressed="${n===one}">${when(t)}</button></td><td>${mins(took(t))}</td><td>${far(t)} 格</td><td>${low(t)}</td><td>${died(t)?'⚠ ':''}${safe(ended(t))}</td></tr>`).join('')+'</table>';ndraw()}
+function tab(n){const go=n&&N()?.trips.length;$('games').hidden=!!go;$('nether').hidden=!go;$('tab0').className=go?'':'on';$('tab1').className=go?'on':'';on=false;if(go){nfit();nshow()}else draw()}
+$('tab0').onclick=()=>{history.replaceState(null,'','#');tab(0)};$('tab1').onclick=()=>{history.replaceState(null,'','#nether');tab(1)};
+$('trips').onclick=e=>{const b=e.target.closest('[data-n]');if(b){one=+b.dataset.n;nshow()}};
+$('nfit').onclick=()=>{nfit();ndraw()};pan($('nmap'),()=>nv,ndraw);
+$('nplay').onclick=()=>{const t=N().trips[one],n=D.games.findIndex(g=>g.start===t.start);if(n<0)return;tab(0);pick(n,t.path[0][0])};
+addEventListener('resize',()=>{draw();ndraw()});
 function loop(t){const dt=Math.min(t-last,100);last=t;if(on){now=Math.min(g.end,now+dt/1000*+$('speed').value);if(now>=g.end)on=false;draw()}requestAnimationFrame(loop)}
 load('list.js?'+Date.now(),()=>{if(!D?.games.length)return $('doing').textContent='還沒有紀錄';
  $('game').innerHTML=D.games.map((g,i)=>{const d=new Date(g.start*1000);return`<option value="${i}">${d.getMonth()+1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}　${Math.round(g.secs/60)} 分鐘　${safe(result(g.marks))}</option>`}).join('');
+ $('tab1').hidden=!D.nether?.trips.length;$('tab0').className='on';if(location.hash==='#nether')tab(1);
  pick(0);requestAnimationFrame(loop)});
 </script></body></html>
