@@ -149,6 +149,9 @@ impl Rancher {
 fn far(a: BlockPos, b: BlockPos) -> i32 { (a.x - b.x).abs().max((a.z - b.z).abs()) }
 fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err("有怪物，先不管動物".into()) } }
 
+/// 半路的落腳處：起點和終點都在外圍籬笆同一邊的話，它也要在那一邊。
+/// 真的發生過：出了北門要去西邊的樹，半路那點在籬笆裡面，又開門走回去，來回了兩分鐘
+fn aside(inside: impl Fn(BlockPos) -> bool, me: BlockPos, to: BlockPos, mid: BlockPos) -> bool { inside(me) != inside(to) || inside(mid) == inside(me) }
 /// 往 to 走幾步。太遠的話一次找不到路，先往那邊的半路走，正前方不通就偏一點
 pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
     let me = see::block_at(bot.position()?);
@@ -163,7 +166,7 @@ pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
             let clear = |p: BlockPos| world.get_block_state(p).is_some_and(|s| see::solid(s).is_none());
             let firm = |p: BlockPos| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_full());
             (0..=8).flat_map(|n| [n, -n]).map(|y| me + BlockPos::new(a.round() as i32, y, b.round() as i32)).find(|&p| clear(p) && clear(p.up(1)) && firm(p.down(1)))
-        };
+        }.filter(|&m| aside(crate::build::enclosed, me, to, m));
         if let Some(mid) = mid && go::hop_by(bot, fence, mid, most, 1).await.is_ok() { return Ok(()); }
     }
     Err(format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z).into())
@@ -253,6 +256,17 @@ mod tests {
     use super::*;
     use EntityKind::*;
 
+    /// 出了北門往西走，半路的點不能又回到籬笆裡面；要進出籬笆的時候不管
+    #[test]
+    fn stays_on_its_side_of_the_fence() {
+        let inside = |p: BlockPos| (-313..=-274).contains(&p.x) && (-56..=-15).contains(&p.z);
+        let (out, tree) = (BlockPos::new(-294, 64, -57), BlockPos::new(-331, 64, -52));
+        assert!(!aside(inside, out, tree, BlockPos::new(-308, 64, -55)));
+        assert!(aside(inside, out, tree, BlockPos::new(-307, 64, -62)));
+        let home = BlockPos::new(-294, 64, -44);
+        assert!(aside(inside, home, tree, BlockPos::new(-308, 64, -47)) && aside(inside, home, tree, out));
+        assert!(!aside(inside, home, BlockPos::new(-300, 64, -20), out));
+    }
     /// 先引兩隻一樣的，再餵；養多了又餓才吃；沒有飼料就什麼都不做
     #[test]
     fn decides_in_order() {

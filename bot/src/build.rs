@@ -643,6 +643,12 @@ pub fn gates(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
     }
     Ok(all)
 }
+/// 養動物的柵欄圍住的範圍，[x 小, z 小, x 大, z 大]，還沒蓋也算
+pub fn pen() -> Option<[i32; 4]> {
+    let site = Site::load()?;
+    let all: Vec<(i32, i32)> = estate::design(&Taste::new(site.seed, site.east), &[Part::Pen]).into_keys().map(|(x, _, z)| (x + site.from.x, z + site.from.z)).collect();
+    Some([all.iter().map(|p| p.0).min()?, all.iter().map(|p| p.1).min()?, all.iter().map(|p| p.0).max()?, all.iter().map(|p| p.1).max()?])
+}
 /// 領地裡現在沒蓋東西、以後整個帝國也不蓋的地方，離那些東西至少 far 格。給種樹用
 pub fn vacant(far: i32) -> Vec<(i32, i32)> {
     let Some(site) = Site::load() else { return vec![] };
@@ -652,6 +658,8 @@ pub fn vacant(far: i32) -> Vec<(i32, i32)> {
     let mut all: Vec<(i32, i32)> = claim::load().into_iter().flat_map(|a| (a[0]..=a[3]).flat_map(move |x| (a[2]..=a[5]).map(move |z| (x, z)))).collect();
     all.sort();
     all.dedup();
+    // 真的發生過：把畜欄裡面當成空地，挑了兩個種樹的位置，一直走不進去
+    if let Some(p) = pen() { all.retain(|&(x, z)| x < p[0] || z < p[1] || x > p[2] || z > p[3]); }
     all.retain(|&(x, z)| (-far + 1..far).all(|a| (-far + 1..far).all(|b| !used.contains(&(x + a, z + b)))));
     all
 }
