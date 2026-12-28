@@ -30,6 +30,7 @@ pub async fn settle(bot: &Client) -> Try {
     if let Err(e) = act::wear(bot, see::block_at(bot.position()?)).await { println!("        沒穿好：{e}"); }
     dream(bot).await?;
     if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
+    if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     if build::ready(bot)? {
         let done = build::work(bot, if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
         build::remember(bot)?;
@@ -55,6 +56,7 @@ pub async fn settle(bot: &Client) -> Try {
     }
     // 蓋完把剩的材料放回去。真的發生過：拿出來的木頭一直帶著，背包滿了，挖到的東西撿不起來
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
+    if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     // 大田出門才種，種子要帶夠。真的發生過：種子都在箱子裡，48 株只種了 31 株
     if !build::fields().is_empty() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "wheat_seeds", 1).await { println!("        拿不出種子：{e}"); }
@@ -65,6 +67,18 @@ pub async fn settle(bot: &Client) -> Try {
     // 沒受傷也不餓就不用休息
     if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
     Ok(())
+}
+/// 墊腳和補牆的，照這個順序拿。地獄石蓋房子用不到，先用掉
+const PADS: [&str; 4] = ["netherrack", "dirt", "cobblestone", "cobbled_deepslate"];
+/// 身上要帶幾塊墊腳的
+const PAD: i32 = 64;
+/// 箱子和身上的墊腳方塊太少的話，還要去挖幾個圓石
+fn thin(have: &Pile) -> i32 { if PADS.iter().filter_map(|k| have.get(*k)).sum::<i32>() < PAD { 2 * PAD } else { 0 } }
+/// 帶一疊墊腳的。真的發生過：圓石全蓋進小屋，身上一塊都沒有，爬不上去，5 分鐘做了 0 件，狩獵也一直去不成
+async fn pad(bot: &Client) -> Try {
+    if act::count(bot, &act::filler())? >= PAD { return Ok(()); }
+    let Some(k) = PADS.iter().max_by_key(|k| boxes::holds(k).min(PAD)).filter(|k| boxes::holds(k) > 0) else { return Ok(()) };
+    boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), k, 1).await
 }
 /// 站在工作台前面做一把石斧，砍樹快很多
 async fn axe(bot: &Client) -> Try {
@@ -177,7 +191,9 @@ impl Ledger {
         let far = home.map_or(0, |h| crate::nether::apart(h, me));
         if home.is_some() && far <= life::NEAR && !miner.busy(now) { self.look(bot, farmer)?; }
         let have = stock::with(&stock::bag(bot)?, &self.boxes);
-        let (left, ready, lack) = tally(&self.need, &have);
+        let (left, ready, mut lack) = tally(&self.need, &have);
+        let more = thin(&have);
+        if more > 0 { *lack.entry("cobblestone".into()).or_default() += more; }
         // 背包滿了也不要把還缺的丟掉
         *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::short().is_some())).collect();
         self.lack = lack;
@@ -225,6 +241,13 @@ pub fn react(bot: &Client, broken: usize, taller: i32, changed: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 墊腳的快沒了就要去挖，地獄石也算
+    #[test]
+    fn keeps_blocks_to_stand_on() {
+        let of = |k: &str, n: i32| Pile::from([(k.to_string(), n)]);
+        assert!(thin(&Pile::new()) > 0 && thin(&of("andesite", 500)) > 0 && thin(&of("dirt", 20)) > 0);
+        assert_eq!((thin(&of("netherrack", 307)), thin(&of("cobblestone", 64))), (0, 0));
+    }
     /// 出門要帶什麼回來：箱子裡有的不用再找，做得出來的換算成原料；不知道去哪裡拿的，沒有就不算
     #[test]
     fn knows_what_to_bring() {

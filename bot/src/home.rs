@@ -128,7 +128,9 @@ fn is(k: BlockKind) -> impl Fn(BlockState) -> bool { move |s| BlockKind::from(s)
 /// 蓋房子要的木頭不夠就去砍，只砍沒靠近別人家的橡木
 async fn wood(bot: &Client, fence: &Fence, want: i32) -> Try { gather(bot, fence, BlockKind::OakLog, ItemKind::OakLog, want).await }
 /// 往哪個方向找（度），下一趟接著用。真的發生過：每次都從同一個角度繞著家轉一圈，樹早就砍完了，只帶回 0 到 8 根
-static WAY: std::sync::Mutex<f64> = std::sync::Mutex::new(0.);
+/// 存在檔案裡，斷線重連也記得
+const WAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/way.txt");
+fn way() -> f64 { std::fs::read_to_string(WAY).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0.) }
 /// 砍不到的，這場不再試。真的發生過：每次出門都先去試同樣那五棵
 static NOPE: std::sync::Mutex<Vec<BlockPos>> = std::sync::Mutex::new(vec![]);
 /// 走不過去就偏 50 度；整趟都沒找到就轉 130 度，換一邊
@@ -158,12 +160,12 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
         };
         let Some((log, by)) = next else {
             moved += 1;
-            if moved > 8 { { let mut way = WAY.lock().unwrap(); *way = turn(*way, true); } return Err(format!("附近找不到 {}", block.to_str()).into()); }
+            if moved > 8 { std::fs::write(WAY, turn(way(), true).to_string())?; return Err(format!("附近找不到 {}", block.to_str()).into()); }
             println!("        這附近沒有 {}，換個地方找", block.to_str());
-            let way = *WAY.lock().unwrap();
+            let way = way();
             if let Err(e) = crate::go::detour(bot, fence, way, 40.).await {
                 println!("        {e}");
-                *WAY.lock().unwrap() = turn(way, false);
+                std::fs::write(WAY, turn(way, false).to_string())?;
                 for _ in 0..2 { let _ = act::up(bot).await; } // 可能在坑裡，墊高爬出來
             }
             continue;
