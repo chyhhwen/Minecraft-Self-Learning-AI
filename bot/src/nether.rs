@@ -174,7 +174,7 @@ pub async fn tools(bot: &Client) -> Try<Vec<&'static str>> {
     let mut did = vec![];
     if !act::lacks(bot)?.is_empty() || act::gems(bot, of(ItemKind::Diamond)? as u32)?.is_some() { return Ok(did); }
     // 往地底挖一趟，上半段大約用掉半把石鎬。真的發生過：挖到一半鎬壞了，用手挖，箱子裡明明有 20 把
-    if see::lasts(bot, ItemKind::StonePickaxe)? + see::lasts(bot, ItemKind::IronPickaxe)? < 100 && boxes::holds("stone_pickaxe") > 0 {
+    if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? < 100 && boxes::holds("stone_pickaxe") > 0 {
         boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "stone_pickaxe", 1).await?;
         did.push("準備（從箱子拿了備用的石鎬）");
     }
@@ -292,7 +292,7 @@ pub struct Miner { next: u32, trip: Option<Trip>, /** 下一趟在底下先往�
 /// 離家這麼近才開始往下挖，不然等下次回家再說
 const NEAR: i32 = 40;
 /// 至少缺這麼多才值得挖一趟，不然撿地面上的就好
-const LOAD: i32 = 64;
+pub const LOAD: i32 = 64;
 /// 比這個低的池子是在地底聽到的，要從上面挖下去
 const DEEP: i32 = 40;
 impl Miner {
@@ -316,11 +316,17 @@ impl Miner {
         // 人已經在地底深處，例如挖到一半斷線，就從這裡接著挖
         Ok(build::door().is_some_and(|home| me.y < 0 || apart(me, home) <= NEAR || pick(&load(), home, me).is_some()))
     }
+    /// 缺很多石頭，為什麼現在不能去挖。可以去就是 None，離家多遠不管
+    pub fn unfit(&self, bot: &Client, now: u32) -> azalea::Result<Option<String>> {
+        // 真的發生過：只算最好的一把，沒有鐵鎬就永遠不到 200 次，帶了 4 把石鎬還是不去挖
+        let picks = see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])?;
+        Ok(if self.trip.is_some() { Some("已經在挖了".into()) } else if picks < 200 { Some(format!("鎬只能再用 {picks} 次")) } else if now < self.again { Some("剛挖過，等一下".into()) } else { None })
+    }
+    pub fn close(me: BlockPos) -> bool { build::door().is_some_and(|h| apart(h, me) <= NEAR) }
     /// 蓋東西缺 n 個 what，離家近、鎬也夠的話就去地底挖一趟。回傳去不去
     pub fn quarry(&mut self, bot: &Client, what: ItemKind, n: i32, now: u32) -> azalea::Result<bool> {
         let me = see::block_at(bot.position()?);
-        let picks = see::lasts(bot, ItemKind::StonePickaxe)? + see::lasts(bot, ItemKind::IronPickaxe)?;
-        if n < LOAD || now < self.again || self.trip.is_some() || picks < 200 || build::door().is_none_or(|h| apart(h, me) > NEAR) { return Ok(false); }
+        if n < LOAD || self.unfit(bot, now)?.is_some() || !Self::close(me) { return Ok(false); }
         self.rock = Some((what, act::count(bot, &vec![what].into())? + n));
         Ok(true)
     }

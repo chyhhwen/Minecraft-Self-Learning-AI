@@ -1164,6 +1164,9 @@ mod tests {
         }
         // 源頭沒了，流過來的也會乾
         for &(x, y, z) in plan.keys() { let p = from + BlockPos::new(x, y, z); if at(p).is_some_and(crate::go::wet) && kind(wanted(&plan, from, p)) != "water" { chunks.set_block_state(p, BlockState::AIR); } }
+        let mut kinds = BTreeMap::<String, i32>::new();
+        for (_, p, n) in queue(at, &plan, from) { if n == Need::Put { *kinds.entry(kind(wanted(&plan, from, p)).to_string()).or_default() += 1; } }
+        println!("要放的：{kinds:?}");
         let before = todo(at, &plan, from).len();
         let (did, climbed, left) = erect(&chunks, &plan, from, &mut me);
         println!("還有 {before} 件以上，做了 {did} 件，墊 {climbed} 格，剩 {:?}", left.iter().map(|(p, n)| (real(*p), *n, wanted(&plan, from, *p).to_string())).collect::<Vec<_>>());

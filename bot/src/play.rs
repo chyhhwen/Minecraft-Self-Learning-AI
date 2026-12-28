@@ -137,6 +137,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut course = crate::nether::Course::new(rng.below(360) as f64);
     let mut miner = crate::nether::Miner::new(rng.below(4) as usize);
     let mut scout = crate::nether::Scout::load(); // 順便留意岩漿在哪裡
+    let (mut barred, mut fetch) = (String::new(), 0); // 上次為什麼沒去地底挖石頭，和多久以後才能再為了這個回家
     let mut sandy = 0; // 附近找不到沙子的話，過一個小時再找
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
     let mut nap = [0; 4]; // 回家、顧田、挖岩漿、探險：剛剛做不了的，到第幾 tick 以前先不要選
@@ -553,9 +554,21 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     // 蓋房子缺的是橡木，所以指定去砍橡木
                     let calm = w.mouth.is_none() && float.is_none() && w.foes.is_empty() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty();
                     // 蓋東西缺很多石頭的話，不撿地面上的，到地底挖一整趟
-                    if t == 1 && calm && let Some((what, n)) = ledger.rock() && miner.quarry(bot, what, n, w.ticks)? {
-                        job = Some((DELVE, QUARRY));
-                        continue;
+                    if t == 1 && let Some((what, n)) = ledger.rock() && n >= crate::nether::LOAD {
+                        // 隔著石頭的怪物不算。真的發生過：腳下洞裡有一隻殭屍，就一直在地面上找深板岩，大道卡了半小時
+                        let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::magic::seen(bot)?.first().is_none_or(|f| f.0 > 16.);
+                        if safe && miner.quarry(bot, what, n, w.ticks)? {
+                            job = Some((DELVE, QUARRY));
+                            continue;
+                        }
+                        let bar = miner.unfit(bot, w.ticks)?;
+                        let said = bar.clone().unwrap_or_else(|| if safe { "離家太遠".into() } else { "附近不安全".into() });
+                        if said != barred { println!("        缺 {n} 個 {}，還沒去地底挖：{said}", what.to_str()); barred = said; }
+                        // 離家太遠或附近不安全，就先回家，從家旁邊挖下去
+                        if bar.is_none() && w.ticks >= fetch && !crate::build::indoors(me) {
+                            fetch = w.ticks + HOUR / 6;
+                            if crate::home::warp(bot).await? { crate::home::leave(bot).await?; (roamed, no, all) = (true, 0, crate::bag(bot)?); continue; }
+                        }
                     }
                     if t == 1 && calm && w.ticks >= sandy && ledger.lack.contains_key("glass") && crate::boxes::holds("sand") == 0 && act::count(bot, &ItemKind::Sand.into())? == 0 {
                         state.0.lock().unwrap().doing = "挖沙子".into();

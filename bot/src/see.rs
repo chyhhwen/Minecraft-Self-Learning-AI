@@ -229,6 +229,9 @@ fn left(bot: &Client) -> azalea::Result<[u32; 3]> {
 }
 /// 身上這種工具裡最好的那個還能用幾次，沒有就是 0
 pub fn lasts(bot: &Client, k: ItemKind) -> azalea::Result<u32> { let menu = bot.menu()?; Ok(menu.slots()[menu.player_slots_range()].iter().filter(|i| i.kind() == k).map(uses).max().unwrap_or(0)) }
+/// 身上這幾種工具全部加起來還能用幾次
+pub fn total(bot: &Client, kinds: &[ItemKind]) -> azalea::Result<u32> { let menu = bot.menu()?; Ok(sum(&menu.slots()[menu.player_slots_range()], kinds)) }
+fn sum(all: &[ItemStack], kinds: &[ItemKind]) -> u32 { all.iter().filter(|i| kinds.contains(&i.kind())).map(uses).sum() }
 /// 一個工具還能用幾次
 fn uses(i: &ItemStack) -> u32 {
     let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
@@ -341,6 +344,13 @@ mod tests {
     use crate::scenes::{Scene, scenes};
     use std::collections::HashMap;
 
+    /// 四把石鎬加起來夠挖一趟，不是只算最好的一把
+    #[test]
+    fn adds_up_all_the_picks() {
+        let one = |k: ItemKind, worn: i32| ItemStack::from(k).with_component(Damage { amount: worn });
+        let bag = [one(ItemKind::StonePickaxe, 0), one(ItemKind::StonePickaxe, 20), one(ItemKind::StonePickaxe, 0), one(ItemKind::StonePickaxe, 0), one(ItemKind::DiamondPickaxe, 0), ItemStack::Empty];
+        assert_eq!(sum(&bag, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe]), 131 * 4 - 20);
+    }
     /// 平坦草地，再擺上這些方塊
     fn world(put: Vec<(i32, i32, i32, BlockKind)>) -> impl Fn(BlockPos) -> BlockState {
         let put: HashMap<_, _> = put.into_iter().map(|(x, y, z, k)| (BlockPos::new(x, y, z), k)).collect();
