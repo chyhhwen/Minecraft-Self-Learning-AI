@@ -33,6 +33,10 @@ const LOOPS: [(usize, usize); 2] = [(12, 3), (40, 12)];
 const HOUR: u32 = 72000;
 /// 挖一趟石頭最多挖幾段。一段 8 格，時間到或背包滿了會先停
 const QUARRY: u32 = 400;
+/// 裝備齊了才有的事，任務的編號換成動作的編號
+fn errand(task: usize) -> Option<usize> { (task >= task::AFTER).then(|| task - task::AFTER + VISIT) }
+/// 往地底挖是第幾個任務。真的發生過：存成動作的編號，下一圈認不出來，自由玩從來沒去地底挖過石頭
+const DIG: usize = task::AFTER + DELVE - VISIT;
 /// 最多玩幾 tick：play 後面寫幾小時，沒寫就 6 小時
 fn most() -> u32 { hours(std::env::args().nth(2)) * HOUR }
 fn hours(arg: Option<String>) -> u32 { arg.and_then(|a| a.parse().ok()).unwrap_or(6).clamp(1, 48) }
@@ -293,7 +297,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             continue;
         }
         // AI 選了哪一件裝備齊了才有的事
-        let on = job.filter(|j: &(usize, u32)| done && j.0 >= task::AFTER).map(|j| j.0 - task::AFTER + VISIT);
+        let on = job.filter(|_: &(usize, u32)| done).and_then(|j| errand(j.0));
         let lacks = act::lacks(bot)?;
         let want: u32 = lacks.iter().map(|l| l.1).sum();
         let (mut bench, mut why) = (None, "準備裝備");
@@ -465,7 +469,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
         }
         // AI 選了挖岩漿：知道哪裡有池子就去，不知道就往地底挖
-        if on == Some(DELVE) && healthy && bench.is_none() && (busy || w.mouth.is_none()) && w.foes.is_empty() && float.is_none() {
+        if on == Some(DELVE) && healthy && bench.is_none() && (busy || w.mouth.is_none()) && (w.foes.is_empty() || miner.digs() && !busy && crate::nether::quiet(bot)?) && float.is_none() {
             let did = miner.step(bot, &fence, w.ticks).await;
             if let Err(e) = &did { println!("        做黑曜石：{e}"); }
             if !matches!(did, Ok(false)) {
@@ -556,9 +560,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     // 蓋東西缺很多石頭的話，不撿地面上的，到地底挖一整趟
                     if t == 1 && let Some((what, n)) = ledger.rock() && n >= crate::nether::LOAD {
                         // 隔著石頭的怪物不算。真的發生過：腳下洞裡有一隻殭屍，就一直在地面上找深板岩，大道卡了半小時
-                        let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::magic::seen(bot)?.first().is_none_or(|f| f.0 > 16.);
+                        let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::nether::quiet(bot)?;
                         if safe && miner.quarry(bot, what, n, w.ticks)? {
-                            job = Some((DELVE, QUARRY));
+                            job = Some((DIG, QUARRY));
                             continue;
                         }
                         let bar = miner.unfit(bot, w.ticks)?;
@@ -797,6 +801,12 @@ fn gift(had: &BTreeMap<&'static str, i32>, now: &BTreeMap<&'static str, i32>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 決定要挖以後，下一圈認得出來是往地底挖
+    #[test]
+    fn remembers_it_is_digging() {
+        assert_eq!((errand(DIG), errand(task::AFTER), errand(0)), (Some(DELVE), Some(VISIT), None));
+        assert!(TASK_NAMES[DIG].contains("岩漿"), "{}", TASK_NAMES[DIG]);
+    }
 
     /// 餓到一半以下，遠處有怪物也要吃；怪物很近，或還沒那麼餓，就先顧怪物
     #[test]

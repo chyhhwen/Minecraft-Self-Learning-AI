@@ -672,7 +672,9 @@ async fn gather(bot: &Client, water: BlockPos, want: i32) -> Try {
     Ok(())
 }
 pub const WOUNDED: &str = "受傷了，先停";
-fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err(act::DISTURBED.into()) } }
+/// 16 格內有沒有看得到的怪物。隔著石頭、在腳下洞裡的不算
+pub fn quiet(bot: &Client) -> azalea::Result<bool> { Ok(crate::magic::seen(bot)?.first().is_none_or(|f| f.0 > 16.)) }
+fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_empty() || quiet(bot)? { Ok(()) } else { Err(act::DISTURBED.into()) } }
 
 #[cfg(test)]
 mod tests {
