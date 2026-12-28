@@ -82,6 +82,8 @@ pub async fn tend(bot: &Client, fence: &Fence, secs: u64) -> Try {
         // 樹幹沒砍乾淨的話這趟不再試
         if state == State::Grown && BlockKind::from(act::block(bot, p)?) == BlockKind::OakLog { bad.insert(p); }
     }
+    // 真的發生過：砍完樹在領地的東北角，走不出來，接著的狩獵 0 分鐘就結束。遠的話傳送回家再出門
+    if cut + put + fails > 0 && build::door().is_some_and(|d| d.distance_squared_to(see::block_at(bot.position().unwrap_or_default())) > 24 * 24) && crate::home::warp(bot).await? { build::leave(bot).await?; }
     if cut + put > 0 || !why.is_empty() { println!("        橡樹園：砍了 {cut} 棵，種了 {put} 棵{}", if why.is_empty() { String::new() } else { format!("，{why}") }); }
     Ok(())
 }

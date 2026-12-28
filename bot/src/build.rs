@@ -791,8 +791,30 @@ pub fn ready(bot: &Client) -> Try<bool> {
 }
 /// 記下現在還差幾件，下次回家少得更多就是被弄壞了
 pub fn remember(bot: &Client) -> Try { let Some(site) = Site::load() else { return Ok(()) }; let n: i32 = gone(bot, &site)?.values().sum(); Ok(std::fs::write(LEFT, format!("{n}\n"))?) }
+/// 連續幾次一進來就看到少了一大片
+const GHOST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/ghost.txt");
+/// 上次差 last 件，現在差 now 件，已經懷疑過 seen 次：要相信嗎。一次少兩百塊以上先不信，重連三次還是一樣才信
+fn believe(last: Option<i32>, now: i32, seen: i32) -> bool { last.is_none_or(|l| now <= l + 200) || seen >= 3 }
+/// 看到的跟上次差太多，就離線重連再看，什麼都不動。
+/// 真的發生過：重連時伺服器送來以前的地形，她以為家不見了，在自己的小屋裡走進牆壁，血剩 2，差點拆掉自己蓋的
+pub async fn trust(bot: &Client) -> Try {
+    let Some(site) = Site::load() else { return Ok(()) };
+    let last = std::fs::read_to_string(LEFT).ok().and_then(|s| s.trim().parse::<i32>().ok());
+    let count = || Try::Ok(gone(bot, &site)?.values().sum::<i32>());
+    let mut now = count()?;
+    if !believe(last, now, 0) { bot.wait_ticks(60).await; now = count()?; }
+    let seen = std::fs::read_to_string(GHOST).ok().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0);
+    if !believe(last, now, seen) {
+        std::fs::write(GHOST, format!("{}\n", seen + 1))?;
+        println!("        一下子少了 {} 塊，可能是伺服器送來舊的畫面，什麼都不動，重連再看（第 {} 次）", now - last.unwrap_or(0), seen + 1);
+        std::process::exit(1);
+    }
+    if seen > 0 { let _ = std::fs::remove_file(GHOST); if believe(last, now, 0) { println!("        家還在，剛才是舊的畫面"); } }
+    Ok(())
+}
 /// 房子跟上次離開時一樣嗎，有變就講出來
 pub async fn inspect(bot: &Client) -> Try {
+    trust(bot).await?;
     let Some(site) = Site::load() else { return Ok(()) };
     let last = std::fs::read_to_string(LEFT).ok().and_then(|s| s.trim().parse::<i32>().ok());
     let count = || Try::Ok(gone(bot, &site)?.values().sum::<i32>());
@@ -1220,6 +1242,13 @@ mod tests {
         for (to, gate) in [(p(-294, 63, -11), p(-294, 64, -15)), (p(-250, 63, -40), p(-274, 64, -36)), (p(-330, 63, -35), p(-313, 64, -35)), (p(-294, 63, -70), p(-294, 64, -56))] {
             assert_eq!(on_the_way(all.clone(), p(-294, 64, -38), to)[0], gate, "{to:?}");
         }
+    }
+    /// 重連看到家不見了，前三次不信；少幾塊或本來就沒記過就照平常
+    #[test]
+    fn doubts_a_vanished_home() {
+        assert!(!believe(Some(157), 1764, 0) && !believe(Some(157), 1764, 2));
+        assert!(believe(Some(157), 1764, 3), "真的被拆了還是要蓋回去");
+        assert!(believe(Some(157), 300, 0) && believe(None, 5000, 0));
     }
     /// 連兩趟都沒進展才放棄，有進展就重新試
     #[test]

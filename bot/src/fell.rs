@@ -44,6 +44,7 @@ async fn chop(bot: &Client, fence: &Fence, first: BlockPos, mine: Option<HashSet
         let built = if mine.is_some() { vec![] } else { see::theirs(see::buildings(at, first, REACH.0, &fence.farms), fence) };
         trunk(at, first).into_iter().filter(|&p| p == first || !see::close(p, &built) && mine.as_ref().is_none_or(|m| m.contains(&(p.x, p.z)))).collect::<Vec<_>>()
     };
+    let kind = act::block(bot, first)?;
     act::break_block(bot, first).await?;
     let done = climb(bot, first, start, &tree).await;
     // 不管砍得怎樣都要下來
@@ -57,6 +58,8 @@ async fn chop(bot: &Client, fence: &Fence, first: BlockPos, mine: Option<HashSet
     }
     if high > 0 { println!("        墊高 {high} 格砍樹，下來了"); }
     done?;
+    // 橡樹園缺樹苗的話打樹葉，一片大約 5% 會掉
+    if BlockKind::from(kind) == BlockKind::OakLog && let Err(e) = seedlings(bot, first).await { println!("        樹葉沒打完：{e}"); }
     // 木頭會掉在四周
     if tree.len() > 1 {
         for _ in 0..16 {
@@ -68,6 +71,27 @@ async fn chop(bot: &Client, fence: &Fence, first: BlockPos, mine: Option<HashSet
     Ok(())
 }
 
+/// 橡樹苗要留幾顆
+const YOUNG: i32 = 24;
+/// 樹苗不夠就打搆得到的橡樹葉，最多 20 秒，怪物來了就停
+async fn seedlings(bot: &Client, tree: BlockPos) -> Try {
+    let have = || act::count(bot, &vec![ItemKind::OakSapling].into());
+    if have()? + crate::boxes::holds("oak_sapling") >= YOUNG || act::room(bot)? == 0 { return Ok(()); }
+    let begin = std::time::Instant::now();
+    let mut bad = HashSet::new();
+    while begin.elapsed().as_secs() < 20 && have()? < YOUNG && act::close(bot)?.is_none() {
+        let me = see::block_at(bot.position()?);
+        let mut next = None;
+        for x in -4..=4 { for y in 0..=6 { for z in -4..=4 {
+            let p = me + BlockPos::new(x, y, z);
+            if next.is_some() || bad.contains(&p) || (p.x - tree.x).abs().max((p.z - tree.z).abs()) > 4 || BlockKind::from(act::block(bot, p)?) != BlockKind::OakLeaves { continue; }
+            if act::aim(bot, p, false)?.is_some() { next = Some(p); }
+        } } }
+        let Some(p) = next else { break };
+        if act::break_block(bot, p).await.is_err() { bad.insert(p); }
+    }
+    Ok(())
+}
 async fn climb(bot: &Client, first: BlockPos, start: BlockPos, tree: &[BlockPos]) -> Try {
     let mut bad: HashSet<BlockPos> = HashSet::from([first]);
     let mut moved = false;

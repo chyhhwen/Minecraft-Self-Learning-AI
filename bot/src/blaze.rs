@@ -312,11 +312,15 @@ impl<'a> Quest<'a> {
         let bot = self.bot;
         self.hides += 1;
         if self.hides > 20 { println!("        躲太多次了"); return Err(HOME.into()); }
-        // 懸崖邊放不了牆，先退到圍得起來的地方
+        // 懸崖邊和傳送門旁邊放不了牆，先退到圍得起來的地方，或挖進岩壁裡
         let back = { let world = chunks(bot)?; ledge(|p| world.get_block_state(p), here(bot)?, near) };
-        if let Some(path) = back.filter(|p| !p.is_empty()) {
-            println!("        旁邊是空的，圍不起來，先退 {} 步", path.len());
-            for p in path { if let Err(e) = act::walk(bot, p).await { println!("        退不過去：{e}"); break; } }
+        if let Some((path, hole)) = back.filter(|b| !b.0.is_empty() || b.1.is_some()) {
+            println!("        這裡圍不起來，先退 {} 步{}", path.len(), if hole.is_some() { "，再挖進岩壁裡" } else { "" });
+            let mut path = path;
+            if let Some(c) = hole { path.push(c); }
+            for p in path {
+                if hole == Some(p) { for q in [p.up(1), p] { if let Err(e) = act::break_block(bot, q).await { println!("        挖不進去：{e}"); } } }
+                if let Err(e) = act::walk(bot, p).await { println!("        退不過去：{e}"); break; } }
             let me = here(bot)?;
             act::halt(bot, me).await?;
         }
@@ -483,23 +487,30 @@ fn nook(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, f: BlockPos, foe: Bl
         })
     })
 }
-/// 要圍起來躲，退到哪裡：四面不是牆，就是底下有東西可以貼。現在站的就可以是空的，6 步內都沒有是 None。不往怪物那邊退。
+/// 要圍起來躲，退到哪裡：四面不是牆，就是底下有東西可以貼。路是空的就是現在站的就可以，6 步內都沒有是 None。不往怪物那邊退。
+/// 第二個是走到以後再挖進去的那格岩壁，挖進去只有來的那面要堵。
+/// 真的發生過：剛走出傳送門就看到怪物，傳送門那面不能放方塊，2 秒就回家了
 /// 真的發生過：在懸崖邊看到怪物，東邊底下是空的，方塊放不上去，在地獄才 136 秒就回家了
-fn ledge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near: &[BlockPos]) -> Option<Vec<BlockPos>> {
+fn ledge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near: &[BlockPos]) -> Option<(Vec<BlockPos>, Option<BlockPos>)> {
     let hard = |p: BlockPos| at(p).is_some_and(|s| !s.is_collision_shape_empty());
     let around = |p: BlockPos| [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|d| after(p, d));
-    let fits = |p: BlockPos| around(p).into_iter().all(|q| hard(q) || hard(q.down(1)));
+    let gate = |p: BlockPos| at(p).is_some_and(|s| BlockKind::from(s) == BlockKind::NetherPortal);
+    let fits = |p: BlockPos| around(p).into_iter().all(|q| !gate(q) && !gate(q.up(1)) && (hard(q) || hard(q.down(1))));
+    // 只挖天然的岩石，挖開後其他三面、頭頂和腳下都要是實的
+    let rock = |p: BlockPos| at(p).is_some_and(|s| matches!(BlockKind::from(s), BlockKind::Netherrack | BlockKind::CrimsonNylium | BlockKind::WarpedNylium | BlockKind::Blackstone | BlockKind::Basalt));
+    let hole = |p: BlockPos| around(p).into_iter().find(|&c| rock(c) && rock(c.up(1)) && hard(c.down(1)) && hard(c.up(2)) && around(c).into_iter().all(|q| q == p || hard(q) && hard(q.up(1))));
     let mut from: HashMap<BlockPos, BlockPos> = HashMap::from([(me, me)]);
     let mut all = vec![(me, 0)];
     let mut n = 0;
     while n < all.len() {
         let (p, steps) = all[n];
         n += 1;
-        if fits(p) {
+        let dig = if fits(p) { None } else { hole(p) };
+        if dig.is_some() || fits(p) {
             let (mut path, mut q) = (vec![], p);
             while q != me { path.push(q); q = from[&q]; }
             path.reverse();
-            return Some(path);
+            return Some((path, dig));
         }
         if steps == 6 { continue; }
         for side in around(p) { for y in [0, 1, -1] {
@@ -653,14 +664,24 @@ mod tests {
     fn steps_back_from_the_edge() {
         let floor = |p: BlockPos| Some(if p.y < 60 && p.x <= 0 { Netherrack } else { Air }.into());
         let me = BlockPos::new(0, 60, 0);
-        assert_eq!(ledge(floor, me.west(1), &[]), Some(vec![]), "圍得起來就不用動");
-        assert_eq!(ledge(floor, me, &[]), Some(vec![me.west(1)]));
-        assert!(ledge(floor, me, &[me.west(3)]).is_none_or(|p| !p.contains(&me.west(1))), "怪物在那邊");
-        // 一格寬的橋上，要退回 3 步外的地面
+        assert_eq!(ledge(floor, me.west(1), &[]), Some((vec![], None)), "圍得起來就不用動");
+        assert_eq!(ledge(floor, me, &[]), Some((vec![me.west(1)], None)));
+        assert!(ledge(floor, me, &[me.west(3)]).is_none_or(|p| !p.0.contains(&me.west(1))), "怪物在那邊");
+        // 一格寬的橋上，要退回 2 步外的地面
         let bridge = |p: BlockPos| Some(if p.y == 59 && (p.z == 0 || p.x <= -2) { Netherrack } else { Air }.into());
-        assert_eq!(ledge(bridge, me, &[]).map(|p| p.len()), Some(3));
+        assert_eq!(ledge(bridge, me, &[]), Some((vec![me.west(1), me.west(2)], None)));
         let pole = |p: BlockPos| Some(if p == me.down(1) { Netherrack } else { Air }.into());
         assert_eq!(ledge(pole, me, &[]), None);
+        // 真的發生過的：南邊是傳送門，東邊是岩壁，就挖進去；沒有岩壁就走遠一步
+        let gate = |wall: bool| move |p: BlockPos| Some(if p.z == 1 && p.x.abs() <= 1 && p.y >= 60 && p.y < 63 { NetherPortal } else if p.y < 60 || wall && p.x >= 1 { Netherrack } else { Air }.into());
+        let (path, hole) = ledge(gate(true), me, &[me.north(12)]).unwrap();
+        assert!(!path.is_empty() || hole.is_some(), "傳送門旁邊圍不起來");
+        let (path, _) = ledge(gate(false), me, &[me.north(12)]).unwrap();
+        assert!(!path.is_empty(), "平地上要離開傳送門旁邊");
+        // 岩壁裡的小房間，一面是傳送門，三面是石頭：只能挖進去
+        let room = |p: BlockPos| Some(if p == me || p == me.up(1) { Air } else if p == me.south(1) || p == me.south(1).up(1) { NetherPortal } else { Netherrack }.into());
+        let (path, hole) = ledge(room, me, &[]).unwrap();
+        assert!(path.is_empty() && hole.is_some_and(|c| c.y == me.y && c != me.south(1)));
     }
     /// 平台上的掩體：圍好以後 c 完全看不到外面，f 只看得到前面；怪物走不進來
     #[test]

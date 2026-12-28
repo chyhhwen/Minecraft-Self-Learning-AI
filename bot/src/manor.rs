@@ -82,9 +82,15 @@ fn extra(stacks: &[(usize, i32)], there: i32, keep: i32) -> Vec<usize> {
     let mut spare = there + stacks.iter().map(|s| s.1).sum::<i32>() - keep;
     stacks.iter().filter(|s| { let ok = s.1 <= spare; if ok { spare -= s.1; } ok }).map(|s| s.0).collect()
 }
-/// 太多的拿出來丟進伺服器的垃圾桶，一次最多一背包。
+/// 太多的拿出來丟進伺服器的垃圾桶，一輪最多一背包，回家一次最多 10 輪。
 /// 真的發生過：一千多片落葉和兩千多顆種子佔滿箱子，背包也滿了，連石鎬都做不出來
 async fn litter(bot: &Client) -> Try {
+    for _ in 0..10 { if !clear(bot).await? { break; } }
+    Ok(())
+}
+/// 丟一輪，回傳有沒有丟
+async fn clear(bot: &Client) -> Try<bool> {
+    let mut did = false;
     for (kind, keep) in PILES {
         let name = boxes::name(kind);
         let more = boxes::holds(&name) + act::count(bot, &vec![kind].into())? - keep;
@@ -97,9 +103,10 @@ async fn litter(bot: &Client) -> Try {
         let junk: Vec<(usize, ItemKind)> = extra(&stacks, boxes::holds(&name), keep).into_iter().map(|n| (n, kind)).collect();
         if junk.is_empty() { continue; }
         if !act::bin(bot, &junk).await? { return Err("垃圾桶打不開".into()); }
+        did = true;
         println!("        太多的 {name} 丟了 {} 格，箱子和身上還有 {} 個", junk.len(), boxes::holds(&name) + act::count(bot, &vec![kind].into())?);
     }
-    Ok(())
+    Ok(did)
 }
 /// 帶一疊墊腳的。真的發生過：圓石全蓋進小屋，身上一塊都沒有，爬不上去，5 分鐘做了 0 件，狩獵也一直去不成
 async fn pad(bot: &Client) -> Try {

@@ -105,6 +105,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         Ok(Err(e)) => println!("讀不到角色狀態：{e}"),
         Err(_) => println!("讀不到角色狀態：12 秒沒讀完"),
     }
+    crate::build::trust(bot).await?;
     // 有家的話，先回家修理、放東西，再出門
     match crate::home::visit(bot).await { Ok(true) => { println!("從家裡出發"); mood::say(bot, Mood::Start); }, Ok(false) => {} Err(e) => println!("        {e}") }
     let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
