@@ -236,8 +236,19 @@ fn springs(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: Bloc
 }
 /// 從 eye 看得到這格水的哪一點，水桶撈得到。流動的水不會擋住
 fn dips(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, eye: Vec3, w: BlockPos) -> Option<Vec3> {
-    [0.5, 0.2, 0.8, 0.05, 0.95].into_iter().flat_map(|a| [0.5, 0.2, 0.8, 0.05, 0.95].into_iter().flat_map(move |c| [0.8, 0.5, 0.2].map(move |h| Vec3::new(w.x as f64 + a, w.y as f64 + h, w.z as f64 + c))))
-        .find(|&q| eye.distance_to(q) < 4.2 && crate::magic::clear(at, eye, q))
+    [0.5, 0.3, 0.7, 0.12, 0.88].into_iter().flat_map(|a| [0.5, 0.3, 0.7, 0.12, 0.88].into_iter().flat_map(move |c| [0.8, 0.5, 0.2].map(move |h| Vec3::new(w.x as f64 + a, w.y as f64 + h, w.z as f64 + c))))
+        .find(|&q| eye.distance_to(q) < 4.2 && open(at, eye, q))
+}
+/// 從 a 到 b 一路只有空氣和水，四周也都留一點空隙。
+/// 真的發生過：每 0.25 格才看一次，視線擦過牆角也算看得到，水桶一直點在牆上
+fn open(at: impl Fn(BlockPos) -> Option<BlockState>, a: Vec3, b: Vec3) -> bool {
+    let n = (a.distance_to(b) / 0.05).ceil() as i32;
+    let free = |v: Vec3| at(BlockPos::from(v)).is_some_and(|s| s.is_air() || BlockKind::from(s) == BlockKind::Water);
+    (0..=n).all(|i| {
+        let k = i as f64 / n as f64;
+        let p = Vec3::new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k);
+        [(0., 0., 0.), (0.06, 0., 0.), (-0.06, 0., 0.), (0., 0.06, 0.), (0., -0.06, 0.), (0., 0., 0.06), (0., 0., -0.06)].iter().all(|&(x, y, z)| free(p + Vec3::new(x, y, z)))
+    })
 }
 /// 用空水桶把蓋在底下的水撈走。回傳有沒有撈到
 async fn drain(bot: &Client, fence: &Fence, w: BlockPos) -> Try<bool> {
@@ -257,7 +268,8 @@ async fn drain(bot: &Client, fence: &Fence, w: BlockPos) -> Try<bool> {
     act::face(bot, point).await?;
     act::use_held(bot)?;
     for _ in 0..20 { bot.wait_ticks(1).await; if !springs_at(bot, w)? { println!("        把底下的水撈走了，在 {} {} {}", w.x, w.y, w.z); bot.wait_ticks(100).await; return Ok(true); } }
-    Err("水沒撈起來".into())
+    let (me, eye) = (bot.position()?, bot.eye_position()?);
+    Err(format!("水沒撈起來：站在 {:.2} {:.2} {:.2}，眼睛 {:.2} {:.2} {:.2}，看著 {:.2} {:.2} {:.2}", me.x, me.y, me.z, eye.x, eye.y, eye.z, point.x, point.y, point.z).into())
 }
 fn springs_at(bot: &Client, w: BlockPos) -> azalea::Result<bool> { Ok(BlockKind::from(act::block(bot, w)?) == BlockKind::Water && act::block(bot, w)?.to_trait().property_map().get("level").is_some_and(|l| *l == "0")) }
 /// 拿掉已經蓋了房子的田

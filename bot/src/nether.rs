@@ -404,10 +404,11 @@ pub async fn down(bot: &Client, fence: &Fence) -> Try {
     act::halt(bot, top).await?;
     dig::enter(bot).await
 }
-/// 附近別人蓋的東西，自己的火把和家不算
+/// 附近別人蓋的東西，自己的火把和領地裡的不算：領地裡別人蓋不了。
+/// 真的發生過：開始加蓋二樓，舊屋頂和舊田不在新的設計圖裡，被當成別人的，家門口找不到地方往下挖
 pub fn others(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, wide: i32, fence: &Fence) -> Vec<BlockPos> {
     let mut built = see::theirs(see::buildings(at, me, wide, &fence.farms), fence);
-    if !built.is_empty() && let Some(l) = build::land() { built.retain(|p| !l.mine.contains(p)); }
+    if !built.is_empty() && let Some(l) = build::land() { built.retain(|&p| !l.mine.contains(&p) && !l.holds(p)); }
     built
 }
 
@@ -891,5 +892,34 @@ mod tests {
         let mut all = vec![];
         assert!(keep(&mut all, BlockPos::new(9, 69, 8), 20) && !keep(&mut all, BlockPos::new(6, 69, 6), 30) && keep(&mut all, BlockPos::new(60, 69, 6), 5));
         assert_eq!(all[0].1, 30);
+    }
+    /// NOW 是從伺服器抓下來的方塊，ME 是人站的地方：家門口找不找得到地方往下挖
+    #[test]
+    fn digs_down_from_home() {
+        let (Ok(file), Ok(me)) = (std::env::var("NOW"), std::env::var("ME")) else { return };
+        let raw = std::fs::read(file).unwrap();
+        let cut = raw.iter().position(|b| *b == b'\n').unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&raw[..cut]).unwrap();
+        let (w, h) = (v["w"].as_i64().unwrap() as i32, v["h"].as_i64().unwrap() as i32);
+        let a: Vec<i32> = v["at"].as_array().unwrap().iter().map(|n| n.as_i64().unwrap() as i32).collect();
+        let kinds: Vec<Option<BlockState>> = v["names"].as_array().unwrap().iter().map(|s| crate::estate::state(s.as_str().unwrap().trim_end())).collect();
+        let at = |p: BlockPos| {
+            let (x, y, z) = (p.x - a[0], p.y - a[1], p.z - a[2]);
+            if x < 0 || z < 0 || y < 0 || x >= w || z >= w { return None; }
+            if y >= h { return Some(BlockState::AIR); }
+            let i = cut + 1 + ((y * w + z) * w + x) as usize * 2;
+            kinds[u16::from_le_bytes([raw[i], raw[i + 1]]) as usize]
+        };
+        let n: Vec<i32> = me.split_whitespace().map(|n| n.parse().unwrap()).collect();
+        let me = BlockPos::new(n[0], n[1], n[2]);
+        let land = build::land().unwrap();
+        let fence = Fence { farms: crate::farm::load(), ..Default::default() };
+        let built = others(at, me, 24, &fence);
+        println!("領地裡 {}，別人的 {} 塊：{:?}", land.holds(me), built.len(), built.iter().take(12).map(|&p| (p.x, p.y, p.z, at(p).map(|s| BlockKind::from(s)))).collect::<Vec<_>>());
+        for wide in [24, 40] {
+            println!("{wide} 格內：都不管 {:?}，不管別人的 {:?}，不管要蓋的 {:?}，照規則 {:?}", dig::hole(at, me, wide, |_| true), dig::hole(at, me, wide, |p| !land.taken(p)), dig::hole(at, me, wide, |p| !see::close(p, &built)), dig::hole(at, me, wide, |p| !see::close(p, &built) && !land.taken(p)));
+        }
+        let top = dig::hole(at, me, 24, |p| !see::close(p, &built) && land.free(p)).expect("領地裡找不到地方往下挖");
+        assert!(!built.iter().any(|&p| land.holds(p)) && !land.taken(top));
     }
 }

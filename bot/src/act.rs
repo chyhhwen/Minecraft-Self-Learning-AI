@@ -774,10 +774,17 @@ fn sides(me: BlockPos, first: usize) -> Vec<BlockPos> {
     all.push(me.up(2));
     all
 }
+/// 野生的藤蔓和菇：身體穿得過去，可是佔著位子，放不了方塊，要先打掉
+fn tangle(s: BlockState) -> bool {
+    let k = BlockKind::from(s).to_str();
+    s.is_collision_shape_empty() && !replaceable(s) && ["_vines", "_vines_plant", "_fungus", "_mushroom"].iter().any(|e| k.ends_with(e))
+}
 /// 在 at 放一塊土或鵝卵石。已經有東西，或怪物站在那裡就不放。回傳有沒有放成
 pub async fn stuff(bot: &Client, at: BlockPos) -> Try<bool> {
     let hard = || -> azalea::Result<bool> { Ok(!block(bot, at)?.is_collision_shape_empty()) };
     if hard()? || see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(at, p, d.width as f64, d.height as f64))) { return Ok(false); }
+    // 真的發生過：在地獄的緋紅森林，藤蔓佔著三格，圍不起來，82 秒就回家了
+    if tangle(block(bot, at)?) && let Err(e) = break_block(bot, at).await { println!("        藤蔓打不掉：{e}"); }
     let (eye, reach) = (bot.eye_position()?, bot.attributes()?.block_interaction_range.calculate());
     let Some((wall, point)) = grip(&bot.world()?.read().chunks, eye, reach, at) else { return Ok(false) };
     hold_fill(bot)?;
@@ -798,7 +805,6 @@ pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPo
         let s = block(bot, *at)?;
         if !s.is_collision_shape_empty() { continue; }
         shut = false;
-        // 真的發生過：在地獄的緋紅森林差一格圍不起來，不知道是被什麼擋住
         println!("        還差 {} {} {}，那格是 {}", at.x, at.y, at.z, BlockKind::from(s));
     }
     Ok((put, shut))
@@ -1471,6 +1477,8 @@ pub mod tests {
         assert!(tough(&DiamondChestplate) > tough(&IronChestplate) && tough(&IronHelmet) > tough(&LeatherHelmet) && tough(&IronHelmet) > 0.);
         assert!(same_place(LeatherHelmet, IronHelmet) && !same_place(LeatherBoots, IronHelmet) && !same_place(DiamondSword, IronSword) && !same_place(Bucket, Shield));
         // 沒有武器時拿鎬，不會拿會畫領地的木鋤頭，也不會拿土
+        for k in [BlockKind::WeepingVines, BlockKind::WeepingVinesPlant, BlockKind::TwistingVines, BlockKind::CrimsonFungus] { assert!(tangle(k.into()), "{k:?}"); }
+        for k in [BlockKind::Air, BlockKind::Stone, BlockKind::Torch, BlockKind::Wheat, BlockKind::Water, BlockKind::NetherPortal, BlockKind::OakSapling] { assert!(!tangle(k.into()), "{k:?}"); }
         assert!(p(WoodenPickaxe) > 2.1 && p(WoodenHoe) <= 2.1 && p(Dirt) <= 2.1);
     }
     #[test]

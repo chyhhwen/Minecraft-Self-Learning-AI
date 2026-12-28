@@ -23,7 +23,12 @@ pub async fn redeem(bot: &Client) -> Try {
     let chests = build::boxes(bot)?.ok_or("沒有箱子")?;
     println!("        把進地獄前寄放的拿回來：{}", all.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join("、"));
     let mut lost = vec![];
-    for (k, n) in all { if let Err(e) = boxes::some(bot, &chests, &k, n).await { println!("        {k} 沒拿回來：{e}"); lost.push(format!("{k} {n}\n")); } }
+    for (k, n) in all { 
+        let did = boxes::some(bot, &chests, &k, n).await;
+        // 背包滿了會塞不進來，箱子卻不會說。真的發生過：以為拿完了就刪掉清單，鑽石劍還在箱子裡
+        let got = k.parse::<ItemKind>().is_ok_and(|i| act::count(bot, &vec![i].into()).is_ok_and(|n| n > 0));
+        if did.is_err() || !got { println!("        {k} 沒拿回來：{}", did.map_or_else(|e| e.to_string(), |_| "背包滿了或箱子裡沒有".into())); if boxes::holds(&k) > 0 || k == "mace" { lost.push(format!("{k} {n}\n")); } }
+    }
     if lost.is_empty() { std::fs::remove_file(STASH)?; } else { std::fs::write(STASH, lost.concat())?; }
     Ok(())
 }
@@ -42,6 +47,8 @@ pub fn shielded(bot: &Client) -> azalea::Result<bool> { Ok(bot.menu()?.slot(azal
 /// find 是去找什麼、最多幾分鐘，沒有的話看一眼就回來。找終界傳送門是在主世界走，不進地獄
 pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     redeem(bot).await?;
+    // 真的發生過：從墓碑拿回來的護甲和盾牌還在背包裡，沒穿就收進箱子，盾牌不在手上就去不成
+    act::wear(bot, see::block_at(bot.position()?)).await?;
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動

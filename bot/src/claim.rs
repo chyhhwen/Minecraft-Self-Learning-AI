@@ -92,6 +92,11 @@ fn priced(said: &[String], cells: i32) -> bool { let want = cells as f64 * PRICE
 /// 伺服器說的就是這一塊嗎：兩個角的座標都要有
 fn described(said: &[String], a: &Area) -> bool { let all: Vec<f64> = said.iter().flat_map(|l| numbers(l)).collect(); a.iter().all(|&n| all.contains(&(n as f64))) }
 
+/// 這個名字的領地以前就畫好了嗎。/res info 不寫座標，只能比名字和大小；每次分出來的都一樣，所以夠用
+fn known(said: &[String], a: &Area, name: &str) -> bool {
+    said.iter().any(|l| l.split_once("領地：").is_some_and(|r| r.1.split_whitespace().next() == Some(name)))
+        && said.iter().any(|l| l.contains("總計尺寸") && numbers(l).first() == Some(&(size(a) as f64)))
+}
 /// 面對 way（0 到 5 是西、下、北、東、上、南），下跟方向有關的指令
 async fn towards(bot: &Client, way: usize, what: &str) -> Try<Vec<String>> {
     let mut d = [0.; 3];
@@ -125,14 +130,15 @@ pub async fn aim(bot: &Client, a: &Area) -> Try {
     println!("  要選 {a:?}：座標{}，價錢{}", if described(&said, a) { "對" } else { "不對" }, if priced(&said, size(a)) { "對" } else { "不對" });
     Ok(())
 }
-/// 畫一塊。先看是不是以前就畫好了；座標和價錢都對了才付錢；畫完再問一次，確定真的是自己要的那塊
+/// 畫一塊。先看是不是以前就畫好了；座標和價錢都對了才付錢；伺服器說建立好了才算
 async fn draw(bot: &Client, a: &Area, name: &str) -> Try {
-    if !described(&ask(bot, &format!("/res info {name}")).await, a) {
+    if !known(&ask(bot, &format!("/res info {name}")).await, a, name) {
         let said = select(bot, a).await?;
         if !described(&said, a) { return Err("選到的不是要的那塊，先不付錢".into()); }
         if !priced(&said, size(a)) { return Err(format!("看不到價錢是 {:.2} 金幣，先不付錢", size(a) as f64 * PRICE).into()); }
-        ask(bot, &format!("/res create {name}")).await;
-        if !described(&ask(bot, &format!("/res info {name}")).await, a) { return Err("沒畫成，可能是金幣不夠，或跟別人的重疊".into()); }
+        let said = ask(bot, &format!("/res create {name}")).await;
+        // 真的發生過：畫好也付錢了，但 /res info 不寫座標，以為沒畫成
+        if !said.iter().any(|l| l.contains(&format!("已建立領地 {name}"))) && !known(&ask(bot, &format!("/res info {name}")).await, a, name) { return Err("沒畫成，可能是金幣不夠，或跟別人的重疊".into()); }
     }
     let mut all = load();
     all.push(*a);
@@ -207,6 +213,15 @@ mod tests {
         assert!(described(&say("{(-314,57,-55) through (-274,75,-15)}"), &a) && described(&["X -314 Y 57 Z -55".into(), "X -274 Y 75 Z -15".into()], &a));
         assert!(!described(&say("(-314,57,-55) 到 (-274,75,-16)"), &a));
         assert_eq!(numbers("5×7×5，花了 1.75 金幣。"), [5., 7., 5., 1.75]);
+    }
+    /// 2026-12-28 伺服器真的這樣回
+    #[test]
+    fn knows_its_own_claims() {
+        let say = ["領地：estate2 擁有者：chyhhwen 銀行：0.00 金幣", "總計尺寸：375 立方格（75 平方格）"].map(String::from);
+        let a = [-301, 76, -46, -287, 80, -42];
+        assert!(known(&say, &a, "estate2") && !known(&say, &a, "estate3") && !known(&say, &[-301, 76, -46, -287, 81, -42], "estate2") && !known(&["無效的領地...".into()], &a, "estate2"));
+        let at = ["第一個選取點：X:-301 Y:76 Z:-46", "第二個選取點：X:-287 Y:80 Z:-42"].map(String::from);
+        assert!(described(&at, &a) && priced(&["領地總計花費：3.75 金幣".into()], size(&a)));
     }
     #[test]
     fn remembers_every_claim() { assert_eq!(read("-314 57 -55 -274 75 -15\n1 2 3 4 5 6\n\n壞掉的\n"), [[-314, 57, -55, -274, 75, -15], [1, 2, 3, 4, 5, 6]]); }

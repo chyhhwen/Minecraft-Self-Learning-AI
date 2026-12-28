@@ -22,10 +22,12 @@ async fn dream(bot: &Client) -> Try {
 pub async fn settle(bot: &Client) -> Try {
     act::unbury(bot).await?;
     build::inspect(bot).await?;
-    if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
     // 缺錢的話，挖回來的先賣掉再放箱子
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
+    // 背包空出來了才拿得到
+    if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
+    if let Err(e) = act::wear(bot, see::block_at(bot.position()?)).await { println!("        沒穿好：{e}"); }
     dream(bot).await?;
     if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if build::ready(bot)? {
@@ -56,6 +58,10 @@ pub async fn settle(bot: &Client) -> Try {
     // 大田出門才種，種子要帶夠。真的發生過：種子都在箱子裡，48 株只種了 31 株
     if !build::fields().is_empty() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "wheat_seeds", 1).await { println!("        拿不出種子：{e}"); }
+    // 真的發生過：鋤頭收進箱子以後沒人拿出來，大田一直沒翻土
+    if !build::fields().is_empty() && act::count(bot, &crate::farm::HOES.to_vec().into())? == 0
+        && let Some(hoe) = crate::farm::HOES.iter().map(|&k| boxes::name(k)).find(|n| boxes::holds(n) > 0)
+        && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), &hoe, 1).await { println!("        拿不出鋤頭：{e}"); }
     // 沒受傷也不餓就不用休息
     if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
     Ok(())

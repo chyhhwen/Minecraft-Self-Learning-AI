@@ -34,7 +34,7 @@ const WELLS: u32 = 3;
 /// 做一個麵包要幾個小麥
 const BREAD: i32 = 3;
 /// 不用木鋤：真伺服器的外掛拿它來畫領地，點了不會翻土
-const HOES: [ItemKind; 3] = [ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
+pub const HOES: [ItemKind; 3] = [ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
 
 /// 一塊 3×3 的田：中間一排是走道，兩邊各種 3 株。站在正中間，6 株都點得到，掉的東西也撿得到。
 /// 走道也翻土但不種：兩排小麥隔開、旁邊有濕的農地，長得比較快
