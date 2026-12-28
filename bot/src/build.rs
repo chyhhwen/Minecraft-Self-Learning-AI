@@ -505,6 +505,16 @@ fn sides(gate: BlockPos) -> (BlockPos, BlockPos) {
     let inner = all.into_iter().find(|&p| enclosed(p)).unwrap_or(all[0]);
     (inner, gate + (gate - inner))
 }
+/// 門的裡外兩格都站得住才走得過。太遠看不到的先當成可以。
+/// 真的發生過：西門外面的地低兩格，門外那格是懸空的，每次都在門前來回走一分鐘
+fn usable(at: impl Fn(BlockPos) -> Option<BlockState>, (inner, outer): (BlockPos, BlockPos)) -> bool {
+    [inner, outer].into_iter().all(|p| at(p.down(1)).is_none_or(|s| s.is_collision_shape_full()) && [p, p.up(1)].into_iter().all(|q| at(q).is_none_or(|s| s.is_collision_shape_empty())))
+}
+fn ways(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(posterns().into_iter().filter(|&g| usable(|p| world.get_block_state(p), sides(g))).collect())
+}
 /// 走到 to，一次幾步
 async fn reach(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     for _ in 0..30 {
@@ -538,7 +548,7 @@ pub async fn pass(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
 /// 要去外面的 to，從順路的門出去
 async fn go_out_to(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     let me = see::block_at(bot.position()?);
-    let all = on_the_way(posterns(), me, to);
+    let all = on_the_way(ways(bot)?, me, to);
     if !enclosed(me) || all.is_empty() { return Ok(()); }
     let mut why = Err("沒有門".into());
     for gate in all.into_iter().take(4) { why = reach(bot, fence, sides(gate).1).await; if why.is_ok() { break; } }
@@ -547,7 +557,7 @@ async fn go_out_to(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
 /// 從外面最近的門走進來
 async fn go_in(bot: &Client, fence: &Fence) -> Try {
     let me = see::block_at(bot.position()?);
-    let mut all = posterns();
+    let mut all = ways(bot)?;
     all.sort_by_key(|p| (*p - me).length_squared());
     let mut why = Err("沒有門".into());
     for gate in all.into_iter().take(4) { why = reach(bot, fence, sides(gate).0).await; if why.is_ok() { break; } }
@@ -1243,6 +1253,16 @@ mod tests {
         assert!(left.len() <= 1);
     }
     /// 2026-12-28 真的門和廣場：從家門口去南邊的廣場，要走南門，不是最近的北門
+    /// 西門外面低兩格，站不到；兩邊一樣高的可以走；還沒載入的先當成可以
+    #[test]
+    fn skips_a_gate_above_a_drop() {
+        let ground = |x: i32| if x <= -314 { 63 } else { 65 };
+        let at = |p: BlockPos| (p.x > -400).then(|| if p.y <= ground(p.x) { BlockKind::Dirt.into() } else { BlockKind::Air.into() });
+        let p = |x| BlockPos::new(x, 66, -35);
+        assert!(!usable(at, (p(-312), p(-314))));
+        assert!(usable(at, (p(-310), p(-312))));
+        assert!(usable(at, (p(-450), p(-452))));
+    }
     #[test]
     fn leaves_by_the_gate_on_the_way() {
         let p = BlockPos::new;
