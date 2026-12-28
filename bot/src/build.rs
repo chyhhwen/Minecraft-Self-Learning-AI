@@ -361,8 +361,10 @@ fn next(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me: BlockPos, left:
     let want = |p: BlockPos| wanted(plan, from, p);
     let Some(&(first, _)) = left.first() else { return Err(vec![]) };
     let (lo, hi) = left.iter().fold((first, first), |(a, b), (p, _)| (BlockPos::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)), BlockPos::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z))));
-    let near = |p: BlockPos| (lo.x.min(me.x) - 8..=hi.x.max(me.x) + 8).contains(&p.x) && (lo.z.min(me.z) - 8..=hi.z.max(me.z) + 8).contains(&p.z) && (lo.y.min(me.y) - 6..=hi.y.max(me.y) + 6).contains(&p.y);
-    let walk = flood(at, me, near);
+    let near = |pad: i32| move |p: BlockPos| (lo.x.min(me.x) - pad..=hi.x.max(me.x) + pad).contains(&p.x) && (lo.z.min(me.z) - pad..=hi.z.max(me.z) + pad).contains(&p.z) && (lo.y.min(me.y) - 6..=hi.y.max(me.y) + 6).contains(&p.y);
+    let mut walk = flood(at, me, near(8));
+    // 一件都走不近的話，可能要繞過整圈籬笆，範圍放大再看一次
+    if !left.iter().any(|(t, _)| walk.keys().any(|p| (p.x - t.x).abs() <= 4 && (p.z - t.z).abs() <= 4)) { walk = flood(at, me, near(40)); }
     let mut columns: HashMap<(i32, i32), Vec<(BlockPos, i32)>> = HashMap::new();
     // 只從地面開始墊。站到樹上或屋頂上的話，會下不來
     for (&p, &n) in walk.iter().filter(|(p, _)| (p.y <= from.y + 2 || at(p.down(1)).is_some_and(earth)) && !bad.contains(&lost(**p))) { columns.entry((p.x, p.z)).or_default().push((p, n)); }
@@ -517,11 +519,18 @@ pub async fn shut(bot: &Client, fence: &Fence) -> Try {
     Ok(())
 }
 /// 人在籬笆裡面就從最近的門出去，門會關好。AI 自己走路的時候不會開門，所以要先出去
-pub async fn go_out(bot: &Client, fence: &Fence) -> Try {
+pub async fn go_out(bot: &Client, fence: &Fence) -> Try { let me = see::block_at(bot.position()?); go_out_to(bot, fence, me).await }
+/// 走過去最順的門排前面。真的發生過：廣場在南邊，卻從最近的北門出去，繞不過籬笆，547 件都說站不到
+fn on_the_way(mut all: Vec<BlockPos>, me: BlockPos, to: BlockPos) -> Vec<BlockPos> {
+    let far = |a: BlockPos, b: BlockPos| ((a - b).length_squared() as f64).sqrt();
+    all.sort_by(|a, b| (far(me, *a) + far(*a, to)).total_cmp(&(far(me, *b) + far(*b, to))));
+    all
+}
+/// 要去外面的 to，從順路的門出去
+async fn go_out_to(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     let me = see::block_at(bot.position()?);
-    let mut all = posterns();
+    let all = on_the_way(posterns(), me, to);
     if !enclosed(me) || all.is_empty() { return Ok(()); }
-    all.sort_by_key(|p| (*p - me).length_squared());
     let mut why = Err("沒有門".into());
     for gate in all.into_iter().take(4) { why = reach(bot, fence, sides(gate).1).await; if why.is_ok() { break; } }
     why
@@ -900,7 +909,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
                 let went = if k == 0 && later.iter().any(|&p| side(p).0 != side(me).0) && let Some(door) = door() && BlockKind::from(act::block(bot, door)?) == BlockKind::OakDoor {
                     cross(bot, if indoors(me) { door.south(2) } else { door.north(2) }).await?
                 } else if k == 1 && !side(me).0 && later.iter().any(|&p| side(p).1 != side(me).1) {
-                    if let Err(e) = if enclosed(me) { go_out(bot, &fence).await } else { go_in(bot, &fence).await } { println!("        {e}"); }
+                    let to = later.iter().copied().filter(|&p| side(p).1 != side(me).1).min_by_key(|p| (*p - me).length_squared()).unwrap_or(me);
+                    if let Err(e) = if enclosed(me) { go_out_to(bot, &fence, to).await } else { go_in(bot, &fence).await } { println!("        {e}"); }
                     true
                 } else { k == 2 && crate::go::retreat(bot).await? };
                 if went { later.clear(); bad.clear(); }
@@ -1164,6 +1174,10 @@ mod tests {
         }
         // 源頭沒了，流過來的也會乾
         for &(x, y, z) in plan.keys() { let p = from + BlockPos::new(x, y, z); if at(p).is_some_and(crate::go::wet) && kind(wanted(&plan, from, p)) != "water" { chunks.set_block_state(p, BlockState::AIR); } }
+        for q in [to(-294, 64, -57), to(-294, 64, -13)] {
+            let left: Vec<_> = todo(at, &plan, from).into_iter().filter(|(p, _)| { let r = real(*p); (-302..-286).contains(&r.0) && (-13..5).contains(&r.2) }).collect();
+            if !left.is_empty() && flood(at, q, |_| true).len() > 2000 { let r = next(&chunks, &plan, from, q, &left, 4.35, &HashSet::new()); println!("廣場從 {:?}：{:?}", real(q), r.as_ref().map(|p| real(p.base)).map_err(|v| v.len())); assert!(r.is_ok()); }
+        }
         let mut kinds = BTreeMap::<String, i32>::new();
         for (_, p, n) in queue(at, &plan, from) { if n == Need::Put { *kinds.entry(kind(wanted(&plan, from, p)).to_string()).or_default() += 1; } }
         println!("要放的：{kinds:?}");
@@ -1172,6 +1186,15 @@ mod tests {
         println!("還有 {before} 件以上，做了 {did} 件，墊 {climbed} 格，剩 {:?}", left.iter().map(|(p, n)| (real(*p), *n, wanted(&plan, from, *p).to_string())).collect::<Vec<_>>());
         // 四面都被牆和土坡蓋住的牆角看不到，差一根就算了
         assert!(left.len() <= 1);
+    }
+    /// 2026-12-28 真的門和廣場：從家門口去南邊的廣場，要走南門，不是最近的北門
+    #[test]
+    fn leaves_by_the_gate_on_the_way() {
+        let p = BlockPos::new;
+        let all = vec![p(-294, 64, -56), p(-313, 64, -35), p(-274, 64, -36), p(-294, 64, -15)];
+        for (to, gate) in [(p(-294, 63, -11), p(-294, 64, -15)), (p(-250, 63, -40), p(-274, 64, -36)), (p(-330, 63, -35), p(-313, 64, -35)), (p(-294, 63, -70), p(-294, 64, -56))] {
+            assert_eq!(on_the_way(all.clone(), p(-294, 64, -38), to)[0], gate, "{to:?}");
+        }
     }
     /// 田只開在領地裡沒有要蓋東西的地方
     #[test]
