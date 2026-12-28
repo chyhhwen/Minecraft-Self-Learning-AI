@@ -87,6 +87,12 @@ impl Mole {
             Some(Next::Go(path))
         })
     }
+    /// 往 to 挖被怪物嚇回來：那附近不再去。連續兩次就先往反方向挖，回傳要離哪裡遠一點。
+    /// 真的發生過：連續 6 次挖向同一個狩獵點，每次都被嚇回來，8 分鐘就回家了
+    fn balk(&mut self, to: BlockPos, fails: i32) -> Option<BlockPos> {
+        self.bad.push(to);
+        (fails >= 2).then_some(to)
+    }
     /// sound 是聽到怪物在哪裡，marks 是附近聽得到的怪物身體在哪裡
     fn next(&mut self, at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, sound: Option<BlockPos>, marks: &[Vec3]) -> Option<Next> {
         let seek = |goal: BlockPos, wide: i32, done: &dyn Fn(BlockPos) -> bool| go::seek(at, me, me, goal, done, &Rules { dig: wide, room: 12, cave: 30, mouth: 80, shun: &|at, p| nether::beside(at, p) });
@@ -287,7 +293,7 @@ pub async fn trip(bot: &Client, fence: &Fence, minutes: u64) -> Try {
     let did = tokio::time::timeout(Duration::from_secs(minutes * 60 + 120), async {
         nether::down(bot, fence).await?;
         let mut mole = Mole { way: (begin.elapsed().subsec_nanos() % 4) as usize, bad: vec![] };
-        let (mut fails, mut dodges) = (0, 0);
+        let (mut fails, mut dodges, mut flee) = (0, 0, None);
         while Instant::now() < until {
             let me = see::block_at(bot.position()?);
             if bot.health()? < *crate::MOST.lock().unwrap() * 0.8 { println!("        血剩 {:.1}", bot.health()?); return Err(HOME.into()); }
@@ -300,7 +306,7 @@ pub async fn trip(bot: &Client, fence: &Fence, minutes: u64) -> Try {
             }
             let near: Vec<Vec3> = foes(bot, me.center())?.into_iter().filter(|f| !f.elite && f.kind != Kind::Creeper && f.far < EAR).map(|f| f.body).collect();
             let sound = near.first().map(|&b| see::block_at(b));
-            let next = { let world = chunks(bot)?; let at = |p| world.get_block_state(p); let built = nether::others(at, me, WIDE, fence); let at = |p| go::spare(at, fence, &built, p); match elite { Some(foe) => mole.away(at, me, foe), None => mole.next(at, me, sound, &near) } }.ok_or("四面都挖不過去")?;
+            let next = { let world = chunks(bot)?; let at = |p| world.get_block_state(p); let built = nether::others(at, me, WIDE, fence); let at = |p| go::spare(at, fence, &built, p); match elite.or(flee.take()) { Some(foe) => mole.away(at, me, foe), None => mole.next(at, me, sound, &near) } }.ok_or("四面都挖不過去")?;
             let (path, post) = match next { Next::Post(p, path) => (path, Some(p)), Next::Go(path) => (path, None) };
             let to = path.last().map_or(me, |m| m.to);
             println!("        在 {} {} {}，挖到 {} {} {}{}{}", me.x, me.y, me.z, to.x, to.y, to.z, if sound.is_some() { "，聽到怪物" } else { "" }, if post.is_some() { "，當狩獵點" } else { "" });
@@ -309,7 +315,7 @@ pub async fn trip(bot: &Client, fence: &Fence, minutes: u64) -> Try {
             if let Err(e) = did {
                 println!("        {e}");
                 fails += 1;
-                if dig::scary(&e) { dig::hide(bot).await?; }
+                if dig::scary(&e) { flee = mole.balk(to, fails); dig::hide(bot).await?; }
                 if fails >= 6 { return Err("連續沒做成".into()); }
                 continue;
             }
@@ -372,6 +378,24 @@ mod tests {
         assert!(path.last().unwrap().to.z <= -8, "往聲音那邊");
         let wet = |p: BlockPos| if p.x > 5 { Some(BlockKind::Lava.into()) } else { solid(p) };
         assert!((-9..9).flat_map(|z| (0..9).map(move |x| BlockPos::new(x, 40, z))).all(|p| posts(wet, p).is_empty()), "岩漿旁邊不開窗");
+    }
+    /// 被嚇回來的地方不再選，連續兩次就往反方向挖
+    #[test]
+    fn does_not_go_back_to_what_scared_it() {
+        // 東邊一個大洞穴
+        let cave = |p: BlockPos| Some(if p.y >= 64 || (6..22).contains(&p.x) && (24..29).contains(&p.y) && (-14..15).contains(&p.z) { BlockKind::Air } else { BlockKind::Stone }.into());
+        let me = BlockPos::new(0, 24, 0);
+        let mut m = Mole { way: 0, bad: vec![] };
+        let mut last: Vec<BlockPos> = vec![];
+        for n in 1..=2 {
+            let Some(next) = m.next(cave, me, Some(BlockPos::new(12, 24, 0)), &[]) else { panic!() };
+            let to = match next { Next::Post(p, _) => p.f, Next::Go(path) => path.last().unwrap().to };
+            assert!(last.iter().all(|l| nether::apart(*l, to) > 6 || (l.y - to.y).abs() > 4), "又去 {to:?}");
+            last.push(to);
+            assert_eq!(m.balk(to, n).is_some(), n == 2);
+        }
+        let Some(Next::Go(path)) = m.away(cave, me, BlockPos::new(8, 24, 0)) else { panic!() };
+        assert!(path.last().unwrap().to.x <= 0, "要往反方向");
     }
     /// 隔著石頭有精英怪就往另一邊挖，每一步都離牠更遠；開窗就看得到怪物的地方先選
     #[test]
