@@ -624,7 +624,7 @@ pub async fn sink(bot: &Client) -> Try {
 static OWN: std::sync::Mutex<std::collections::BTreeSet<(i32, i32, i32)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 pub fn mark_own(p: BlockPos) { OWN.lock().unwrap().insert((p.x, p.y, p.z)); }
 /// p 這塊鵝卵石是自己放的
-pub fn own(p: BlockPos, s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Cobblestone | BlockKind::CobbledDeepslate | BlockKind::Blackstone) && OWN.lock().unwrap().contains(&(p.x, p.y, p.z)) }
+pub fn own(p: BlockPos, s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Cobblestone | BlockKind::CobbledDeepslate | BlockKind::Blackstone | BlockKind::Netherrack) && OWN.lock().unwrap().contains(&(p.x, p.y, p.z)) }
 fn hold_fill(bot: &Client) -> Try {
     if bot.hold(dirt()).is_err() && bot.hold(items::STONE_TOOL_MATERIALS).is_err() { bot.hold(ItemKind::Netherrack)?; }
     Ok(())
@@ -692,7 +692,8 @@ pub async fn up(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
     walk(bot, at).await?;
-    hold_fill(bot)?;
+    // 地獄石蓋房子用不到，先拿來墊。真的發生過：帶 4 塊圓石去放牆頂，爬上去就全墊在腳下，四十幾次一塊都沒放
+    if bot.hold(ItemKind::Netherrack).is_err() { hold_fill(bot)?; }
     bot.set_direction(0., 90.);
     bot.wait_ticks(2).await;
     bot.set_jumping(true);
