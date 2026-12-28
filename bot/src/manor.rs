@@ -9,7 +9,7 @@ use std::time::Duration;
 /// 一趟回家最多蓋幾秒：裝備齊了，和還沒齊
 const BUILD: (u64, u64) = (300, 60);
 /// 砍蓋房子的木頭或挖沙子，一次最多花幾秒，砍幾根
-const CHOP: (u64, i32) = (180, 32);
+const CHOP: (u64, i32) = (300, 64);
 
 /// 上一樣蓋好了，就想下一樣
 async fn dream(bot: &Client) -> Try {

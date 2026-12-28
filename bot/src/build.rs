@@ -753,7 +753,11 @@ pub async fn plan_next(bot: &Client) -> Try<Option<(&'static str, &'static str)>
 static GIVEN: Mutex<BTreeMap<(i32, i32, i32), u32>> = Mutex::new(BTreeMap::new());
 /// 兩趟都做不到就先不再試。真的發生過：同樣四塊每次回家都試，一次白花半分鐘
 fn given(p: BlockPos) -> bool { GIVEN.lock().unwrap().get(&(p.x, p.y, p.z)).is_some_and(|&n| n >= 2) }
-fn give_up(all: HashSet<BlockPos>) { let mut g = GIVEN.lock().unwrap(); for p in all { *g.entry((p.x, p.y, p.z)).or_insert(0) += 1; } }
+/// 這趟有做成東西，之前放不了的可能就放得了，全部重新數。真的發生過：牆缺木頭沒蓋好，屋頂的樓梯放不了，兩趟就會永遠不蓋屋頂
+fn give_up(g: &mut BTreeMap<(i32, i32, i32), u32>, did: usize, all: HashSet<BlockPos>) {
+    if did > 0 { g.clear(); }
+    for p in all { *g.entry((p.x, p.y, p.z)).or_insert(0) += 1; }
+}
 /// 有沒有現在就能做的：要清掉的，或身上有材料可以放的
 pub fn ready(bot: &Client) -> Try<bool> {
     let Some(site) = Site::load() else { return Ok(false) };
@@ -922,7 +926,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 城裡小屋的門可以拆，家裡的大門和柵欄門不行
             let shut: Vec<BlockPos> = shut.into_iter().filter(|&p| { let d = p - from; !walk || !estate::enclosed((d.x, d.y, d.z)) && !posterns().contains(&p) }).collect();
             if !later.is_empty() && !open && !shut.is_empty() { open = true; later.clear(); for p in shut { if let Err(e) = act::break_block(bot, p).await { println!("        門拆不下來：{e}"); } } continue; }
-            give_up(later.iter().copied().chain(fails.iter().filter(|f| *f.1 >= 4).map(|f| *f.0)).collect());
+            give_up(&mut GIVEN.lock().unwrap(), did as usize, later.iter().copied().chain(fails.iter().filter(|f| *f.1 >= 4).map(|f| *f.0)).collect());
             println!("        能做的都做了，做了 {did} 件，還剩 {total} 件");
             for (p, need) in queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from).into_iter().take(8).map(|a| (a.1, a.2)) { println!("          還沒做：{need:?} {} {} {} {}，試了 {} 次", p.x, p.y, p.z, want(p), fails.get(&p).unwrap_or(&0)); }
             return Ok(total);
@@ -1196,6 +1200,16 @@ mod tests {
             assert_eq!(on_the_way(all.clone(), p(-294, 64, -38), to)[0], gate, "{to:?}");
         }
     }
+    /// 連兩趟都沒進展才放棄，有進展就重新試
+    #[test]
+    fn tries_the_roof_again_after_the_walls() {
+        let (mut g, roof) = (BTreeMap::new(), BlockPos::new(-312, 67, -12));
+        give_up(&mut g, 76, [roof].into());
+        give_up(&mut g, 0, [roof].into());
+        assert_eq!(g[&(-312, 67, -12)], 2);
+        give_up(&mut g, 40, HashSet::new());
+        assert!(g.is_empty());
+    }
     /// 田只開在領地裡沒有要蓋東西的地方
     #[test]
     fn knows_free_land() {
@@ -1268,7 +1282,7 @@ mod tests {
     #[test]
     fn gives_up_after_two_trips() {
         let p = BlockPos::new(12345, 70, 0);
-        for want in [false, false, true] { assert_eq!(given(p), want); give_up([p].into()); }
+        for want in [false, false, true] { assert_eq!(given(p), want); give_up(&mut GIVEN.lock().unwrap(), 0, [p].into()); }
     }
     /// 城鎮、城堡、帝國的每一樣都蓋得完。前面的直接放好，不用再蓋一次，四個執行緒分著試
     #[test]

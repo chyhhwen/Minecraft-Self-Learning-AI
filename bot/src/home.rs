@@ -127,10 +127,16 @@ fn is(k: BlockKind) -> impl Fn(BlockState) -> bool { move |s| BlockKind::from(s)
 
 /// 蓋房子要的木頭不夠就去砍，只砍沒靠近別人家的橡木
 async fn wood(bot: &Client, fence: &Fence, want: i32) -> Try { gather(bot, fence, BlockKind::OakLog, ItemKind::OakLog, want).await }
-/// 去附近挖 block，直到身上有 want 個 item。附近沒有了就換個地方找。沙子只挖旁邊沒有水的
+/// 往哪個方向找（度），下一趟接著用。真的發生過：每次都從同一個角度繞著家轉一圈，樹早就砍完了，只帶回 0 到 8 根
+static WAY: std::sync::Mutex<f64> = std::sync::Mutex::new(0.);
+/// 砍不到的，這場不再試。真的發生過：每次出門都先去試同樣那五棵
+static NOPE: std::sync::Mutex<Vec<BlockPos>> = std::sync::Mutex::new(vec![]);
+/// 走不過去就偏 50 度；整趟都沒找到就轉 130 度，換一邊
+fn turn(way: f64, empty: bool) -> f64 { (way + if empty { 130. } else { 50. }) % 360. }
+/// 去附近挖 block，直到身上有 want 個 item。附近沒有了就往同一個方向再走遠一點。沙子只挖旁邊沒有水的
 pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKind, want: i32) -> Try {
     let logs = || act::count(bot, &vec![item].into());
-    let mut bad: Vec<BlockPos> = vec![];
+    let mut bad: Vec<BlockPos> = NOPE.lock().unwrap().clone();
     let mut moved = 0;
     for _ in 0..want * 2 + 40 {
         if logs()? >= want { return Ok(()); }
@@ -152,17 +158,20 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
         };
         let Some((log, by)) = next else {
             moved += 1;
-            if moved > 8 { return Err(format!("附近找不到 {}", block.to_str()).into()); }
+            if moved > 8 { { let mut way = WAY.lock().unwrap(); *way = turn(*way, true); } return Err(format!("附近找不到 {}", block.to_str()).into()); }
             println!("        這附近沒有 {}，換個地方找", block.to_str());
-            if let Err(e) = crate::go::detour(bot, fence, 40. * moved as f64, 28.).await {
+            let way = *WAY.lock().unwrap();
+            if let Err(e) = crate::go::detour(bot, fence, way, 40.).await {
                 println!("        {e}");
+                *WAY.lock().unwrap() = turn(way, false);
                 for _ in 0..2 { let _ = act::up(bot).await; } // 可能在坑裡，墊高爬出來
             }
             continue;
         };
         let had = logs()?;
         let did = async { if me != by { crate::go::hop(bot, fence, by, 200).await?; } if block == BlockKind::OakLog { crate::fell::whole(bot, fence, log).await } else { act::break_block(bot, log).await } }.await;
-        if let Err(e) = did { println!("        砍不到 {} {} {}：{e}", log.x, log.y, log.z); bad.push(log); continue; }
+        if let Err(e) = did { println!("        砍不到 {} {} {}：{e}", log.x, log.y, log.z); bad.push(log); NOPE.lock().unwrap().push(log); continue; }
+        moved = 0;
         for _ in 0..12 {
             if logs()? > had { break; }
             act::fetch(bot, fence, |k| k == item)?;
@@ -562,6 +571,14 @@ mod tests {
     use super::*;
     use crate::act::tests::flat;
     use azalea::Vec3;
+    /// 連續空手回來，三趟內四面都找過，不會又回到同一邊
+    #[test]
+    fn looks_for_trees_on_every_side() {
+        let mut way = 0.;
+        let mut seen = vec![way];
+        for _ in 0..8 { way = turn(way, true); assert!(seen.iter().all(|s: &f64| (s - way).abs() > 5.), "{way} {seen:?}"); seen.push(way); }
+        assert!((0. ..360.).contains(&turn(350., false)));
+    }
 
     /// 照順序每一塊都貼得到，最後除了門以外都封住
     #[test]

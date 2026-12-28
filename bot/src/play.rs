@@ -53,6 +53,10 @@ fn may_eat(w: &World) -> bool {
 /// 血少到該傳送回家了嗎：在水裡沒辦法休息，低於要補血的線就回；在陸地上剩 10 滴以下才回。
 /// 真的發生過：從精英怪手上逃開，剩 1.9 滴血，在水裡就跳過補血，照平常找樹，又游回怪物旁邊
 fn flees_home(hp: f32, low: i32, wet: bool) -> bool { hp <= if wet { low as f32 } else { act::HURT } }
+/// 氣剩不到一半（滿的是 300）
+fn gasping(air: i32) -> bool { air < 150 }
+/// 想回家但現在回不去：泡在水裡，或旁邊有怪物
+fn stuck_out(wet: bool, calm: bool) -> bool { wet || !calm }
 /// 裝備齊了還在洞裡，要不要傳送回家：離地面 deep 格，躲了 hid tick。
 /// 剛挖的淺洞自己爬出來就好，不然每次躲怪物都會回家；躲了半分鐘怪物還不走也回家
 fn sunk(deep: i32, hid: u32) -> bool { deep > 5 || hid >= 600 }
@@ -178,7 +182,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             log.fence.clone()
         };
         // 浮在水面上可以接著游，沉下去或被水沖走才先上岸
-        if crate::go::afloat(bot)?.is_none() { shore(bot, &fence).await?; }
+        // 不管在做什麼，氣剩不到一半就先浮上來上岸
+        if crate::go::afloat(bot)?.is_none() || gasping(bot.query_self::<&azalea::entity::metadata::AirSupply, _>(|a| **a)?) { shore(bot, &fence).await?; }
         let float = crate::go::afloat(bot)?;
         let me = float.unwrap_or(see::block_at(bot.position()?));
         (w.x, w.y, w.z) = (me.x - home.x + c, me.z - home.z + c, me.y);
@@ -607,14 +612,18 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     bot.wait_ticks(1).await;
                     continue;
                 }
-                if t >= task::AFTER {
-                    job = Some((t, task::limit(t)));
-                    if t == task::AFTER { miner.quit(w.ticks); (back, job) = (w.ticks, None); }
+                if t == task::AFTER { miner.quit(w.ticks); (back, job) = (w.ticks, None); }
+                // 真的發生過：在水裡選了回家，水裡不能回家，卻跳過上岸又馬上再選，選了 473 次，淹死了。
+                // 現在回不去就照常往下走，先上岸、逃跑或打怪
+                if t == task::AFTER && stuck_out(float.is_some(), calm) { (t, 0, (WAIT, true)) }
+                else if t >= task::AFTER {
+                    if t > task::AFTER { job = Some((t, task::limit(t))); }
                     bot.wait_ticks(1).await;
                     continue;
+                } else {
+                    // 只有剛失敗的那一步會一個都不能選，先隨便轉個方向
+                    (t, task::limit(t), task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
                 }
-                // 只有剛失敗的那一步會一個都不能選，先隨便轉個方向
-                (t, task::limit(t), task::next(&w, &near, can, t).unwrap_or((can.trailing_zeros() as usize, true)))
             }
         };
         // 身上有收回來的工作台或熔爐，就直接放，不用做新的
@@ -828,6 +837,13 @@ mod tests {
         let at = |food: i32, far: Option<i32>| { let mut w = World::blank(); w.food = food; w.foes = far.map(|d| Foe { kind: Kind::Archer, x: w.x + d, y: w.y, z: w.z }).into_iter().collect(); w };
         assert!(may_eat(&at(20, None)) && may_eat(&at(9, Some(15))));
         assert!(!may_eat(&at(9, Some(4))) && !may_eat(&at(15, Some(15))));
+    }
+    /// 2026-12-28 淹死的那次：在水裡選了回家，要先上岸，不能一直重選；氣少了一定先浮上來
+    #[test]
+    fn does_not_drown_wanting_to_go_home() {
+        assert!(stuck_out(true, true) && stuck_out(false, false) && !stuck_out(false, true));
+        assert!(gasping(149) && gasping(-20) && !gasping(300) && !gasping(150));
+        assert!(WAIT > 3, "在水裡遇到比 3 大的動作才會上岸");
     }
     /// 剩 1.9 滴血又在水裡，要回家；血夠就不用
     #[test]
