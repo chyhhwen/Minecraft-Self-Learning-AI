@@ -25,6 +25,7 @@ pub async fn settle(bot: &Client) -> Try {
     // 缺錢的話，挖回來的先賣掉再放箱子
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
+    if let Err(e) = litter(bot).await { println!("        落葉沒丟掉：{e}"); }
     // 背包空出來了才拿得到
     if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
     if let Err(e) = act::wear(bot, see::block_at(bot.position()?)).await { println!("        沒穿好：{e}"); }
@@ -74,6 +75,32 @@ const PADS: [&str; 4] = ["netherrack", "dirt", "cobblestone", "cobbled_deepslate
 const PAD: i32 = 64;
 /// 箱子和身上的墊腳方塊太少的話，還要去挖幾個圓石
 fn thin(have: &Pile) -> i32 { if PADS.iter().filter_map(|k| have.get(*k)).sum::<i32>() < PAD { 2 * PAD } else { 0 } }
+/// 箱子裡太多的東西，和總共要留幾個。使用者決定的：種子留 512 顆，落葉全丟
+const PILES: [(ItemKind, i32); 2] = [(ItemKind::LeafLitter, 0), (ItemKind::WheatSeeds, 512)];
+/// 背包裡的 stacks 丟哪幾格，丟完總共還有 keep 個以上。there 是箱子裡有幾個
+fn extra(stacks: &[(usize, i32)], there: i32, keep: i32) -> Vec<usize> {
+    let mut spare = there + stacks.iter().map(|s| s.1).sum::<i32>() - keep;
+    stacks.iter().filter(|s| { let ok = s.1 <= spare; if ok { spare -= s.1; } ok }).map(|s| s.0).collect()
+}
+/// 太多的拿出來丟進伺服器的垃圾桶，一次最多一背包。
+/// 真的發生過：一千多片落葉和兩千多顆種子佔滿箱子，背包也滿了，連石鎬都做不出來
+async fn litter(bot: &Client) -> Try {
+    for (kind, keep) in PILES {
+        let name = boxes::name(kind);
+        let more = boxes::holds(&name) + act::count(bot, &vec![kind].into())? - keep;
+        if more < 64 { continue; }
+        let slots = act::room(bot)?.saturating_sub(2).min(more as usize / 64);
+        if slots > 0 && boxes::holds(&name) > 0 { boxes::some(bot, &build::boxes(bot)?.ok_or("沒有箱子")?, &name, slots).await?; }
+        let menu = bot.menu()?;
+        // 有自己名字的是伺服器的特殊東西，不丟
+        let stacks: Vec<(usize, i32)> = menu.player_slots_range().enumerate().filter_map(|(n, i)| menu.slot(i).filter(|s| s.kind() == kind && crate::menu::title(s).is_none()).map(|s| (n, s.count()))).collect();
+        let junk: Vec<(usize, ItemKind)> = extra(&stacks, boxes::holds(&name), keep).into_iter().map(|n| (n, kind)).collect();
+        if junk.is_empty() { continue; }
+        if !act::bin(bot, &junk).await? { return Err("垃圾桶打不開".into()); }
+        println!("        太多的 {name} 丟了 {} 格，箱子和身上還有 {} 個", junk.len(), boxes::holds(&name) + act::count(bot, &vec![kind].into())?);
+    }
+    Ok(())
+}
 /// 帶一疊墊腳的。真的發生過：圓石全蓋進小屋，身上一塊都沒有，爬不上去，5 分鐘做了 0 件，狩獵也一直去不成
 async fn pad(bot: &Client) -> Try {
     if act::count(bot, &act::filler())? >= PAD { return Ok(()); }
@@ -241,6 +268,17 @@ pub fn react(bot: &Client, broken: usize, taller: i32, changed: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 種子丟到剩 512 顆以上，不會丟過頭；落葉全丟
+    #[test]
+    fn throws_out_only_the_extra() {
+        let bag: Vec<(usize, i32)> = (0..10).map(|n| (n, 64)).collect();
+        assert_eq!(extra(&bag, 1728, 512).len(), 10, "箱子裡還很多");
+        assert_eq!(extra(&bag, 0, 512).len(), 2);
+        assert_eq!(extra(&bag, 0, 0).len(), 10);
+        assert!(extra(&[(3, 64), (4, 22)], 440, 512).is_empty());
+        assert_eq!(extra(&[(3, 64), (4, 22)], 470, 512), [4], "整疊會丟過頭，只丟零頭");
+        for there in 0..700 { let gone: i32 = extra(&bag, there, 512).iter().map(|&n| bag[n].1).sum(); assert!(gone == 0 || there + 640 - gone >= 512); }
+    }
     /// 墊腳的快沒了就要去挖，地獄石也算
     #[test]
     fn keeps_blocks_to_stand_on() {

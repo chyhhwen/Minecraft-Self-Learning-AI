@@ -230,14 +230,15 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
 fn rubbish(slots: &[(ItemKind, i32, bool)], want: &[ItemKind]) -> Vec<usize> {
     use ItemKind::*;
     if slots.iter().filter(|s| s.1 == 0).count() >= ROOM { return vec![]; }
-    let (mut stone, mut soil, mut path, mut flint) = (0, 0, 0, 0);
+    let (mut stone, mut soil, mut path, mut flint, mut young) = (0, 0, 0, 0, 0);
     slots.iter().enumerate().filter(|&(_, &(k, n, named))| n > 0 && !named && !want.contains(&k) && match see::item(k) {
         Some(COBBLE) => { stone += n; stone - n >= 128 }
         Some(DIRT) => { soil += n; soil - n >= 64 }
         _ if k == Andesite => { path += n; path - n >= 64 } // 石頭路要用安山岩
+        _ if k == OakSapling => { young += n; young - n >= 64 } // 橡樹園要種
         _ if k == Flint => { flint += n; flint - n >= 1 } // 打火石要用燧石
         _ => matches!(k, Diorite | Granite | Tuff | Calcite | Gravel | Sand | RedSand | ClayBall | LeafLitter | Feather | Egg | Leather
-            | OakSapling | BirchSapling | SpruceSapling | JungleSapling | AcaciaSapling | DarkOakSapling | CherrySapling | RottenFlesh | PoisonousPotato),
+            | BirchSapling | SpruceSapling | JungleSapling | AcaciaSapling | DarkOakSapling | CherrySapling | RottenFlesh | PoisonousPotato),
     }).map(|(i, _)| i).collect()
 }
 /// 背包至少要空幾格，不然合成和撿東西都會失敗
@@ -808,7 +809,9 @@ pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPo
         let s = block(bot, *at)?;
         if !s.is_collision_shape_empty() { continue; }
         shut = false;
-        println!("        還差 {} {} {}，那格是 {}", at.x, at.y, at.z, BlockKind::from(s));
+        let foe = see::foes(bot)?.iter().any(|(e, _)| matches!((e.position(), e.dimensions()), (Ok(p), Ok(d)) if fills(*at, p, d.width as f64, d.height as f64)));
+        let under = block(bot, at.down(1))?;
+        println!("        還差 {} {} {}，那格是 {}，底下是 {}{}", at.x, at.y, at.z, BlockKind::from(s), BlockKind::from(under), if foe { "，怪物站在那裡" } else { "" });
     }
     Ok((put, shut))
 }

@@ -11,7 +11,7 @@ use azalea::prelude::*;
 use azalea::registry::builtin::{BlockKind, EntityKind, ItemKind};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, EntityRef, Vec3, WalkDirection};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// 去找什麼：地獄要塞的烈焰棒、扭曲森林的終界珍珠、要塞裡的終界傳送門
@@ -312,6 +312,14 @@ impl<'a> Quest<'a> {
         let bot = self.bot;
         self.hides += 1;
         if self.hides > 20 { println!("        躲太多次了"); return Err(HOME.into()); }
+        // 懸崖邊放不了牆，先退到圍得起來的地方
+        let back = { let world = chunks(bot)?; ledge(|p| world.get_block_state(p), here(bot)?, near) };
+        if let Some(path) = back.filter(|p| !p.is_empty()) {
+            println!("        旁邊是空的，圍不起來，先退 {} 步", path.len());
+            for p in path { if let Err(e) = act::walk(bot, p).await { println!("        退不過去：{e}"); break; } }
+            let me = here(bot)?;
+            act::halt(bot, me).await?;
+        }
         let me = here(bot)?;
         let first = near.first().map_or(0, |f| { let d = *f - me; if d.x.abs() > d.z.abs() { if d.x > 0 { 3 } else { 2 } } else if d.z > 0 { 1 } else { 0 } });
         println!("        圍起來躲一下，血 {:.1}", bot.health()?);
@@ -475,6 +483,36 @@ fn nook(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, f: BlockPos, foe: Bl
         })
     })
 }
+/// 要圍起來躲，退到哪裡：四面不是牆，就是底下有東西可以貼。現在站的就可以是空的，6 步內都沒有是 None。不往怪物那邊退。
+/// 真的發生過：在懸崖邊看到怪物，東邊底下是空的，方塊放不上去，在地獄才 136 秒就回家了
+fn ledge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near: &[BlockPos]) -> Option<Vec<BlockPos>> {
+    let hard = |p: BlockPos| at(p).is_some_and(|s| !s.is_collision_shape_empty());
+    let around = |p: BlockPos| [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|d| after(p, d));
+    let fits = |p: BlockPos| around(p).into_iter().all(|q| hard(q) || hard(q.down(1)));
+    let mut from: HashMap<BlockPos, BlockPos> = HashMap::from([(me, me)]);
+    let mut all = vec![(me, 0)];
+    let mut n = 0;
+    while n < all.len() {
+        let (p, steps) = all[n];
+        n += 1;
+        if fits(p) {
+            let (mut path, mut q) = (vec![], p);
+            while q != me { path.push(q); q = from[&q]; }
+            path.reverse();
+            return Some(path);
+        }
+        if steps == 6 { continue; }
+        for side in around(p) { for y in [0, 1, -1] {
+            let q = side.up(y);
+            // 往上跳頭上要空，往下走前面要空
+            if !trek::stands(at, q) || y == 1 && hard(p.up(2)) || y == -1 && hard(side.up(1)) { continue; }
+            if near.iter().any(|f| f.distance_squared_to(q) < f.distance_squared_to(me).min(16)) || from.contains_key(&q) { continue; }
+            from.insert(q, p);
+            all.push((q, steps + 1));
+        } }
+    }
+    None
+}
 /// 蓋掩體：先在 c 圍 c 的牆，再到 f 圍 f 的，最後蓋屋頂
 async fn raise(bot: &Client, n: &Nook) -> Try {
     let hard = |p| -> azalea::Result<bool> { Ok(!act::block(bot, p)?.is_collision_shape_empty()) };
@@ -609,8 +647,21 @@ pub fn ready(bot: &Client) -> Try {
 mod tests {
     use super::*;
     use BlockKind::*;
-    use std::collections::HashMap;
 
+    /// 站在懸崖邊要退到裡面才圍得起來，不往怪物那邊退
+    #[test]
+    fn steps_back_from_the_edge() {
+        let floor = |p: BlockPos| Some(if p.y < 60 && p.x <= 0 { Netherrack } else { Air }.into());
+        let me = BlockPos::new(0, 60, 0);
+        assert_eq!(ledge(floor, me.west(1), &[]), Some(vec![]), "圍得起來就不用動");
+        assert_eq!(ledge(floor, me, &[]), Some(vec![me.west(1)]));
+        assert!(ledge(floor, me, &[me.west(3)]).is_none_or(|p| !p.contains(&me.west(1))), "怪物在那邊");
+        // 一格寬的橋上，要退回 3 步外的地面
+        let bridge = |p: BlockPos| Some(if p.y == 59 && (p.z == 0 || p.x <= -2) { Netherrack } else { Air }.into());
+        assert_eq!(ledge(bridge, me, &[]).map(|p| p.len()), Some(3));
+        let pole = |p: BlockPos| Some(if p == me.down(1) { Netherrack } else { Air }.into());
+        assert_eq!(ledge(pole, me, &[]), None);
+    }
     /// 平台上的掩體：圍好以後 c 完全看不到外面，f 只看得到前面；怪物走不進來
     #[test]
     fn the_nook_hides_and_shoots() {

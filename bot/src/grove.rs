@@ -60,12 +60,13 @@ pub async fn pack(bot: &Client) -> Try {
 pub async fn tend(bot: &Client, fence: &Fence, secs: u64) -> Try {
     let begin = Instant::now();
     let (mut cut, mut put, mut bad) = (0, 0, HashSet::new());
-    let mut why = String::new();
-    while begin.elapsed().as_secs() < secs {
+    let (mut why, mut fails) = (String::new(), 0);
+    // 一直做不到就不要耗在這裡
+    while begin.elapsed().as_secs() < secs && fails < 4 {
         let me = see::block_at(bot.position()?);
         let left = saplings(bot)?;
-        // 長好的先砍，再來是最近的
-        let next = look(bot)?.into_iter().filter(|(p, s)| !bad.contains(p) && (*s == State::Grown || *s == State::Bare && left > 0)).min_by_key(|(p, s)| (*s != State::Grown, p.distance_squared_to(me)));
+        // 籬笆同一邊的先做完，長好的先砍，再來是最近的。真的發生過：裡外輪流挑，一直進出北門
+        let next = look(bot)?.into_iter().filter(|(p, s)| !bad.contains(p) && (*s == State::Grown || *s == State::Bare && left > 0)).min_by_key(|(p, s)| (build::enclosed(*p) != build::enclosed(me), *s != State::Grown, p.distance_squared_to(me)));
         let Some((p, state)) = next else { break };
         if !act::menace(bot, act::WARY)?.is_empty() || !see::look(bot, fence)?.foes.is_empty() { why = "有怪物，先不管樹".into(); break; }
         crate::home::guard(bot).await?;
@@ -76,7 +77,7 @@ pub async fn tend(bot: &Client, fence: &Fence, secs: u64) -> Try {
         match did {
             Ok(()) if state == State::Grown => cut += 1,
             Ok(()) => { put += 1; bad.insert(p); }
-            Err(e) => { why = format!("{} {} {}：{e}", p.x, p.y, p.z); bad.insert(p); }
+            Err(e) => { println!("        樹 {} {} {} {state:?}：{e}", p.x, p.y, p.z); fails += 1; bad.insert(p); }
         }
         // 樹幹沒砍乾淨的話這趟不再試
         if state == State::Grown && BlockKind::from(act::block(bot, p)?) == BlockKind::OakLog { bad.insert(p); }
