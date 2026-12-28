@@ -280,6 +280,8 @@ async fn fill(bot: &Client, open: &ContainerHandleRef, junk: &[(usize, ItemKind)
     Ok(!inside(&open.menu()?).is_empty())
 }
 
+/// 背包還空幾格
+pub fn room(bot: &Client) -> azalea::Result<usize> { let m = bot.menu()?; Ok(m.player_slots_range().filter(|&i| m.slot(i).is_none_or(|s| s.is_empty())).count()) }
 /// 背包一格都不空，撿不了新的東西
 pub fn full(bot: &Client) -> azalea::Result<bool> { let m = bot.menu()?; Ok(m.player_slots_range().all(|i| m.slot(i).is_some_and(|s| s.is_present()))) }
 /// 背包快滿了就把垃圾丟進伺服器的垃圾桶，打不開就往 dir 的背後丟。回傳丟了哪幾種

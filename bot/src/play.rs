@@ -33,6 +33,8 @@ const LOOPS: [(usize, usize); 2] = [(12, 3), (40, 12)];
 const HOUR: u32 = 72000;
 /// 挖一趟石頭最多挖幾段。一段 8 格，時間到或背包滿了會先停
 const QUARRY: u32 = 400;
+/// 去地底挖石頭以前，背包至少要空幾格
+const SPACE: usize = 10;
 /// 裝備齊了才有的事，任務的編號換成動作的編號
 fn errand(task: usize) -> Option<usize> { (task >= task::AFTER).then(|| task - task::AFTER + VISIT) }
 /// 往地底挖是第幾個任務。真的發生過：存成動作的編號，下一圈認不出來，自由玩從來沒去地底挖過石頭
@@ -141,7 +143,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut course = crate::nether::Course::new(rng.below(360) as f64);
     let mut miner = crate::nether::Miner::new(rng.below(4) as usize);
     let mut scout = crate::nether::Scout::load(); // 順便留意岩漿在哪裡
-    let (mut barred, mut fetch) = (String::new(), 0); // 上次為什麼沒去地底挖石頭，和多久以後才能再為了這個回家
+    let (mut barred, mut fetch, mut emptied) = (String::new(), 0, 0); // 上次為什麼沒去地底挖石頭，和多久以後才能再為了這個回家
     let mut sandy = 0; // 附近找不到沙子的話，過一個小時再找
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
     let mut nap = [0; 4]; // 回家、顧田、挖岩漿、探險：剛剛做不了的，到第幾 tick 以前先不要選
@@ -561,6 +563,18 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     if t == 1 && let Some((what, n)) = ledger.rock() && n >= crate::nether::LOAD {
                         // 隔著石頭的怪物不算。真的發生過：腳下洞裡有一隻殭屍，就一直在地面上找深板岩，大道卡了半小時
                         let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::nether::quiet(bot)?;
+                        // 背包太滿就先回家放東西，不然挖沒幾格就滿了
+                        if miner.unfit(bot, w.ticks)?.is_none() && w.ticks >= emptied && act::room(bot)? < SPACE {
+                            emptied = w.ticks + HOUR / 6;
+                            println!("        背包只剩 {} 格，先回家放東西再去挖石頭", act::room(bot)?);
+                            if crate::home::warp(bot).await? {
+                                if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
+                                println!("        背包空出 {} 格", act::room(bot)?);
+                                crate::home::leave(bot).await?;
+                                (roamed, no, all) = (true, 0, crate::bag(bot)?);
+                                continue;
+                            }
+                        }
                         if safe && miner.quarry(bot, what, n, w.ticks)? {
                             job = Some((DIG, QUARRY));
                             continue;

@@ -62,6 +62,15 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     // 蓋房子要的多留一點，但不能塞滿背包。真的發生過：橡木佔了 9 格，做好的鑽石鎬沒地方放
     put(bot, all, |k| if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) }).await
 }
+/// 去地底挖石頭要帶的，每種留幾格。鐵錠和鑽石少了會以為裝備沒做齊，所以也帶著
+fn needed(k: ItemKind) -> usize {
+    let s = name(k);
+    if k == ItemKind::StonePickaxe { return crate::manor::PICKS; }
+    let tool = ["_sword", "_axe", "_pickaxe", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e));
+    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "water_bucket", "flint_and_steel", "crafting_table", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
+}
+/// 只留去地底挖石頭要用的，其他全部分類放好。真的發生過：36 格每種留一格就滿了，挖到 y 42 就回來
+pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed).await }
 /// 只把這幾種全部放進箱子，其他的照樣帶著
 pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> Try { put(bot, all, |k| if what.contains(&k) { 0 } else { usize::MAX }).await }
 /// 每種東西前 keep 格留在身上，多的分類放好
@@ -162,6 +171,17 @@ pub async fn get(bot: &Client, all: &[Option<BlockPos>], want: &crate::stock::Pi
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 2026-12-28 她真的背包：只留要用的，至少空 10 格
+    #[test]
+    fn leaves_room_for_the_stone() {
+        use ItemKind::*;
+        let bag = [Wheat, WaterBucket, CobblestoneSlab, Cobblestone, StonePickaxe, Cobblestone, StoneHoe, Mace, Stick, BirchLog, CraftingTable, RawIron, StoneAxe, OakPlanks, StonePickaxe, WheatSeeds, IronSword, OakLog, CobblestoneStairs, Wheat, DiamondSword, Granite, DiamondPickaxe, StonePickaxe, IronIngot, Diamond, Glass, FlintAndSteel, Andesite, Dirt, Charcoal, StonePickaxe, CobblestoneStairs, Furnace, WheatSeeds, Bread];
+        let mut seen = std::collections::HashMap::new();
+        let kept: Vec<ItemKind> = bag.into_iter().filter(|&k| { let n = seen.entry(k).or_insert(0); *n += 1; *n <= needed(k) }).collect();
+        assert!(36 - kept.len() >= 18, "{kept:?}");
+        for k in [StonePickaxe, DiamondSword, Mace, Bread, IronIngot, Diamond, Cobblestone, WaterBucket] { assert!(kept.contains(&k), "{k:?}"); }
+        assert_eq!(kept.iter().filter(|k| **k == StonePickaxe).count(), 4);
+    }
     #[test]
     fn sorts_things() {
         use ItemKind::*;
