@@ -458,6 +458,8 @@ async fn climb(bot: &Client) -> Try {
     Err(HOME.into())
 }
 
+/// 去一趟要帶幾把石鎬
+pub const PICKS: i32 = 8;
 /// 掩體：f 是開火的位置，前面 d 那邊頭的高度開一個窗；c 在旁邊，從窗外看不到。
 /// 兩格都圍起來加屋頂，烈焰人的火球幾乎打不進 c，只有斜斜對著窗口的一小塊地方可以
 #[derive(Debug, Clone)]
@@ -644,12 +646,13 @@ pub fn kit(k: ItemKind, goal: Goal) -> bool {
 }
 /// 帶的東西夠不夠
 pub fn ready(bot: &Client) -> Try {
+    let picks = act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into())?;
     if !act::strong(bot)? { return Err("沒有好的劍，不去".into()); }
     let n = trek::blocks(bot)?;
     if n < BLOCKS * 3 { return Err(format!("只有 {n} 塊土和石頭，搭橋和圍牆要 {} 塊", BLOCKS * 3).into()); }
     let food = act::count(bot, &act::food())?;
     if food < 16 { return Err(format!("只有 {food} 份食物，要 16 份").into()); }
-    if act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into())? < 2 { return Err("鎬不到 2 把，挖不回來".into()); }
+    if picks < PICKS { return Err(format!("只有 {picks} 把石鎬，要 {PICKS} 把").into()); }
     if !hell::shielded(bot)? { return Err("沒有盾牌".into()); }
     Ok(())
 }

@@ -146,7 +146,7 @@ async fn prepare(bot: &Client) -> Try {
     craft(bot, &need).await
 }
 /// 把 need 湊齊帶在身上：先從箱子拿原料，再照配方一樣一樣做
-async fn craft(bot: &Client, need: &Pile) -> Try {
+pub async fn craft(bot: &Client, need: &Pile) -> Try {
     let bag = stock::bag(bot)?;
     let plan = stock::plan(need, &stock::with(&bag, &boxes::all()));
     let short: Pile = plan.take.iter().map(|(k, n)| (k.clone(), n - bag.get(k).copied().unwrap_or(0))).filter(|a| a.1 > 0).collect();

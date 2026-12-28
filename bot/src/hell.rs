@@ -50,6 +50,8 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     // 真的發生過：從墓碑拿回來的護甲和盾牌還在背包裡，沒穿就收進箱子，盾牌不在手上就去不成
     act::wear(bot, see::block_at(bot.position()?)).await?;
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
+    // 石鎬不夠就先做滿。真的發生過：箱子裡沒有石鎬，以為會自己做，結果第一趟只帶了 3 把，後來剩 1 把就去不成
+    if find.is_some_and(|f| f.0 != Goal::Gate) && let Err(e) = crate::manor::craft(bot, &[("stone_pickaxe".to_string(), blaze::PICKS)].into()).await { println!("        石鎬沒做成：{e}"); }
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
     let mut kinds: Vec<ItemKind> = DEAR.into();
@@ -88,7 +90,7 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
 
 /// 從箱子補滿搭橋的、吃的和鎬
 async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
-    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, 8, 1), (ItemKind::Bread, 32, 64)] {
+    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, blaze::PICKS, 1), (ItemKind::Bread, 32, 64)] {
         let lack = want - act::count(bot, &vec![k].into())?;
         let name = boxes::name(k);
         if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(slot)).await?; }
