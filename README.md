@@ -85,6 +85,7 @@ cargo run --release -- go 10 64 -20
 - `bot/src/swim.rs`：趴平快泳
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](classes.md)
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
+- `bot/src/grove.rs`：自己的橡樹園，種樹苗、長大了砍、砍完補種
 - `bot/src/fell.rs`：砍完整棵樹，高的墊上去砍
 - `bot/src/magic.rs`：用技能模式放魔法打怪物
 - `bot/src/estate.rs`：設計帝國的樣子和先後順序

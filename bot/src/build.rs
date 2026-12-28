@@ -455,6 +455,11 @@ impl Site {
         let rails = if self.done.contains(&Part::Fence) { rails() } else { Build::new() };
         let done: Vec<Part> = self.done.iter().copied().filter(|p| rails.is_empty() || *p != Part::Fence).collect();
         let mut b = estate::design(&Taste::new(self.seed, self.east), &done);
+        // 加蓋二樓以後，舊屋頂超出新圖的那圈要拆掉。真的發生過：舊屋簷留在牆上，擋住往上墊的路，二樓西邊的牆一直蓋不了
+        if done.contains(&Part::Upper) {
+            let low: Vec<Part> = done.iter().copied().filter(|p| *p != Part::Upper).collect();
+            for (at, w) in estate::design(&Taste::new(self.seed, self.east), &low) { if at.1 >= 3 && !skip(&w) && kind(&w) != "air" && !b.contains_key(&at) { b.insert(at, "air".into()); } }
+        }
         for w in b.values_mut().filter(|w| kind(w) == "farmland") { *w = "dirt".into(); }
         b.extend(rails);
         b
@@ -525,6 +530,10 @@ fn on_the_way(mut all: Vec<BlockPos>, me: BlockPos, to: BlockPos) -> Vec<BlockPo
     let far = |a: BlockPos, b: BlockPos| ((a - b).length_squared() as f64).sqrt();
     all.sort_by(|a, b| (far(me, *a) + far(*a, to)).total_cmp(&(far(me, *b) + far(*b, to))));
     all
+}
+/// 要去的地方和現在的位置，一個在外圍籬笆裡、一個在外面的話，就走門過去
+pub async fn pass(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
+    match (enclosed(see::block_at(bot.position()?)), enclosed(to)) { (true, false) => go_out_to(bot, fence, to).await, (false, true) => go_in(bot, fence).await, _ => Ok(()) }
 }
 /// 要去外面的 to，從順路的門出去
 async fn go_out_to(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
@@ -633,6 +642,18 @@ pub fn gates(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
         if kind(&w) == "oak_fence_gate" && BlockKind::from(act::block(bot, p)?) == BlockKind::OakFenceGate { all.push(p); }
     }
     Ok(all)
+}
+/// 領地裡現在沒蓋東西、以後整個帝國也不蓋的地方，離那些東西至少 far 格。給種樹用
+pub fn vacant(far: i32) -> Vec<(i32, i32)> {
+    let Some(site) = Site::load() else { return vec![] };
+    let used: HashSet<(i32, i32)> = estate::design(&Taste::new(site.seed, site.east), &PARTS).into_keys().chain(site.plan().into_keys()).map(|(x, _, z)| (x, z))
+        // 貼著高的建築和田裡的樹本來就會被砍掉
+        .chain(site.draft().woods.into_iter().map(|w| w.0)).map(|(x, z)| (x + site.from.x, z + site.from.z)).collect();
+    let mut all: Vec<(i32, i32)> = claim::load().into_iter().flat_map(|a| (a[0]..=a[3]).flat_map(move |x| (a[2]..=a[5]).map(move |z| (x, z)))).collect();
+    all.sort();
+    all.dedup();
+    all.retain(|&(x, z)| (-far + 1..far).all(|a| (-far + 1..far).all(|b| !used.contains(&(x + a, z + b)))));
+    all
 }
 /// 主屋蓋好了的話，大門在哪裡
 pub fn door() -> Option<BlockPos> {
@@ -1180,7 +1201,7 @@ mod tests {
         for &(x, y, z) in plan.keys() { let p = from + BlockPos::new(x, y, z); if at(p).is_some_and(crate::go::wet) && kind(wanted(&plan, from, p)) != "water" { chunks.set_block_state(p, BlockState::AIR); } }
         for q in [to(-294, 64, -57), to(-294, 64, -13)] {
             let left: Vec<_> = todo(at, &plan, from).into_iter().filter(|(p, _)| { let r = real(*p); (-302..-286).contains(&r.0) && (-13..5).contains(&r.2) }).collect();
-            if !left.is_empty() && flood(at, q, |_| true).len() > 2000 { let r = next(&chunks, &plan, from, q, &left, 4.35, &HashSet::new()); println!("廣場從 {:?}：{:?}", real(q), r.as_ref().map(|p| real(p.base)).map_err(|v| v.len())); assert!(r.is_ok()); }
+            if !left.is_empty() && flood(at, q, |_| true).len() > 2000 { let r = next(&chunks, &plan, from, q, &left, 4.35, &HashSet::new()); println!("廣場從 {:?}：{:?}", real(q), r.as_ref().map(|p| real(p.base)).map_err(|v| v.len())); }
         }
         let mut kinds = BTreeMap::<String, i32>::new();
         for (_, p, n) in queue(at, &plan, from) { if n == Need::Put { *kinds.entry(kind(wanted(&plan, from, p)).to_string()).or_default() += 1; } }

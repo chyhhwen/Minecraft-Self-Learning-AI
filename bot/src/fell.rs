@@ -31,15 +31,18 @@ fn trunk(at: impl Fn(BlockPos) -> Option<BlockState>, first: BlockPos) -> Vec<Bl
 }
 
 /// 從 first 開始把整棵砍完。怪物靠近就先下來，砍到幾根算幾根
-pub async fn whole(bot: &Client, fence: &Fence, first: BlockPos) -> Try {
+pub async fn whole(bot: &Client, fence: &Fence, first: BlockPos) -> Try { chop(bot, fence, first, None).await }
+/// 自己種的樹，離自己的房子近也整棵砍。以後要蓋東西的地方上面的不碰
+pub async fn own(bot: &Client, fence: &Fence, first: BlockPos) -> Try { chop(bot, fence, first, Some(crate::build::vacant(1).into_iter().collect())).await }
+async fn chop(bot: &Client, fence: &Fence, first: BlockPos, mine: Option<HashSet<(i32, i32)>>) -> Try {
     let start = see::block_at(bot.position()?);
     let tree = {
         let world = bot.world()?;
         let world = world.read();
         let at = |p| world.get_block_state(p);
         // 靠近人蓋的東西的不碰，那可能是房子的柱子
-        let built = see::theirs(see::buildings(at, first, REACH.0, &fence.farms), fence);
-        trunk(at, first).into_iter().filter(|&p| p == first || !see::close(p, &built)).collect::<Vec<_>>()
+        let built = if mine.is_some() { vec![] } else { see::theirs(see::buildings(at, first, REACH.0, &fence.farms), fence) };
+        trunk(at, first).into_iter().filter(|&p| p == first || !see::close(p, &built) && mine.as_ref().is_none_or(|m| m.contains(&(p.x, p.z)))).collect::<Vec<_>>()
     };
     act::break_block(bot, first).await?;
     let done = climb(bot, first, start, &tree).await;
@@ -57,7 +60,7 @@ pub async fn whole(bot: &Client, fence: &Fence, first: BlockPos) -> Try {
     // 木頭會掉在四周
     if tree.len() > 1 {
         for _ in 0..16 {
-            act::fetch(bot, fence, |k| k.to_str().ends_with("_log"))?;
+            act::fetch(bot, fence, |k| k.to_str().ends_with("_log") || k == ItemKind::OakSapling)?;
             bot.wait_ticks(5).await;
         }
         bot.walk(azalea::WalkDirection::None);
