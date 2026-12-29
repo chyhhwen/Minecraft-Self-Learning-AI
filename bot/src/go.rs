@@ -43,6 +43,7 @@ pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<
         let path = {
             let world = bot.world()?;
             let world = world.read();
+            let doors = floored(|p| world.get_block_state(p), &doors);
             plan(|p| ajar(world.get_block_state(p), p, &doors), start, me, to, |p| (p.x, p.z) == (to.x, to.z) && (p.y - to.y).abs() <= 2).ok_or("找不到路")?
         };
         println!("從 {} {} {} 走 {} 步，要挖 {} 格：", me.x, me.y, me.z, path.len(), path.iter().map(|m| m.dig.len()).sum::<usize>());
@@ -77,6 +78,7 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
     let path = {
         let world = bot.world()?;
         let world = world.read();
+        let doors = floored(|p| world.get_block_state(p), &doors);
         let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors) };
         (0..8).find_map(|n| {
             let mid = leg(me, me + BlockPos::new(100, 0, 0), turn + n as f64 * 45., far);
@@ -211,6 +213,7 @@ async fn hike(bot: &Client, to: BlockPos) -> act::Try {
         let path = {
             let world = bot.world()?;
             let world = world.read();
+            let doors = floored(|p| world.get_block_state(p), &doors);
             // 前面不通就往旁邊繞
             [0., 40., -40., 80., -80.].iter().find_map(|&turn| {
                 let mid = leg(me, to, turn, LEG);
@@ -241,6 +244,8 @@ fn railing(s: BlockState) -> BlockState {
 fn ajar(s: Option<BlockState>, p: BlockPos, doors: &[BlockPos]) -> Option<BlockState> {
     s.map(|s| if doors.contains(&p) && BlockKind::from(s).to_str().ends_with("_fence_gate") { BlockState::AIR } else { s })
 }
+/// 底下有地的門才走得過。真的發生過：東門底下的洞還沒填，走進去就懸在洞邊動不了，前後卡了二十幾分鐘
+pub fn floored(at: impl Fn(BlockPos) -> Option<BlockState>, doors: &[BlockPos]) -> Vec<BlockPos> { doors.iter().copied().filter(|g| at(g.down(1)).is_none_or(|s| s.is_collision_shape_full())).collect() }
 /// 帶著動物的時候不要關門，不然牠會被關在外面。帶完再一起關
 pub static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 往 to 走最多 most 步，不挖東西，也不踩自己種的小麥
@@ -255,6 +260,7 @@ pub fn route(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: 
 }
 /// 同上，走到 done 說可以的地方。to 只用來決定找多遠
 pub fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> {
+    let doors = &floored(&at, doors);
     let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(at(p), p, doors).map(railing) };
     // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
     plan(get, me + BlockPos::new(1000, 0, 1000), me, to, done)

@@ -687,10 +687,11 @@ fn sides(gate: BlockPos) -> (BlockPos, BlockPos) {
     let inner = all.into_iter().find(|&p| enclosed(p)).unwrap_or(all[0]);
     (inner, gate + (gate - inner))
 }
-/// 門的裡外兩格都站得住才走得過。太遠看不到的先當成可以。
+/// 門底下和裡外兩格都站得住才走得過。太遠看不到的先當成可以。
 /// 真的發生過：西門外面的地低兩格，門外那格是懸空的，每次都在門前來回走一分鐘
 fn usable(at: impl Fn(BlockPos) -> Option<BlockState>, (inner, outer): (BlockPos, BlockPos)) -> bool {
-    [inner, outer].into_iter().all(|p| at(p.down(1)).is_none_or(|s| s.is_collision_shape_full()) && [p, p.up(1)].into_iter().all(|q| at(q).is_none_or(|s| s.is_collision_shape_empty())))
+    let gate = BlockPos::new((inner.x + outer.x) / 2, inner.y, (inner.z + outer.z) / 2);
+    at(gate.down(1)).is_none_or(|s| s.is_collision_shape_full()) && [inner, outer].into_iter().all(|p| at(p.down(1)).is_none_or(|s| s.is_collision_shape_full()) && [p, p.up(1)].into_iter().all(|q| at(q).is_none_or(|s| s.is_collision_shape_empty())))
 }
 fn ways(bot: &Client) -> azalea::Result<Vec<BlockPos>> {
     let world = bot.world()?;
@@ -1379,6 +1380,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     // 現在放不到、先跳過的。有進展以後再回頭試
     let (mut later, mut since): (HashSet<BlockPos>, i32) = (HashSet::new(), 0);
     let broken = cells(HURT).unwrap_or_default();
+    let posts = posterns();
     let mut filling = false; // 整地的時候，現在是在填還是在挖
     let mut last = (0, std::time::Instant::now()); // 上次有進展是第幾件、什麼時候
     let (mut forged, mut blunt) = (0, false); // 蓋到一半去補過幾次石鎬，和現在是不是沒有鎬了
@@ -1404,7 +1406,9 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let world = world.read();
             let at = |p: BlockPos| world.get_block_state(p);
             let all = queue(at, &plan, from);
-            let land = |p: BlockPos| site.flat && !site.razing() && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
+            // 門底下和裡外的洞不用等湊滿一批，有土就先填，不然過不去
+            let step = |p: BlockPos| p.y == from.y - 1 && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| posts.contains(&(p + BlockPos::new(x, 1, z))));
+            let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
             let digs = all.iter().any(|(_, p, need)| *need == Need::Clear && land(*p) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4));
             filling = hauling(filling, act::count(bot, &act::dirt())?, digs, stuffed);
             let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !(land(*p) && (*need == Need::Put) != filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
@@ -1709,6 +1713,16 @@ mod tests {
         for (x, z) in [(-307, -68), (-325, -51)] { assert!(!land.close(BlockPos::new(x, 64, z)), "{x} {z}"); }
         // 正下方很深的地底可以放
         assert!(land.close(BlockPos::new(-300, 52, -40)) && !land.close(BlockPos::new(-300, 34, -40)));
+    }
+    /// 門底下是洞就不走那扇門
+    #[test]
+    fn needs_a_floor_under_the_gate() {
+        let (gate, hole) = (BlockPos::new(5, 64, 5), std::cell::Cell::new(true));
+        let at = |p: BlockPos| Some(if p == gate.down(1) && hole.get() { BlockState::AIR } else if p.y < 64 { BlockKind::Dirt.into() } else { BlockState::AIR });
+        let ends = (gate.west(1), gate.east(1));
+        assert!(!usable(at, ends) && crate::go::floored(at, &[gate]).is_empty());
+        hole.set(false);
+        assert!(usable(at, ends) && crate::go::floored(at, &[gate]) == [gate]);
     }
     #[test]
     fn hauls_dirt_in_loads() {
