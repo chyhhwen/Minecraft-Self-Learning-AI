@@ -41,6 +41,13 @@ pub async fn collect(bot: &Client) -> Try {
         if let Ok(o) = bot.get_container() && o.id() != 0 { o.send_close(); bot.wait_ticks(10).await; }
         // 不管怎樣，人要先回到家
         if !home::warp(bot).await? { return Err("從墓碑回不了家".into()); }
+        // 裝不下的還在墓碑裡：護甲穿上、多的放箱子，再去一次，不算失敗
+        if did.as_ref().is_err_and(|e| e.to_string() == menu::MORE) {
+            println!("        {}，先放好再去一次", menu::MORE);
+            crate::act::wear(bot, crate::see::block_at(bot.position()?)).await?;
+            crate::boxes::store(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await?;
+            continue;
+        }
         let got = match &did { Ok(()) => Some(true), Err(e) if e.to_string() == menu::EMPTY => None, Err(_) => Some(false) };
         let now = g.tried(got);
         now.save();

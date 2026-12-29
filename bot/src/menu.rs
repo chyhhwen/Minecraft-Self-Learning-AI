@@ -262,6 +262,8 @@ async fn opened(bot: &Client, title: &str) -> Try {
 }
 /// 墓碑列表是空的
 pub const EMPTY: &str = "沒有墓碑";
+/// 背包裝不下，還有東西留在墓碑裡
+pub const MORE: &str = "墓碑裡還有東西，背包裝不下";
 /// 快速拿回第 n 個墓碑的東西：傳過去，旁邊有精英怪或苦力怕就馬上回家，沒有就兩三秒拿完回家。
 /// 真的發生過：站著慢慢拿，拿到一半又被打死
 pub async fn loot(bot: &Client, n: usize) -> Try {
@@ -299,6 +301,8 @@ pub async fn loot(bot: &Client, n: usize) -> Try {
     let slots = open.menu()?.slots();
     for (i, _) in slots[..slots.len() - 36].iter().enumerate().filter(|(_, s)| s.is_present()) { open.shift_click(i); if i % 4 == 3 { bot.wait_ticks(1).await; } }
     bot.wait_ticks(5).await;
+    // 真的發生過：背包 36 格都滿了，鑽石胸甲、頭盔和盾牌還留在墓碑裡，差點當成撿完了
+    let more = open.menu().is_ok_and(|m| { let s = m.slots(); s[..s.len() - 36].iter().any(|i| i.is_present()) });
     open.send_close();
     for _ in 0..15 {
         let at = bot.position()?;
@@ -308,7 +312,7 @@ pub async fn loot(bot: &Client, n: usize) -> Try {
     }
     bot.wait_ticks(20).await;
     println!("  背包有 {} 格，血 {:.1}", bot.menu()?.slots()[1..].iter().filter(|i| i.is_present()).count(), bot.health()?);
-    Ok(())
+    if more { Err(MORE.into()) } else { Ok(()) }
 }
 /// 找身邊 4 格內的墓碑（玩家頭顱），點右鍵；沒拿到東西就看打開了什麼
 async fn grave(bot: &Client) -> Try {
