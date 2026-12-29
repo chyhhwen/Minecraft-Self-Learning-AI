@@ -42,6 +42,7 @@ mod reclaim;
 mod scenes;
 mod see;
 mod smith;
+mod soil;
 mod stock;
 mod swim;
 mod talk;

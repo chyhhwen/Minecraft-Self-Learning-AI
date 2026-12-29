@@ -72,7 +72,7 @@ let g=null,now=0,on=false,follow=false,last=0,view={x:0,z:0,k:1};
 const at=t=>{let a=0,b=g.P.length-1;while(a<b){const m=a+b+1>>1;g.P[m].t<=t?a=m:b=m-1}return a};
 // 事情：成績和結束、躲怪物、血很少。連在一起的合成一件
 // 她去做的大事。回過家才算下一趟
-const WENT={'地底狩獵':'去地底狩獵','探險':'去探險','往地底找岩漿':'往地底找岩漿','做黑曜石':'去做黑曜石','挖蓋東西的石頭':'到地底挖石頭','挖沙子':'去挖沙子','砍木頭':'去砍木頭'};
+const WENT={'地底狩獵':'去地底狩獵','探險':'去探險','往地底找岩漿':'往地底找岩漿','做黑曜石':'去做黑曜石','挖蓋東西的石頭':'到地底挖石頭','挖沙子':'去挖沙子','挖土':'去外面挖土','整地':'去整地','砍木頭':'去砍木頭'};
 function events(){const E=g.marks.map(m=>({...m}));let was=-99,low=false,did='';
  for(const p of g.P){const d=/^(保命|逃離)/.test(p.doing);if(d){if(p.t-was>20)E.push({t:p.t,what:p.doing.replace('保命：','')});was=p.t}
   const what=WENT[p.doing];if(what&&p.doing!==did)E.push({t:p.t,what});if(what||p.doing==='回家')did=p.doing;
@@ -108,7 +108,8 @@ function plot(id,key,min,max){const[x,W,H]=size($(id)),X=t=>EDGE+t/(g.end||1)*(W
 let lim;
 function draw(){if(!g||$('games').hidden)return;const i=at(now),p=g.P[i];map(i);plot('hp','hp',0,lim.hp);plot('high','y',lim.low,lim.high);
  $('t').value=now;$('clock').textContent=`${clock(now)} / ${clock(g.end)}`;$('doing').textContent=p.doing||'—';$('mind').textContent=p.mind?`「${p.mind}」`:'';
- $('stat').innerHTML=`<dt>血量</dt><dd>${p.hp}</dd><dt>飽食</dt><dd>${p.food===null?'這時沒記':p.food+' / 20'}</dd><dt>座標</dt><dd>${p.x} / ${p.y} / ${p.z}</dd><dt>這場結果</dt><dd>${safe(result(g.marks.map(m=>m.what)))}</dd>`;
+ const b=g.marks.filter(m=>m.t<=now&&/外面還有/.test(m.what)).at(-1)?.what.match(/要挖 (\d+) 格、放 (\d+) 格，外面還有 (\d+) 格/);
+ $('stat').innerHTML=`<dt>血量</dt><dd>${p.hp}</dd><dt>飽食</dt><dd>${p.food===null?'這時沒記':p.food+' / 20'}</dd><dt>座標</dt><dd>${p.x} / ${p.y} / ${p.z}</dd>${b?`<dt>莊園還差</dt><dd>${+b[1]+ +b[2]} 格</dd><dt>外面還差</dt><dd>${b[3]} 格</dd>`:''}<dt>這場結果</dt><dd>${safe(result(g.marks.map(m=>m.what)))}</dd>`;
  $('follow').className=follow?'on':'';$('play').textContent=on?'暫停':'播放'}
 function show(){now=0;on=false;$('t').max=g.end;const Y=g.P.map(p=>p.y);lim={hp:Math.max(20,Math.ceil(Math.max(...g.P.map(p=>p.hp)))),low:Math.min(...Y,60),high:Math.max(...Y,70)};fit();
  const E=events();$('events').innerHTML=E.map(e=>`<li><button data-t="${e.t}"><time>${clock(e.t)}</time><span>${e.bad?'⚠ ':''}${safe(e.what)}</span></button></li>`).join('')||'<li class="note">這場沒有特別的事</li>';

@@ -45,8 +45,15 @@ pub async fn settle(bot: &Client) -> Try {
     if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
     let digs = build::digs(bot)?;
     if digs >= 32 && let Err(e) = craft(bot, &[("stone_shovel".to_string(), 2)].into()).await { println!("        石鏟沒做成：{e}"); }
+    // 高的地方都挖完了還有洞，就到外面挖土回來填
+    let holes = build::holes(bot)?;
+    if holes > 8 && digs < 32 && act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64 {
+        if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+        if let Err(e) = craft(bot, &[("stone_shovel".to_string(), 3)].into()).await { println!("        石鏟沒做成：{e}"); }
+        crate::soil::haul(bot, holes).await?;
+    }
     if build::ready(bot)? {
-        let done = build::work(bot, if digs >= 100 { RAZE } else if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
+        let done = build::work(bot, if digs as usize + holes >= 100 { RAZE } else if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
         build::remember(bot)?;
         build::progress(bot)?;
         if let Err(e) = done { println!("        蓋到一半：{e}"); }

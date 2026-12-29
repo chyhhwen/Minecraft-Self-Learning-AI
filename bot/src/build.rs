@@ -957,6 +957,27 @@ pub fn digs(bot: &Client) -> azalea::Result<u32> {
     let world = world.read();
     Ok(queue(|p| world.get_block_state(p), &site.draft(), site.from).into_iter().filter(|a| a.2 == Need::Clear && !given(a.1)).count() as u32)
 }
+/// 整地還要填幾格
+pub fn holes(bot: &Client) -> azalea::Result<usize> {
+    let Some(site) = Site::load().filter(|s| s.flat) else { return Ok(0) };
+    let plan = site.draft();
+    let world = bot.world()?;
+    let world = world.read();
+    Ok(grading(&queue(|p| world.get_block_state(p), &plan, site.from), &plan, site.from).1)
+}
+/// 這一格在帝國裡面，或離帝國不到 by 格嗎。連還沒蓋的地方也算
+pub fn empire(p: BlockPos, by: i32) -> bool {
+    static EDGE: Mutex<Option<[i32; 4]>> = Mutex::new(None);
+    let mut edge = EDGE.lock().unwrap();
+    if edge.is_none() && let Some(site) = Site::load() {
+        let whole = estate::design(&Taste::new(site.seed, site.east), &PARTS);
+        *edge = Some(whole.keys().fold([i32::MAX, i32::MIN, i32::MAX, i32::MIN], |e, k| [e[0].min(k.0 + site.from.x), e[1].max(k.0 + site.from.x), e[2].min(k.2 + site.from.z), e[3].max(k.2 + site.from.z)]));
+    }
+    edge.is_some_and(|e| (e[0] - by..=e[1] + by).contains(&p.x) && (e[2] - by..=e[3] + by).contains(&p.z))
+}
+/// 即時畫面要的：整地還要挖幾格、填幾格，驗收對了幾格、全部幾格。每次回家算一次
+pub static LEVEL: Mutex<Option<[usize; 2]>> = Mutex::new(None);
+pub static CHECK: Mutex<Option<[usize; 2]>> = Mutex::new(None);
 /// 拆掉重蓋以前，把原本的設計存在這裡
 const BEFORE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/before-raze");
 /// 不平的地方有這麼多格，才值得整塊拆掉重蓋
@@ -1045,8 +1066,9 @@ fn audit(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockP
     a
 }
 impl Audit {
+    fn all(&self) -> usize { self.right + self.lack.len() + self.wrong.len() + self.askew.len() + self.chests.len() }
     fn told(&self) -> String {
-        let all = self.right + self.lack.len() + self.wrong.len() + self.askew.len() + self.chests.len();
+        let all = self.all();
         let list = |what: &str, v: &[BlockPos]| if v.is_empty() { String::new() } else { format!("，{what} {} 格（{}）", v.len(), v.iter().take(4).map(|p| format!("{} {} {}", p.x, p.y, p.z)).collect::<Vec<_>>().join("、")) };
         format!("{all} 格對了 {} 格{}{}{}{}", self.right, list("少", &self.lack), list("放錯", &self.wrong), list("歪", &self.askew), list("箱子或熔爐歪了，裡面有東西先不拆", &self.chests))
     }
@@ -1161,11 +1183,13 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
     let short = owing(bot)?.iter().filter(|a| !rare(&a.1) && (!yard || aside(site.from, a.0) == 0)).count();
     let check = { let (plan, world) = (site.draft(), bot.world()?); let world = world.read(); audit(|p| world.get_block_state(p), &plan, site.from) };
     println!("        驗收：{}", check.told());
-    // 整個帝國先整平，再蓋新的（2026-12-29 使用者決定）。試過做不到的，和沒有土可以填的，不等
+    *CHECK.lock().unwrap() = Some([check.right, check.all()]);
+    // 整個帝國先整平，再蓋新的。試過做不到的，和到外面也挖不到土的，不等
     if site.flat {
         let plan = site.draft();
         let (dig, hole) = { let world = bot.world()?; let world = world.read(); grading(&queue(|p| world.get_block_state(p), &plan, site.from), &plan, site.from) };
         let soil = act::count(bot, &act::dirt())? + crate::boxes::holds("dirt");
+        *LEVEL.lock().unwrap() = Some([dig, hole]);
         if dig + hole > 0 { println!("        整地還要挖 {dig} 格、填 {hole} 格"); }
         if dig > FEW as usize || hole > FEW as usize && soil > 0 { return Ok(None); }
         // 自己的都平了，剩下的地先買下來再整
