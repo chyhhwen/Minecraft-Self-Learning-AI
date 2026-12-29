@@ -80,13 +80,16 @@ fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos
     best.map(|b| b.1)
 }
 
-/// 身邊有怪物就先打，最多打 5 回合
+/// 餓到剩這麼多就先吃
+const PECKISH: u32 = 14;
+/// 身邊有怪物就先打，最多打 5 回合。血少或餓了，身上有吃的就吃。
+/// 真的發生過：整地的時候帶著 14 個麵包，飽食掉到 6 都沒吃，血也一直回不來
 pub async fn guard(bot: &Client) -> Try {
     for _ in 0..5 {
         let Some(at) = act::close(bot)? else { break };
         if let Err(e) = act::fight(bot, at).await { println!("        {e}"); }
     }
-    if bot.health()? <= act::HURT { while act::eat(bot).await.unwrap_or(false) {} }
+    if bot.health()? <= act::HURT || bot.hunger()?.food <= PECKISH { while act::eat(bot).await.unwrap_or(false) {} }
     Ok(())
 }
 /// 站回 to。被打退或還沒走到都會重試

@@ -300,9 +300,12 @@ fn brink(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me: BlockPos, left
     let all: Vec<BlockPos> = left.iter().filter(|(p, n)| *n == Need::Put && p.y == from.y - 1 && loose(*p) && loose(p.down(1))).map(|a| a.0).collect();
     if all.is_empty() { return None; }
     let walk = flood(at, me, |p| (p.x - me.x).abs().max((p.z - me.z).abs()) <= 64 && (p.y - from.y).abs() <= 6);
-    all.into_iter().flat_map(|p| [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(x, z)| (p + BlockPos::new(x, 1, z), p)))
+    let mut all: Vec<_> = all.into_iter().flat_map(|p| [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(x, z)| (p + BlockPos::new(x, 1, z), p)))
         .filter(|(q, _)| q.y == from.y && at(q.down(1)).is_some_and(|s| s.is_collision_shape_full() && !opens(s)))
-        .filter(|&(q, p)| put(chunks, leaning(q, p), reach, p, wanted(plan, from, p)).is_some()).filter_map(|a| Some((*walk.get(&a.0)?, a))).min_by_key(|(n, (q, p))| (*n, q.x, q.z, p.x, p.z)).map(|a| a.1)
+        .filter_map(|a| Some((*walk.get(&a.0)?, a))).collect();
+    // 從近的開始試，第一個放得到的就是了。視線很慢，不要每一格都試
+    all.sort_by_key(|(n, (q, p))| (*n, q.x, q.z, p.x, p.z));
+    all.into_iter().map(|a| a.1).find(|&(q, p)| put(chunks, leaning(q, p), reach, p, wanted(plan, from, p)).is_some())
 }
 /// 樓板鋪好以後，屋脊和樓上的牆從底下搆不到：站哪一格、從下往上要先拆哪幾塊樓板，才墊得上去。
 /// 拆掉的樓板會照順序排在最後補回來
@@ -460,6 +463,8 @@ fn here(left: &mut Vec<(BlockPos, Need)>, same: impl Fn(BlockPos) -> bool) { if 
 /// 整地分批做：挖夠一批土才去填，填到沒土再挖。回傳現在是不是在填。
 /// 真的發生過：撿到一塊土就跑回去填一個洞，四分鐘都在繞圈
 fn hauling(filling: bool, soil: i32, digs: bool, stuffed: bool) -> bool { soil > 0 && (filling || soil >= LOAD || stuffed || !digs) }
+/// 整地挑下一格的時候，最多看最近的幾格
+const CLOSE: usize = 150;
 /// 一批土有幾塊
 const LOAD: i32 = 192;
 /// 先做哪件都一樣的，從近的開始，不要在兩頭跑來跑去
@@ -1405,6 +1410,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 滿了就先不拆，只放。真的發生過：帶滿建材回來，因為背包滿了，連續 6 趟一塊都沒放
             stuffed = act::full(bot)?;
         }
+        let pick = std::time::Instant::now();
         let soil = act::count(bot, &act::dirt())?; // 要在拿地圖之前數，不然會互等鎖死
         let (total, able, perch) = {
             let world = bot.world()?;
@@ -1423,8 +1429,11 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 門的這一邊有得做就先做完，另一邊的等走過去再說
             here(&mut left, |p| side(p) == side(me));
             nearest(&plan, from, me, &mut left);
+            // 整地一次有幾千格，只看最近的，不然找路和試視線要算好幾秒，遊戲會停住
+            if left.first().is_some_and(|a| land(a.0)) { left.truncate(CLOSE); }
             (all.len(), able, if moves < 6 && left.iter().all(|a| side(a.0) != side(me)) { Err(left) } else { match next(&world.chunks, &plan, from, me, &left, reach, &bad) { Ok(p) => Ok((p, left)), Err(seen) => { left.retain(|a| seen.contains(&a.0)); Err(left) } } })
         };
+        if pick.elapsed().as_millis() >= 1000 { println!("        挑下一件花了 {} 毫秒，一共 {total} 件", pick.elapsed().as_millis()); }
         if stuffed && able.is_empty() { println!("        背包滿了，先放東西，做了 {did} 件"); return Ok(total); }
         crate::mood::topic(if site.razing() { "拆莊園" } else if able.first().is_some_and(|a| { let d = a.1 - from; !plan.contains_key(&(d.x, d.y, d.z)) }) { "整地" } else if able.first().is_some_and(|a| aside(from, a.1) != 0) { "蓋城鎮" } else { "蓋莊園" }, total);
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
