@@ -298,7 +298,7 @@ impl Farmer {
             if let Err(e) = go::hop(bot, fence, f.spot, 3).await { self.bad.push(f.spot); return Err(format!("走不到田：{e}").into()); }
             return Ok(Next::Did("走去田裡"));
         }
-        let did = tokio::time::timeout(std::time::Duration::from_secs(60), tend(bot, &f.all(), &f.all())).await.unwrap_or_else(|_| Err("60 秒內沒做完".into()));
+        let did = tokio::time::timeout(std::time::Duration::from_secs(60), tidy(bot, f)).await.unwrap_or_else(|_| Err("60 秒內沒做完".into()));
         bot.set_crouching(false); // 翻到一半被打斷的話，不能一直蹲著
         if bot.is_mining() { bot.ecs.write().write_message(azalea::mining::StopMiningBlockEvent { entity: bot.entity }); }
         let grown = ages(bot, f)?.len();
@@ -353,6 +353,18 @@ fn safe(bot: &Client) -> Try {
     if see::look(bot, &Fence::default())?.foes.is_empty() { Ok(()) } else { Err("有怪物，先不種田".into()) }
 }
 
+/// 整理一塊小田：先站在中間做，被長高的小麥擋住、種不到的角落再走過去種，最後回到中間
+async fn tidy(bot: &Client, f: Farm) -> Try<u32> {
+    let all = f.all();
+    let mut got = tend(bot, &all, &all).await?;
+    for &p in &all {
+        if !due(bot, p)? || act::count(bot, &ItemKind::WheatSeeds.into())? == 0 { continue; }
+        for q in [BlockPos::new(p.x, f.spot.y, f.spot.z), p] { safe(bot)?; act::walk(bot, q).await?; }
+        got += tend(bot, &all, &all).await?;
+        for q in [BlockPos::new(p.x, f.spot.y, f.spot.z), f.spot] { act::walk(bot, q).await?; }
+    }
+    Ok(got)
+}
 /// 站著不動：收成熟的、翻土、種下去。cells 是要翻土的，plots 是要種的。看不到的先跳過。回傳收了幾株
 async fn tend(bot: &Client, cells: &[BlockPos], plots: &[BlockPos]) -> Try<u32> {
     let (mut got, mut miss) = (0, 0);
@@ -754,7 +766,7 @@ mod tests {
     }
     const ME: BlockPos = BlockPos { x: 0, y: 0, z: 0 };
 
-    /// 站在中間，四周的小麥不管多高，每一格的地都種得到，每一株都收得到
+    /// 四周的小麥不管多高，站在中間每一株都收得到；空的站在中間或走到那格上面，都種得到
     #[test]
     fn reaches_every_plot_from_the_middle() {
         let eye = Vec3::new(8.5, 71.5575, 8.5); // 農地矮一點
@@ -769,7 +781,8 @@ mod tests {
                 for p in f.all() { world.1.set_block_state(p, tall); }
                 assert!(sight(&world.1, eye, 4.5, target, false).is_some(), "收不到 {target:?}，{tall:?}");
                 world.1.set_block_state(target, BlockState::AIR);
-                assert!(sight(&world.1, eye, 4.5, target.down(1), true).is_some(), "種不到 {target:?}，旁邊是 {tall:?}");
+                let over = target.center_bottom().up(1.5575);
+                assert!([eye, over].iter().any(|&e| sight(&world.1, e, 4.5, target.down(1), true).is_some()), "種不到 {target:?}，旁邊是 {tall:?}");
             } }
         }
     }
