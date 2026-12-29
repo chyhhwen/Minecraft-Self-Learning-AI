@@ -223,13 +223,29 @@ impl World {
             self.cells[i].swim = at(x, y).map(|n| self.z + n);
         } }
     }
-    /// 給 GPU 找路用的：五個數字是位置、高度、第幾步、手上最好的鎬，再來每一格兩個數字
+    pub const HEAD: usize = 59;
+    /// 給 GPU 用的：前面 HEAD 個數字是自己的狀況，排法看 gpu/src/world.wgsl，再來每一格兩個數字
     pub fn pack(&self, out: &mut Vec<u32>) {
-        out.extend([self.x as u32, self.y as u32, (self.z + 512) as u32, self.steps, self.best().map_or(0, |k| k as u32 + 1)]);
+        let from = out.len();
+        let up = |z: i32| (z + 512) as u32;
+        let some = |b: Option<Block>| b.map_or(0, |b| b as u32 + 1);
+        out.extend([self.x as u32, self.y as u32, up(self.z), self.steps, self.best().map_or(0, |k| k as u32 + 1), self.dir as u32, self.hp as u32, self.food as u32, self.ticks, self.clock]);
+        out.extend(self.left);
+        out.extend(self.inv);
+        out.push(self.goals.iter().enumerate().fold(0, |m, (k, &g)| m | (g as u32) << k));
+        out.extend([some(self.floor), some(self.roof)]);
+        let flags = [self.cover, self.sealable, self.barren(), self.scare.is_some_and(|t| self.ticks - t < WARY), self.mouth.is_some(), self.life.is_some()];
+        out.push(flags.iter().enumerate().fold(0, |m, (k, &g)| m | (g as u32) << k));
+        out.extend([up(self.mouth.unwrap_or(0)), self.foes.len() as u32]);
+        assert!(self.foes.len() <= 4, "GPU 那邊只留了四隻怪物的位置");
+        for k in 0..4 { out.extend(self.foes.get(k).map_or([0; 3], |f| [f.x as u32, f.y as u32, up(f.z)])); }
+        let l = self.life.unwrap_or_default();
+        out.extend([l.far as u32, l.out, l.stay, l.left, l.ready, l.lack[0], l.lack[1], l.lack[2], l.meals, l.wheat, l.seeds, l.ripe, l.crops, l.fresh, l.delve as u32, l.deep as u32]);
+        assert_eq!(out.len() - from, Self::HEAD);
         for (i, c) in self.cells.iter().enumerate() {
             let cow = self.cows.contains(&((i % self.size) as i32, (i / self.size) as i32));
             out.extend([c.block as u32 | ((c.z + 512) as u32) << 4 | (c.stand.is_some() as u32) << 14 | ((c.stand.unwrap_or(0) + 512) as u32) << 15
-                | (cow as u32) << 25 | ((c.skip > self.steps) as u32) << 26, c.seen]);
+                | (cow as u32) << 25 | ((c.skip > self.steps) as u32) << 26 | (c.lid as u32) << 27, c.seen]);
         }
     }
     /// 走得進去，也放得下東西

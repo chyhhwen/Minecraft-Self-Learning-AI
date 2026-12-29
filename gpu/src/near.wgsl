@@ -1,36 +1,6 @@
 // 找路，跟 src/task.rs 的 Near::until 一步一步對應，連先後順序都一樣。一個執行緒算一個世界
-const SIZE = 48u;
-const AREA = 2304u;
-const HEAD = 5u;            // 每個世界前面五個數字，跟 World::pack 一樣
-const EACH = HEAD + AREA * 2u;
-const KINDS = 11u;
-const NONE = 0xffffffffu;
-const OLD = 100u;
-
-struct Info { worlds: u32, stop: u32 }
-@group(0) @binding(0) var<storage, read> info: Info;
-@group(0) @binding(1) var<storage, read> world: array<u32>;
 @group(0) @binding(2) var<storage, read_write> pool: array<vec2<u32>>; // 排隊用，每個世界的交錯放
 @group(0) @binding(3) var<storage, read_write> near: array<u32>;
-
-struct Way { ok: bool, block: u32, z: i32 }
-
-fn cell(id: u32, i: u32) -> u32 { return world[id * EACH + HEAD + i * 2u]; }
-fn seen(id: u32, i: u32) -> u32 { return world[id * EACH + HEAD + i * 2u + 1u]; }
-fn into(c: u32, z: i32) -> Way { // World::from，c 一定要是看過的
-    let b = c & 15u;
-    let cz = i32((c >> 4u) & 1023u);
-    let has = ((c >> 14u) & 1u) == 1u;
-    let s = i32((c >> 15u) & 1023u);
-    let flat_ = b == 0u || b == 9u;
-    if has && abs(s - z) <= 1 { return Way(true, select(0u, 9u, b == 9u), s); }
-    if abs(cz - z) <= 1 && !flat_ { return Way(true, b, z); }
-    return Way(has, 2u, z);
-}
-fn can_mine(b: u32, best: u32) -> bool {
-    switch b { case 1u, 10u: { return true; } case 3u, 4u: { return best >= 1u; } case 5u: { return best >= 2u; } case 6u: { return best >= 3u; } default: { return false; } }
-}
-fn can_dig(b: u32, best: u32) -> bool { return can_mine(b, best) || (b == 3u && best == 0u); }
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) g: vec3<u32>) {
