@@ -1,0 +1,16 @@
+[package]
+name = "mc-gpu"
+version = "0.1.0"
+edition = "2021"
+
+# 只有訓練用。bot 和原本的訓練都不需要這個資料夾
+[dependencies]
+mc-self-learn = { path = ".." }
+wgpu = { version = "29", default-features = false, features = ["vulkan", "wgsl", "std"] }
+pollster = "0.4"
+bytemuck = "1"
+
+[profile.release]
+opt-level = 3
+
+[workspace]

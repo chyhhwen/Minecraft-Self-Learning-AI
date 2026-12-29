@@ -389,7 +389,8 @@ async fn drain(bot: &Client, fence: &Fence, w: BlockPos) -> Try<bool> {
     let Some(path) = path else { return Ok(false) };
     crate::go::tread(bot, &path, false).await?;
     act::halt(bot, see::block_at(bot.position()?)).await?;
-    let point = { let world = bot.world()?; let world = world.read(); dips(|p| world.get_block_state(p), bot.eye_position()?, w) }.ok_or("看不到那格水")?;
+    let eye = bot.eye_position()?;
+    let point = { let world = bot.world()?; let world = world.read(); dips(|p| world.get_block_state(p), eye, w) }.ok_or("看不到那格水")?;
     bot.hold(ItemKind::Bucket)?;
     act::face(bot, point).await?;
     act::use_held(bot)?;
@@ -454,6 +455,8 @@ fn veiled(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos) -> Option<
 }
 /// 天然的地。領地西邊是坡，地面比房子高三格，站在那裡不算在高處
 fn earth(s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::GrassBlock | BlockKind::Dirt | BlockKind::Stone) }
+/// 有這一邊的就只留這一邊的
+fn here(left: &mut Vec<(BlockPos, Need)>, same: impl Fn(BlockPos) -> bool) { if left.iter().any(|a| same(a.0)) { left.retain(|a| same(a.0)); } }
 /// 整地分批做：挖夠一批土才去填，填到沒土再挖。回傳現在是不是在填。
 /// 真的發生過：撿到一塊土就跑回去填一個洞，四分鐘都在繞圈
 fn hauling(filling: bool, soil: i32, digs: bool, stuffed: bool) -> bool { soil > 0 && (filling || soil >= LOAD || stuffed || !digs) }
@@ -1350,7 +1353,8 @@ async fn pave(bot: &Client, base: BlockPos, p: BlockPos, k: ItemKind, want: &str
     bot.wait_ticks(3).await; // 等伺服器知道蹲下了
     crate::trek::lean(bot, base, p.up(1) - base).await?;
     bot.hold(k)?;
-    let hit = { let world = bot.world()?; let world = world.read(); put(&world.chunks, bot.eye_position()?, reach, p, want) };
+    let eye = bot.eye_position()?;
+    let hit = { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach, p, want) };
     let (wall, point) = hit.ok_or("看不到腳下那塊的側面")?;
     act::face(bot, point).await?;
     bot.block_interact(wall);
@@ -1401,6 +1405,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 滿了就先不拆，只放。真的發生過：帶滿建材回來，因為背包滿了，連續 6 趟一塊都沒放
             stuffed = act::full(bot)?;
         }
+        let soil = act::count(bot, &act::dirt())?; // 要在拿地圖之前數，不然會互等鎖死
         let (total, able, perch) = {
             let world = bot.world()?;
             let world = world.read();
@@ -1410,11 +1415,13 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let step = |p: BlockPos| p.y == from.y - 1 && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| posts.contains(&(p + BlockPos::new(x, 1, z))));
             let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
             let digs = all.iter().any(|(_, p, need)| *need == Need::Clear && land(*p) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4));
-            filling = hauling(filling, act::count(bot, &act::dirt())?, digs, stuffed);
+            filling = hauling(filling, soil, digs, stuffed);
             let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !(land(*p) && (*need == Need::Put) != filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
             // 被弄壞的先修，都修好或現在修不了，才做別的
             let mut left = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
             if left.is_empty() { left = stage(able.clone()); }
+            // 門的這一邊有得做就先做完，另一邊的等走過去再說
+            here(&mut left, |p| side(p) == side(me));
             nearest(&plan, from, me, &mut left);
             (all.len(), able, if moves < 6 && left.iter().all(|a| side(a.0) != side(me)) { Err(left) } else { match next(&world.chunks, &plan, from, me, &left, reach, &bad) { Ok(p) => Ok((p, left)), Err(seen) => { left.retain(|a| seen.contains(&a.0)); Err(left) } } })
         };
@@ -1443,7 +1450,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         // 先確定真的走得到，走不到就換地方站，不用走過去才知道
         if let Ok((perch, _)) = &perch && crate::nether::apart(me, perch.base) <= 8 {
             let way = { let world = bot.world()?; let world = world.read(); crate::go::route(|p| world.get_block_state(p), &fence, &posterns(), me, perch.base, 0) };
-            if way.is_none() { bad.insert(lost(perch.base)); continue; }
+            if way.is_none() { bad.insert(lost(perch.base)); bot.wait_ticks(1).await; continue; } // 讓遊戲時鐘走一下
         }
         // 真的發生過：少一扇門一直放不上去，在缺口來回走了 13 分鐘，一行紀錄都沒有
         if did != last.0 { last = (did, std::time::Instant::now()); }
@@ -1527,7 +1534,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         while went.is_ok() && see::block_at(bot.position()?) == perch.feet() {
             if act::close(bot)?.is_some() { break; }
             let own: HashSet<String> = own.iter().filter(|k| item(k).is_some_and(|i| have(bot, i).is_ok_and(|n| n > 0))).cloned().collect();
-            let job = job(&bot.world()?.read().chunks, &plan, from, &all, perch, reach, |p, need, w| !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { stuff(bot, &plan, from, p).is_some() } else { own.contains(kind(w)) }));
+            let rubble = RUBBLE.iter().any(|&i| have(bot, i).is_ok_and(|n| n > 0));
+            let job = job(&bot.world()?.read().chunks, &plan, from, &all, perch, reach, |p, need, w| !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) }));
             let Some((p, need, wall, point)) = job else { break };
             let what = want(p);
             // 沒有鎬就先下來去補，補不到就跳過，不用手挖
@@ -1536,7 +1544,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let fill = deep(&plan, from, p);
             bot.hold(stuff(bot, &plan, from, p).ok_or("沒有這種東西")?)?;
             // 人不會剛好站在格子正中間，照眼睛真的在哪裡再算一次，樓梯和箱子才不會轉歪
-            let (wall, point) = if fill || !turns(&what) { (wall, point) } else { match { let world = bot.world()?; let world = world.read(); put(&world.chunks, bot.eye_position()?, reach + SLACK, p, &what) } { Some(a) => a, None => { bad.insert((perch, p)); continue; } } };
+            let eye = bot.eye_position()?;
+            let (wall, point) = if fill || !turns(&what) { (wall, point) } else { match { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach + SLACK, p, &what) } { Some(a) => a, None => { bad.insert((perch, p)); continue; } } };
             act::face(bot, point).await?;
             bot.block_interact(wall);
             let mut ok = false;
@@ -1723,6 +1732,33 @@ mod tests {
         assert!(!usable(at, ends) && crate::go::floored(at, &[gate]).is_empty());
         hole.set(false);
         assert!(usable(at, ends) && crate::go::floored(at, &[gate]) == [gate]);
+    }
+    #[test]
+    fn finishes_this_side_first() {
+        let (a, b) = ((BlockPos::new(1, 0, 0), Need::Clear), (BlockPos::new(9, 0, 0), Need::Clear));
+        let near = |p: BlockPos| p.x < 5;
+        let mut left = vec![b, a];
+        here(&mut left, near);
+        assert_eq!(left, [a]);
+        let mut left = vec![b];
+        here(&mut left, near);
+        assert_eq!(left, [b], "這邊沒有就都留著，才知道要過門");
+    }
+    /// 拿著地圖的時候不能再問 bot：它要等遊戲主程式，主程式又在等地圖，就永遠卡住。
+    /// 真的發生過：數身上有幾塊土寫在裡面，十幾分鐘內鎖死四次，一直斷線重連
+    #[test]
+    fn never_asks_the_bot_while_holding_the_map() {
+        let mut bad = vec![];
+        for f in std::fs::read_dir("src").unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "rs")) {
+            let s = std::fs::read_to_string(&f).unwrap();
+            for (i, m) in s.match_indices(concat!("let world = world", ".read();")) {
+                let (mut deep, from) = (0, i + m.len());
+                let end = s[from..].find(|c| { deep += (c == '{') as i32 - (c == '}') as i32; deep < 0 }).map_or(s.len(), |n| from + n);
+                let held = s[from..end].split("drop(").next().unwrap();
+                if held.lines().any(|l| { let l = l.split("//").next().unwrap(); l.contains("bot.") || l.contains("(bot,") || l.contains("(bot)") }) { bad.push(format!("{}:{}", f.display(), s[..i].lines().count())); }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
     #[test]
     fn hauls_dirt_in_loads() {

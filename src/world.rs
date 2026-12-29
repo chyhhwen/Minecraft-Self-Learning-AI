@@ -223,6 +223,15 @@ impl World {
             self.cells[i].swim = at(x, y).map(|n| self.z + n);
         } }
     }
+    /// 給 GPU 找路用的：五個數字是位置、高度、第幾步、手上最好的鎬，再來每一格兩個數字
+    pub fn pack(&self, out: &mut Vec<u32>) {
+        out.extend([self.x as u32, self.y as u32, (self.z + 512) as u32, self.steps, self.best().map_or(0, |k| k as u32 + 1)]);
+        for (i, c) in self.cells.iter().enumerate() {
+            let cow = self.cows.contains(&((i % self.size) as i32, (i / self.size) as i32));
+            out.extend([c.block as u32 | ((c.z + 512) as u32) << 4 | (c.stand.is_some() as u32) << 14 | ((c.stand.unwrap_or(0) + 512) as u32) << 15
+                | (cow as u32) << 25 | ((c.skip > self.steps) as u32) << 26, c.seen]);
+        }
+    }
     /// 走得進去，也放得下東西
     pub fn free(&self, x: i32, y: i32) -> bool {
         matches!(self.at(x, y), Block::Grass | Block::Path) && !self.cows.contains(&(x, y)) && !self.foe_at(x, y)

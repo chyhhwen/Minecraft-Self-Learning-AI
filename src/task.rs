@@ -102,6 +102,8 @@ impl Near {
         let first = if w.mouth.is_some() && cost(ODD) < cost(UNSEEN) { ODD } else { UNSEEN };
         [first, STALE, ODD].into_iter().find(|&k| self.0[k].is_some())
     }
+    /// 每一種東西：要幾步、第一步往哪邊、在哪一格。比對 GPU 算的用
+    pub fn all(&self) -> Vec<Option<(u32, usize, (i32, i32))>> { self.0.iter().zip(self.1).map(|(n, p)| n.map(|(c, d)| (c, d, p))).collect() }
     /// 走得到牛
     pub fn reaches_cow(&self) -> bool { self.0[COW].is_some() }
     /// 探索正要去的那一格

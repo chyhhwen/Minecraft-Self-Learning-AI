@@ -1063,10 +1063,10 @@ pub fn beat(left: usize, ground: bool, fall: bool, leap: bool) -> Beat {
 }
 /// 頭上有兩格空的、腳下不是水，才跳得起來
 fn headroom(bot: &Client) -> azalea::Result<bool> {
-    let me = see::block_at(bot.position()?);
+    let (me, wet) = (see::block_at(bot.position()?), bot.physics()?.is_in_water());
     let world = bot.world()?;
     let world = world.read();
-    Ok(!bot.physics()?.is_in_water() && [2, 3].iter().all(|&n| world.get_block_state(me.up(n)).is_some_and(|s| s.is_collision_shape_empty())))
+    Ok(!wet && [2, 3].iter().all(|&n| world.get_block_state(me.up(n)).is_some_and(|s| s.is_collision_shape_empty())))
 }
 /// 拿劍被三隻以上圍住時站著打，橫掃打得到全部；跳砍只打得到一隻
 fn sweeps(bot: &Client) -> azalea::Result<bool> {
