@@ -708,7 +708,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             continue;
         }
         // 看到精英怪就逃，牠們有 65 滴血以上，打不贏。地面上往反方向衝刺；地底先堵住再往反方向挖
-        let bad = act::menace(bot, act::WARY)?;
+        let mut bad = act::menace(bot, act::WARY)?;
+        // 在地底，隔著石頭的也要躲，牠們的技能會穿牆。真的發生過兩次：挖通才看到，牠已經在 4 格外，逃不掉也圍不起來
+        if bad.is_empty() && w.mouth.is_some() && !miner.busy(w.ticks) { bad = act::elites(bot, 12.)?; }
         if bad.is_empty() && step > ran + 40 { runs = 0; }
         if !bad.is_empty() && (float.is_none() || w.mouth.is_none()) && step >= ran {
             runs += 1;
@@ -722,7 +724,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             // 那附近先不要再去，換一個方向走
             course.avoid(bad[0]);
             miner.avoid(bad[0]);
-            if runs == 1 && w.mouth.is_none() && crate::go::retreat(bot).await? {
+            if runs == 1 && crate::go::retreat(bot).await? {
                 println!("        傳送回家躲開了，血 {:.1}", bot.health()?);
                 (roamed, job, no, back, runs) = (true, None, 0, w.ticks, 0);
                 continue;
@@ -773,6 +775,23 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         match act::mend(bot).await { Ok(()) => println!("        血回到 {:.1}", bot.health()?), Err(e) => println!("        {e}") }
                     }
                     if put.is_empty() { walls = step + 4; }
+                    // 真的發生過兩次：怪物站在缺口，圍不起來，剩 10 滴血還跑去挖石頭，被打死
+                    if !shut && act::elite(bot)? {
+                        walls = step + 1;
+                        if crate::go::retreat(bot).await? { println!("        傳送回家躲開了，血 {:.1}", bot.health()?); (roamed, job, no, back, runs) = (true, None, 0, w.ticks, 0); continue; }
+                        match act::duck(bot).await {
+                            Ok(Some(put)) => {
+                                println!("        往下挖兩格躲起來了，血 {:.1}", bot.health()?);
+                                for p in &put { w.placed(p.x - me.x + w.x, p.z - me.z + w.y, p.y); }
+                                if let Err(e) = act::mend(bot).await { println!("        {e}"); }
+                                (roamed, job, no) = (true, None, 0);
+                                continue;
+                            }
+                            Ok(None) => println!("        往下也躲不了"),
+                            Err(e) => println!("        往下沒躲成：{e}"),
+                        }
+                        if see::block_at(bot.position()?) != me { (roamed, job, no) = (true, None, 0); continue; }
+                    }
                     // 堵住了，或怪物還打不到，就重新看一次。不然往下走去打
                     if shut || !put.is_empty() && act::close(bot)?.is_none() { (job, no) = (None, 0); continue; }
                 }

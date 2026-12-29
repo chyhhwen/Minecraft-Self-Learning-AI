@@ -1,4 +1,5 @@
-LIST({"games":[{"start":1798523609,"secs":1507,"marks":[]},
+LIST({"games":[{"start":1798526287,"secs":2411,"marks":[]},
+{"start":1798523609,"secs":2261,"marks":["這場結束：死了"]},
 {"start":1798522384,"secs":1209,"marks":[]},
 {"start":1798514149,"secs":8218,"marks":["成績：活著滿 1 小時，裝備齊，過關"]},
 {"start":1798513087,"secs":1043,"marks":[]},

@@ -45,7 +45,8 @@ pub async fn collect(bot: &Client) -> Try {
         if did.as_ref().is_err_and(|e| e.to_string() == menu::MORE) {
             println!("        {}，先放好再去一次", menu::MORE);
             crate::act::wear(bot, crate::see::block_at(bot.position()?)).await?;
-            crate::boxes::store(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await?;
+            // store 會留蓋房子要的木頭和木板，騰不出位置，真的發生過：連去 4 次都還是滿的
+            crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await?;
             continue;
         }
         let got = match &did { Ok(()) => Some(true), Err(e) if e.to_string() == menu::EMPTY => None, Err(_) => Some(false) };

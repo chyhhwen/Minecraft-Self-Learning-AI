@@ -844,6 +844,22 @@ pub async fn shell(bot: &Client, me: BlockPos, first: usize) -> Try<(Vec<BlockPo
     }
     Ok((put, shut))
 }
+/// 往下挖兩格以後，四面和腳下是不是都是實心的石頭
+fn snug(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos) -> bool {
+    let full = |p: BlockPos| at(p).is_some_and(|s| s.is_collision_shape_full());
+    full(me.down(3)) && [1, 2].iter().all(|&d| full(me.down(d)) && DIRS.iter().all(|&(x, z)| full(me.down(d) + BlockPos::new(x, 0, z))))
+}
+/// 圍不起來的話，往腳下挖兩格躲進石頭裡，再封住頭頂。回傳封頭頂放了哪些，沒躲成是 None
+pub async fn duck(bot: &Client) -> Try<Option<Vec<BlockPos>>> {
+    let me = see::block_at(bot.position()?);
+    if !{ let world = bot.world()?; let world = world.read(); snug(|p| world.get_block_state(p), me) } { return Ok(None); }
+    let dug = tokio::time::timeout(Duration::from_secs(5), async { sink(bot).await?; sink(bot).await }).await;
+    press(bot, (None, false));
+    match dug { Ok(r) => r?, Err(_) => return Err("5 秒內沒躲進去".into()) }
+    let now = see::block_at(bot.position()?);
+    let (put, shut) = shell(bot, now, 0).await?;
+    Ok((shut && see::solid(block(bot, now.up(2))?).is_some()).then_some(put))
+}
 /// 一次掉這麼多才是被打。中毒一次只掉 1 滴，不能因為這樣就跑出去：真的發生過，牆圍好了，自己挖開走出去被打死
 fn struck(before: f32, now: f32) -> bool { before - now >= 2.5 }
 /// 躲在裡面吃東西、等血回滿。被打就是還有洞，馬上回去處理。最多一分半
@@ -1473,6 +1489,17 @@ pub mod tests {
     use azalea::world::{Chunk, PartialChunkStorage};
     use azalea::{ClientMovementState, movement::{StartSprintEvent, StartWalkEvent}};
 
+    #[test]
+    fn ducks_only_into_solid_rock() {
+        let me = BlockPos::new(5, 30, 5);
+        let rock = |hole: Option<(BlockPos, BlockKind)>| move |p: BlockPos| Some(match hole { Some((h, k)) if h == p => k.into(), _ => if p.y < me.y { BlockKind::Stone.into() } else { BlockState::AIR } });
+        assert!(snug(rock(None), me));
+        for hole in [me.down(1), me.down(2), me.down(3), me.down(2) + BlockPos::new(1, 0, 0), me.down(1) + BlockPos::new(0, 0, -1)] {
+            assert!(!snug(rock(Some((hole, BlockKind::Air))), me), "旁邊或底下是洞穴 {hole:?}");
+            assert!(!snug(rock(Some((hole, BlockKind::Lava))), me), "有岩漿 {hole:?}");
+        }
+        assert!(snug(rock(Some((me.down(4), BlockKind::Air))), me));
+    }
     /// 平坦草地，再擺上這些方塊。座標以腳站的那格為準：東、上、南。
     /// 方塊實際放在 PartialChunkStorage，ChunkStorage 只是指過去，兩個都要留著
     pub fn flat(put: &[(i32, i32, i32, BlockKind)]) -> (PartialChunkStorage, ChunkStorage) {
