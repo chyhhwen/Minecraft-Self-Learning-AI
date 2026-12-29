@@ -179,6 +179,23 @@ fn burrow(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, fence: &Fence, me:
     plan(get, me, me, goal, |p| (p.x - me.x).abs().max((p.z - me.z).abs()) >= 10 && (p.x - me.x) * dx + (p.z - me.z) * dz > 0)
 }
 
+/// 走不到的時候，挖過去離 to 這麼多格以內。只挖天然的和自己補的石頭，蓋的東西旁邊不挖，也盡量不挖通洞穴
+pub async fn dig_by(bot: &Client, fence: &Fence, to: BlockPos, by: i32) -> act::Try {
+    let me = see::block_at(bot.position()?);
+    let path = {
+        let world = bot.world()?;
+        let world = world.read();
+        bore(|p| world.get_block_state(p), fence, me, to, by).ok_or("挖過去也到不了")?
+    };
+    tread(bot, &path, false).await
+}
+fn bore(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, fence: &Fence, me: BlockPos, to: BlockPos, by: i32) -> Option<Vec<Move>> {
+    let built = see::theirs(see::buildings(at, me, DIG, &fence.farms), fence);
+    let get = |p: BlockPos| if fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { spare(at, fence, &built, p) };
+    let near = |p: BlockPos| (p.x - to.x).abs().max((p.y - to.y).abs()).max((p.z - to.z).abs()) <= by;
+    seek(get, me, me, to, near, &Rules { dig: DIG, room: 6, cave: 0, mouth: 6, shun: &|_, _| false }).filter(|p| p.len() <= 24)
+}
+
 /// 找路挖東西時看到的世界：不能去的地方當成仙人掌，別人蓋的東西旁邊當成挖不動的，自己補的鵝卵石當成天然的石頭。
 /// 最後那個很重要：把自己封起來以後，四面都是鵝卵石，不認得就挖不出去
 pub fn spare(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, built: &[BlockPos], p: BlockPos) -> Option<BlockState> {
@@ -547,6 +564,16 @@ mod tests {
         assert!(shun(at(-5, -20, 1), &[foe], 1) && !shun(at(-3, -20, 0), &[foe], 1));
     }
 
+    /// 中間隔著石頭就挖過去；是別人蓋的就不挖
+    #[test]
+    fn digs_to_what_it_left_behind() {
+        let (me, to) = (at(0, 34, 0), at(5, 34, 0));
+        let rock = |p: BlockPos| Some(if p == to { BlockKind::CraftingTable } else if p == me || p == me.up(1) { BlockKind::Air } else { BlockKind::Stone }.into());
+        let path = bore(rock, &Fence::default(), me, to, 1).expect("挖得過去");
+        assert!(path.iter().any(|m| !m.dig.is_empty()) && path.iter().all(|m| !m.dig.contains(&to)));
+        let wall = |p: BlockPos| if p.x == 2 { Some(BlockKind::OakPlanks.into()) } else { rock(p) };
+        assert!(bore(wall, &Fence::default(), me, to, 1).is_none());
+    }
     #[test]
     fn walks_without_digging() {
         let p = way(at(0, 0, 0), &[]).unwrap();

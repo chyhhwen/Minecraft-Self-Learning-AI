@@ -3,12 +3,20 @@
 use crate::{act::{self, Try}, build, go, home, nether, see::{self, Fence}};
 use azalea::registry::builtin::{BlockKind, ItemKind};
 use azalea::{BlockPos, prelude::*};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::{Duration, Instant}};
 
 /// 還沒收回來的，一行一個：x y z
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/placed.txt");
 /// 沒有要做別的事的時候，離這麼近就順路去收
 pub const DETOUR: i32 = 16;
+/// 這個高度以上算地面。更深的不專程去收，工作台和熔爐很便宜，不值得冒險
+const SHALLOW: i32 = 50;
+/// 專程去收的，離家最遠幾格、一趟最多幾個、最多花多久
+const FAR: i32 = 100;
+const BATCH: usize = 4;
+const LONG: Duration = Duration::from_secs(180);
+/// 隔幾 tick 專程去收一趟
+pub const EVERY: u32 = 12000;
 /// 這場試過收不到的
 static BAD: Mutex<Vec<BlockPos>> = Mutex::new(vec![]);
 
@@ -19,8 +27,9 @@ fn read(s: &str) -> Vec<BlockPos> {
     all
 }
 fn load() -> Vec<BlockPos> { read(&std::fs::read_to_string(FILE).unwrap_or_default()) }
-/// 還有幾個沒收回來
-pub fn left() -> usize { load().len() }
+/// 地面上和地底各還有幾個沒收回來
+pub fn left() -> [usize; 2] { split(&load()) }
+fn split(all: &[BlockPos]) -> [usize; 2] { let up = all.iter().filter(|p| p.y >= SHALLOW).count(); [up, all.len() - up] }
 fn save(all: &[BlockPos]) { if let Err(e) = crate::trial::save(FILE, all.iter().map(|p| format!("{} {} {}\n", p.x, p.y, p.z)).collect::<String>()) { println!("        放過的位置記不下來：{e}"); } }
 /// 剛放了一個
 pub fn note(p: BlockPos) { let mut all = load(); all.push(p); save(&all); }
@@ -34,12 +43,45 @@ fn near(all: &[BlockPos], me: BlockPos, reach: i32, skip: &[BlockPos]) -> Vec<Bl
     all
 }
 
-/// 收 reach 格內自己放過的，一次最多 3 個。fire 是還有東西要燒，熔爐先留著。回傳有沒有動過，動過的話背包和位置都要重新看
-pub async fn sweep(bot: &Client, fence: &Fence, reach: i32, fire: bool) -> Try<bool> {
+/// 專程去收的下一個：地面上、離家不太遠，離人最近的
+fn pick(all: &[BlockPos], me: BlockPos, door: BlockPos, skip: &[BlockPos]) -> Option<BlockPos> {
+    all.iter().copied().filter(|p| p.y >= SHALLOW && nether::apart(*p, door) <= FAR && !skip.contains(p)).min_by_key(|p| p.distance_squared_to(me))
+}
+/// 家裡的要留著用，收不到的不再試
+fn skips() -> Vec<BlockPos> {
     let mut skip = BAD.lock().unwrap().clone();
-    // 家裡的要留著用
     skip.extend(build::table());
     skip.extend(home::load().into_iter().flat_map(|h| h.stations()));
+    skip
+}
+/// 有沒有值得專程去收的
+pub fn waiting(me: BlockPos) -> bool { build::door().is_some_and(|d| pick(&load(), me, d, &skips()).is_some()) }
+/// 專程出去收幾個，看到精英怪就停。回傳收了幾個
+pub async fn errand(bot: &Client, fence: &Fence) -> Try<usize> {
+    let door = build::door().ok_or("沒有家")?;
+    let (begin, had) = (Instant::now(), load().len());
+    if build::enclosed(see::block_at(bot.position()?)) { build::go_out(bot, fence).await?; }
+    'next: for _ in 0..BATCH {
+        let Some(p) = pick(&load(), see::block_at(bot.position()?), door, &skips()) else { break };
+        // 太遠的地方還沒載入，所以一段一段走
+        for _ in 0..10 {
+            let me = see::block_at(bot.position()?);
+            if nether::apart(p, me) <= 4 && (p.y - me.y).abs() <= 6 { break; }
+            if begin.elapsed() > LONG || act::full(bot)? || !act::menace(bot, act::HORDE)?.is_empty() { break 'next; }
+            if nether::apart(p, me) <= 40 && go::hop_by(bot, fence, p, 40, 2).await.is_ok() { continue; }
+            let turn = ((p.z - me.z) as f64).atan2((p.x - me.x) as f64).to_degrees();
+            if let Err(e) = go::detour(bot, fence, turn, 24f64.min(nether::apart(p, me).max(4) as f64)).await && e.to_string() == go::SPOTTED { break 'next; }
+        }
+        sweep(bot, fence, 6, false).await?;
+        // 還在就是收不到，這場不再為了它跑
+        if load().contains(&p) { BAD.lock().unwrap().push(p); }
+    }
+    Ok(had.saturating_sub(load().len()))
+}
+
+/// 收 reach 格內自己放過的，一次最多 3 個。fire 是還有東西要燒，熔爐先留著。回傳有沒有動過，動過的話背包和位置都要重新看
+pub async fn sweep(bot: &Client, fence: &Fence, reach: i32, fire: bool) -> Try<bool> {
+    let skip = skips();
     let me = see::block_at(bot.position()?);
     let mut moved = false;
     for p in near(&load(), me, reach, &skip).into_iter().take(3) {
@@ -55,13 +97,20 @@ pub async fn sweep(bot: &Client, fence: &Fence, reach: i32, fire: bool) -> Try<b
         moved = true;
         match take(bot, fence, p, k).await {
             Ok(()) => { println!("        收回一個{}，在 {} {} {}，身上有 {} 個", if k == ItemKind::Furnace { "熔爐" } else { "工作台" }, p.x, p.y, p.z, act::count(bot, &k.into())?); forget(p); }
+            // 東西已經不在那裡了，不要一直算成沒收
+            Err(e) if e.to_string() == LOST => { println!("        {} {} {} 的{LOST}", p.x, p.y, p.z); forget(p); }
             Err(e) => { println!("        {} {} {} 的收不回來：{e}", p.x, p.y, p.z); if e.to_string() != act::DISTURBED && e.to_string() != go::SPOTTED { BAD.lock().unwrap().push(p); } }
         }
     }
     Ok(moved)
 }
+const LOST: &str = "拆了但沒撿到";
 async fn take(bot: &Client, fence: &Fence, p: BlockPos, k: ItemKind) -> Try {
-    if act::aim(bot, p, false)?.is_none() { go::hop_by(bot, fence, p, 40, 2).await?; }
+    // 走不到就挖過去，領地的地面附近不挖
+    if act::aim(bot, p, false)?.is_none() && let Err(e) = go::hop_by(bot, fence, p, 40, 2).await {
+        if build::land().is_some_and(|l| l.close(p)) || nether::apart(p, see::block_at(bot.position()?)) > 8 { return Err(e); }
+        go::dig_by(bot, fence, p, 1).await?;
+    }
     // 到了旁邊還是被擋住，就換四邊和上面試試。真的發生過：中間隔著籬笆，5 個都收不到
     for q in [p.north(1), p.south(1), p.east(1), p.west(1), p.up(1)] {
         if act::aim(bot, p, false)?.is_some() { break; }
@@ -76,7 +125,7 @@ async fn take(bot: &Client, fence: &Fence, p: BlockPos, k: ItemKind) -> Try {
         bot.wait_ticks(1).await;
     }
     act::press(bot, (None, false));
-    if act::count(bot, &k.into())? > had { Ok(()) } else { Err("拆了但沒撿到".into()) }
+    if act::count(bot, &k.into())? > had { Ok(()) } else { Err(LOST.into()) }
 }
 
 /// 身上有現成的，就直接拿出來放，不用先做木板或挖石頭。a 是原本要做的動作，fire 是在準備熔爐，
@@ -100,6 +149,16 @@ mod tests {
         assert_eq!(near(&all, me, DETOUR, &[]), [at(1), at(9)]);
         assert_eq!(near(&all, me, 5, &[]), [at(1)]);
         assert_eq!(near(&all, me, DETOUR, &[at(1)]), [at(9)]);
+    }
+    /// 專程去收的只挑地面上、離家不遠的，近的先
+    #[test]
+    fn goes_out_only_for_the_near_ones_above_ground() {
+        let all = read("20 64 0\n60 64 0\n150 64 0\n5 30 0\n");
+        let (me, door) = (BlockPos::new(50, 64, 0), BlockPos::new(0, 64, 0));
+        assert_eq!(pick(&all, me, door, &[]), Some(BlockPos::new(60, 64, 0)));
+        assert_eq!(pick(&all, me, door, &[BlockPos::new(60, 64, 0)]), Some(BlockPos::new(20, 64, 0)));
+        assert_eq!(pick(&all, me, door, &[BlockPos::new(60, 64, 0), BlockPos::new(20, 64, 0)]), None);
+        assert_eq!(split(&all), [3, 1]);
     }
     /// 身上有就拿出來放；旁邊已經有，或真的缺木板，就照原本的做
     #[test]

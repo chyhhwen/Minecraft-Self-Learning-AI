@@ -158,6 +158,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let (mut barred, mut fetch, mut emptied) = (String::new(), 0, 0); // 上次為什麼沒去地底挖石頭，和多久以後才能再為了這個回家
     let mut sandy = 0; // 附近找不到沙子的話，過一個小時再找
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
+    let mut tidying = crate::reclaim::EVERY / 4; // 第幾 tick 之後才專程去收以前留下的工作台和熔爐
     let mut nap = [0; 4]; // 回家、顧田、挖岩漿、探險：剛剛做不了的，到第幾 tick 以前先不要選
     let mut denied = 0; // 沒有家的時候，連續幾次伺服器不讓挖：重生點受保護，要先走開
     let mut alarm = 0; // 到第幾 tick 以前先不要再為了修房子趕回家
@@ -398,6 +399,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 鎬快用完了就先補一把，不然會困在地底用手挖。往地底找岩漿時有鑽石鎬可以用，不為了這個爬出去砍樹
         if !weak && !(busy && see::lasts(bot, ItemKind::DiamondPickaxe)? > act::KEEP) && w.foes.is_empty() && float.is_none() {
             match task::spare(&w, &Near::new(&w), can, patching) {
+                // 領地裡不能放工作台，回家做比較快。真的發生過：在領地裡一直來回走，等著放工作台
+                Some(_) if tidy != 0 && house && !busy && w.ticks >= gemmed && !w.near(Block::Table) => { println!("        鎬快用完了，這裡不能放工作台，回家做"); back = w.ticks; continue; }
                 Some(a) if spare > 0 => { spare -= 1; patching = true; (bench, why) = (Some(a), "補鎬"); }
                 Some(_) => {}
                 None => (spare, patching) = (SPARE, false),
@@ -518,6 +521,17 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         if bench.is_none() && job.is_none() && !weak && w.foes.is_empty() && float.is_none() {
             let reach = if done && w.mouth.is_none() { crate::reclaim::DETOUR } else { 4 };
             if crate::reclaim::sweep(bot, &fence, reach, w.inv[ORE] > 0 || raw > 0).await? { state.0.lock().unwrap().doing = "回收工作台和熔爐".into(); (roamed, no) = (true, 0); all = crate::bag(bot)?; continue; }
+        }
+        // 沒急事的時候，隔一陣子專程去收地面上以前留下的，收幾個就回家
+        if done && !weak && healthy && w.ticks >= tidying && bench.is_none() && job.is_none() && w.mouth.is_none() && w.foes.is_empty() && aim.is_none() && float.is_none() && !act::full(bot)? && act::menace(bot, act::WARY)?.is_empty() && crate::reclaim::waiting(me) {
+            println!("[{}] 第 {} 步  專程去收以前留下的工作台和熔爐", online(&state.0.lock().unwrap()), step + 1);
+            state.0.lock().unwrap().doing = "回收工作台和熔爐".into();
+            mood::think(bot, "回收工作台和熔爐");
+            match crate::reclaim::errand(bot, &fence).await { Ok(n) => println!("        這趟少了 {n} 個"), Err(e) => println!("        回收：{e}") }
+            let now = TICKS.load(Relaxed) - begin;
+            (tidying, back, roamed, no) = (now + crate::reclaim::EVERY, now, true, 0);
+            all = crate::bag(bot)?;
+            continue;
         }
         // 地面幾乎沒有普通怪，在家的時候隔一陣子就去地底狩獵點練等級。這是習慣，不用 AI 選
         if done && !weak && healthy && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::magic::learned() && hunter.due(w.ticks) && land.as_ref().is_some_and(|l| l.holds(me)) {
@@ -872,7 +886,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             // 附近有怪物就往反方向走。真的發生過：旁邊有怪物又不能往下挖，在斜坡上下走了兩分鐘
             let foes: Vec<BlockPos> = w.foes.iter().map(|f| BlockPos::new(me.x + f.x - w.x, me.y + f.z - w.z, me.z + f.y - w.y)).collect();
             let went = if foes.is_empty() { crate::go::detour(bot, &fence, rng.below(360) as f64, far as f64).await } else { crate::go::flee(bot, &fence, &foes, 24.).await };
+            boxed = if went.as_ref().is_err_and(|e| e.to_string() == crate::go::BOXED) { boxed + 1 } else { 0 };
             if let Err(e) = went { println!("        {e}"); }
+            if boxed >= 3 && house { println!("        一直在原地打轉，先回家"); (boxed, back) = (0, w.ticks); }
             (job, no) = (None, 0);
             continue;
         }

@@ -60,7 +60,7 @@ pub async fn settle(bot: &Client) -> Try {
     // 有要剪的東西才做剪刀，鐵的裝備都齊了才用鐵錠
     if crate::forage::sheary(&lack) && act::lacks(bot)?.is_empty() && let Err(e) = craft(bot, &[("shears".to_string(), 1)].into()).await { println!("        剪刀沒做成：{e}"); }
     // 要去挖蓋東西的石頭，鎬要帶夠
-    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some()) && let Err(e) = craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32), ("stick".to_string(), 16), ("crafting_table".to_string(), 1)].into()).await { println!("        石鎬沒帶夠：{e}"); }
+    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some() || act::count(bot, &ItemKind::StonePickaxe.into())? == 0) && let Err(e) = craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32), ("stick".to_string(), 16), ("crafting_table".to_string(), 1)].into()).await { println!("        石鎬沒帶夠：{e}"); }
     if let Some(table) = build::table() {
         go_to(bot, table).await?;
         if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {

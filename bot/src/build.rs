@@ -1022,7 +1022,8 @@ impl Land {
     /// 領地裡，或離得太近：放在這裡的工作台和熔爐，離自己的籬笆不到 5 格，會被當成別人的不敢用。手再伸長一格
     pub fn close(&self, p: BlockPos) -> bool {
         let r = see::HOME + 2;
-        self.all.iter().any(|c| (c[0] - r..=c[3] + r).contains(&p.x) && (c[2] - r..=c[5] + r).contains(&p.z))
+        // 也要看高度。真的發生過：在領地正下方 30 格深的地底不准放工作台，石鎬做不出來，原地來回走了 4 分鐘
+        self.all.iter().any(|c| (c[0] - r..=c[3] + r).contains(&p.x) && p.y >= c[1] - r && (c[2] - r..=c[5] + r).contains(&p.z))
     }
     /// 每隔 step 格挑一個點，y 是大門外面的高度，用來把整塊領地看一遍
     pub fn spots(&self, step: i32) -> Vec<BlockPos> {
@@ -1583,6 +1584,8 @@ mod tests {
         for (x, z) in [(-273, -36), (-271, -37), (-297, -13), (-313, -9), (-318, -40), (-294, -30)] { assert!(land.close(BlockPos::new(x, 64, z)), "{x} {z}"); }
         // 這兩個地方放了用得到
         for (x, z) in [(-307, -68), (-325, -51)] { assert!(!land.close(BlockPos::new(x, 64, z)), "{x} {z}"); }
+        // 正下方很深的地底可以放
+        assert!(land.close(BlockPos::new(-300, 52, -40)) && !land.close(BlockPos::new(-300, 34, -40)));
     }
     #[test]
     fn stays_in_the_claim() {
