@@ -1495,6 +1495,8 @@ pub fn block(bot: &Client, at: BlockPos) -> azalea::Result<BlockState> {
     Ok(bot.world()?.read().get_block_state(at).unwrap_or_default())
 }
 
+/// 要用鎬挖，身上卻沒有可以拿來挖的。用手挖很慢，又什麼都不會掉
+pub fn bare(bot: &Client, at: BlockPos) -> azalea::Result<bool> { Ok(stony(block(bot, at)?) && see::total(bot, &PICKS)? == 0 && see::lasts(bot, ItemKind::DiamondPickaxe)? <= KEEP) }
 /// 用鎬挖才快的
 fn stony(s: BlockState) -> bool { VANILLA_TAGS[tag::MINEABLE_PICKAXE].contains(&s.into()) }
 

@@ -1279,6 +1279,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     // 現在放不到、先跳過的。有進展以後再回頭試
     let (mut later, mut since): (HashSet<BlockPos>, i32) = (HashSet::new(), 0);
     let broken = cells(HURT).unwrap_or_default();
+    let (mut forged, mut blunt) = (0, false); // 蓋到一半去補過幾次石鎬，和現在是不是沒有鎬了
     loop {
         crate::home::guard(bot).await?;
         let me = see::block_at(bot.position()?);
@@ -1410,6 +1411,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let job = job(&bot.world()?.read().chunks, &plan, from, &all, perch, reach, |p, need, w| !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { stuff(bot, &plan, from, p).is_some() } else { own.contains(kind(w)) }));
             let Some((p, need, wall, point)) = job else { break };
             let what = want(p);
+            // 沒有鎬就先下來去補，補不到就跳過，不用手挖
+            if need == Need::Clear && act::bare(bot, p)? { later.insert(p); if forged < 3 { blunt = true; break; } continue; }
             if need == Need::Clear { if let Err(e) = act::break_block(bot, p).await { println!("        拆不掉 {p:?}：{e}"); *fails.entry(p).or_insert(0) += 1; bad.insert((perch, p)); } else { did += 1; } refresh(&mut all, |p| bot.world().ok()?.read().get_block_state(p), &plan, from, p); continue; }
             let fill = deep(&plan, from, p);
             bot.hold(stuff(bot, &plan, from, p).ok_or("沒有這種東西")?)?;
@@ -1431,6 +1434,11 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let y = see::block_at(bot.position()?).y;
             if y <= perch.base.y || (see::block_at(bot.position()?).x, see::block_at(bot.position()?).z) != (perch.base.x, perch.base.z) { break; }
             if let Err(e) = act::down(bot).await { println!("        下不來：{e}"); crate::home::guard(bot).await?; }
+        }
+        if std::mem::take(&mut blunt) {
+            println!("        沒有鎬了，先去補");
+            forged += 1;
+            match crate::manor::picks(bot).await { Ok(()) => { later.clear(); continue; } Err(e) => println!("        石鎬沒補好：{e}") }
         }
         if site.razing() && did > before { salvage(bot, &fence).await?; }
         if did == before { for (p, _) in left { bad.insert((perch, p)); } }

@@ -39,6 +39,7 @@ pub async fn settle(bot: &Client) -> Try {
     dream(bot, true).await?;
     if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
+    if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
     let digs = build::digs(bot)?;
     if digs >= 32 && let Err(e) = craft(bot, &[("stone_shovel".to_string(), 2)].into()).await { println!("        石鏟沒做成：{e}"); }
     if build::ready(bot)? {
@@ -202,6 +203,17 @@ async fn go_to(bot: &Client, what: azalea::BlockPos) -> Try {
 const BATCH: i32 = 320;
 /// 出門帶幾把石鎬，一把挖 131 塊。快用完就用帶著的材料當場做，見 trek.rs
 pub const PICKS: usize = 2;
+/// 石鎬剩不到一把新的那麼多次，就從箱子拿或再做。
+/// 真的發生過：蓋完才補石鎬，身上一把都沒有，拿著樓梯用手拆石頭
+pub async fn picks(bot: &Client) -> Try {
+    if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? >= FRESH { return Ok(()); }
+    let want = (act::count(bot, &ItemKind::StonePickaxe.into())? + 1).max(PICKS as i32);
+    craft(bot, &[("stone_pickaxe".to_string(), want)].into()).await?;
+    if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? == 0 { return Err("沒有石鎬".into()); }
+    Ok(())
+}
+/// 新的石鎬能挖幾次
+const FRESH: u32 = 131;
 /// 從箱子拿材料，做得出來的先做好
 async fn prepare(bot: &Client) -> Try {
     let bag = stock::bag(bot)?;
