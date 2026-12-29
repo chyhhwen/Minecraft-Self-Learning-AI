@@ -62,11 +62,12 @@ fn main() {
     let net = Net::load("../runs/model.bin").expect("讀不到模型");
     let t = Instant::now();
     let all = collect(&net, 4096, threads);
+    let all: Vec<World> = all.iter().cycle().take(16384).cloned().collect(); // 量速度用，重複四次
     println!("留了 {} 個世界，{:.1} 秒", all.len(), t.elapsed().as_secs_f32());
     let g = Gpu::new();
     let module = g.dev.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(include_str!("near.wgsl").into()) });
     let pipe = g.dev.create_compute_pipeline(&ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
-    for (n, stop) in [(256, KINDS), (1024, KINDS), (4096, KINDS), (4096, 0), (4096, 3)] {
+    for (n, stop) in [(256, KINDS), (1024, KINDS), (4096, KINDS), (4096, 0), (4096, 3), (16384, KINDS)] {
         let ws = &all[..n.min(all.len())];
         let n = ws.len();
         // CPU：跟訓練一樣，分給幾個執行緒
