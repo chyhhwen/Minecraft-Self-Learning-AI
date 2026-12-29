@@ -33,6 +33,10 @@ const AXES: [ItemKind; 4] = [ItemKind::DiamondAxe, ItemKind::IronAxe, ItemKind::
 const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, ItemKind::WoodenPickaxe];
 /// y 0 以下的石頭很硬，或沒有別的鎬了，鑽石鎬還能用這麼多次以上才拿來挖，不然留著挖黑曜石
 pub const KEEP: u32 = 400;
+/// 沒有別的鎬的時候，鑽石鎬可以用到剩這麼多次。黑曜石一個門只要 10 次
+const LAST: u32 = 100;
+/// 石鎬和鐵鎬還能挖幾次
+pub fn picks_left(bot: &Client) -> azalea::Result<u32> { see::total(bot, &PICKS) }
 
 /// 拿著這個一秒能打多少傷害。看的是伺服器寫在東西上的數字，因為商店賣的木劍可能比鐵劍還強。空手是 2，鐵劍是 9.6
 fn power(i: &impl ItemComponentsExt) -> f64 {
@@ -669,7 +673,9 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
         // 挖蓋東西的石頭用石鎬就好。鑽石和金礦要鐵鎬，用石鎬挖什麼都不會掉
         let fine = VANILLA_TAGS[tag::NEEDS_IRON_TOOL].contains(&before.into());
         let plain = crate::dig::PLAIN.load(Relaxed) && !fine;
-        let _ = plain && bot.hold(ItemKind::StonePickaxe).is_ok() || fine && [ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].iter().any(|&p| bot.hold(p).is_ok()) || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem();
+        let _ = plain && bot.hold(ItemKind::StonePickaxe).is_ok() || fine && [ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].iter().any(|&p| bot.hold(p).is_ok()) || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem()
+            // 別的鎬都沒了，寧可用鑽石鎬也不用手敲
+            || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > LAST) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
     }
     else if BlockKind::from(before).to_str().ends_with("_log") || BlockKind::from(before) == BlockKind::CraftingTable { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     else if tag_soil(before) { let _ = [ItemKind::DiamondShovel, ItemKind::IronShovel, ItemKind::StoneShovel].iter().any(|&p| bot.hold(p).is_ok()); }

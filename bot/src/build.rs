@@ -1084,6 +1084,8 @@ fn patient(s: &mut (usize, usize, u32), done: usize, short: usize, arrived: bool
 fn rare(k: &str) -> bool { !crate::stock::common(k) }
 /// 差這麼多塊以內就可以蓋下一樣
 const FEW: i32 = 8;
+/// 墊高以前，鎬除了收回柱子還要多留幾次
+const SPARE: u32 = 16;
 /// 加上 p 以後會動到的方塊，全部都在領地裡嗎
 fn within(site: &Site, p: Part, claims: &[Area]) -> bool {
     changes(site, &[p]).into_iter().all(|(x, y, z)| claims.iter().any(|a| claim::has(a, (x + site.from.x, y + site.from.y, z + site.from.z))))
@@ -1571,6 +1573,12 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         } };
         // 真的發生過：墊腳的石頭用完了，換了四十幾個地方都站不上去，白花四分鐘
         if perch.high > act::count(bot, &act::filler())? { println!("        墊腳的不夠，先回去拿，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
+        // 墊上去以後，下來要一塊一塊挖掉，鎬不夠就先補。真的發生過：石鎬在上面用壞了，用手敲著下來
+        if perch.high > 0 && forged < 3 && act::picks_left(bot)? < perch.high as u32 + SPARE {
+            println!("        鎬快沒了，先補再墊上去");
+            forged += 1;
+            match crate::manor::picks(bot).await { Ok(()) => { later.clear(); continue; } Err(e) => println!("        石鎬沒補好：{e}") }
+        }
         let before = did;
         let went = async {
             near(bot, &fence, perch.base).await?;
