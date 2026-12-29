@@ -463,6 +463,10 @@ fn here(left: &mut Vec<(BlockPos, Need)>, same: impl Fn(BlockPos) -> bool) { if 
 /// 整地分批做：挖夠一批土才去填，填到沒土再挖。回傳現在是不是在填。
 /// 真的發生過：撿到一塊土就跑回去填一個洞，四分鐘都在繞圈
 fn hauling(filling: bool, soil: i32, digs: bool, stuffed: bool) -> bool { soil > 0 && (filling || soil >= LOAD || stuffed || !digs) }
+/// 整地現在輪不輪得到這件：挖的時候只挖，填的時候只填。不是整地的隨時都可以。
+/// 挑站哪裡和站好以後做哪件都要問這個。真的發生過：只有前面那個問，她撿到土以後站在坡上只想填莊園的洞，
+/// 搆不到就換地方，一整趟都在走路，什麼都沒做
+fn turn(land: bool, need: Need, filling: bool) -> bool { !land || (need == Need::Put) == filling }
 /// 整地挑下一格的時候，最多看最近的幾格
 const CLOSE: usize = 150;
 /// 一批土有幾塊
@@ -1410,6 +1414,9 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 滿了就先不拆，只放。真的發生過：帶滿建材回來，因為背包滿了，連續 6 趟一塊都沒放
             stuffed = act::full(bot)?;
         }
+        // 門底下和裡外的洞不用等湊滿一批，有土就先填，不然過不去
+        let step = |p: BlockPos| p.y == from.y - 1 && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| posts.contains(&(p + BlockPos::new(x, 1, z))));
+        let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
         let pick = std::time::Instant::now();
         let soil = act::count(bot, &act::dirt())?; // 要在拿地圖之前數，不然會互等鎖死
         let (total, able, perch) = {
@@ -1417,12 +1424,9 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let world = world.read();
             let at = |p: BlockPos| world.get_block_state(p);
             let all = queue(at, &plan, from);
-            // 門底下和裡外的洞不用等湊滿一批，有土就先填，不然過不去
-            let step = |p: BlockPos| p.y == from.y - 1 && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| posts.contains(&(p + BlockPos::new(x, 1, z))));
-            let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
             let digs = all.iter().any(|(_, p, need)| *need == Need::Clear && land(*p) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4));
             filling = hauling(filling, soil, digs, stuffed);
-            let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !(land(*p) && (*need == Need::Put) != filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
+            let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| turn(land(*p), *need, filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
             // 被弄壞的先修，都修好或現在修不了，才做別的
             let mut left = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
             if left.is_empty() { left = stage(able.clone()); }
@@ -1466,7 +1470,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         if last.1.elapsed().as_secs() >= 60 && let Ok((perch, left)) = &perch {
             let near: Vec<BlockPos> = left.iter().map(|a| a.0).filter(|p| crate::nether::apart(*p, perch.base) <= 6).collect();
             let skip = if near.is_empty() { left.iter().take(1).map(|a| a.0).collect() } else { near };
-            println!("        一分鐘沒有進展，先跳過 {} 件：{:?}", skip.len(), skip[0]);
+            println!("        一分鐘沒有進展（換了 {} 個地方站），先跳過 {} 件：{:?}", bad.iter().map(|b| b.0).collect::<HashSet<_>>().len(), skip.len(), skip[0]);
             later.extend(skip);
             last.1 = std::time::Instant::now();
             continue;
@@ -1544,7 +1548,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             if act::close(bot)?.is_some() { break; }
             let own: HashSet<String> = own.iter().filter(|k| item(k).is_some_and(|i| have(bot, i).is_ok_and(|n| n > 0))).cloned().collect();
             let rubble = RUBBLE.iter().any(|&i| have(bot, i).is_ok_and(|n| n > 0));
-            let job = job(&bot.world()?.read().chunks, &plan, from, &all, perch, reach, |p, need, w| !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) }));
+            let job = job(&bot.world()?.read().chunks, &plan, from, &all, perch, reach, |p, need, w| turn(land(p), need, filling) && !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) }));
             let Some((p, need, wall, point)) = job else { break };
             let what = want(p);
             // 沒有鎬就先下來去補，補不到就跳過，不用手挖
@@ -1741,6 +1745,18 @@ mod tests {
         assert!(!usable(at, ends) && crate::go::floored(at, &[gate]).is_empty());
         hole.set(false);
         assert!(usable(at, ends) && crate::go::floored(at, &[gate]) == [gate]);
+    }
+    /// 身上有土也要先把這裡的坡挖完，不能只想著填別的地方的洞
+    #[test]
+    fn digs_here_with_dirt_in_the_bag() {
+        assert!(turn(true, Need::Clear, false) && !turn(true, Need::Put, false));
+        assert!(turn(true, Need::Put, true) && !turn(true, Need::Clear, true));
+        assert!(turn(false, Need::Put, false) && turn(false, Need::Clear, true));
+        // 莊園的洞排在城鎮的坡前面，不先挑掉的話，坡就輪不到
+        let all = [(-1, BlockPos::new(0, 63, 0), Need::Put), (TOWN - 1001, BlockPos::new(90, 65, 0), Need::Clear)];
+        assert!(!together(all[0].0, all[1].0));
+        let first = all.iter().find(|a| turn(true, a.2, false)).unwrap();
+        assert_eq!(first.2, Need::Clear);
     }
     #[test]
     fn finishes_this_side_first() {
