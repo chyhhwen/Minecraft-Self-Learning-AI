@@ -1467,6 +1467,37 @@ mod tests {
         assert!([Part::Lamps, Part::Garden, Part::Portal, Part::Field, Part::Shelves].iter().all(|&p| within(&site, p, &claim)));
         assert!(!within(&site, Part::Upper, &claim) && !within(&site, Part::Avenue, &claim));
     }
+    /// 用畫面存下來的方塊看整地剩的為什麼做不到：BLOCKS=檔案 cargo test levels_the_real_estate
+    #[test]
+    fn levels_the_real_estate() {
+        let Ok(file) = std::env::var("BLOCKS") else { return };
+        let raw = std::fs::read(file).unwrap();
+        let cut = raw.iter().position(|&b| b == 10).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&raw[..cut]).unwrap();
+        let n = |x: &serde_json::Value| x.as_i64().unwrap() as i32;
+        let (x0, y0, z0, w, h) = (n(&v["at"][0]), n(&v["at"][1]), n(&v["at"][2]), n(&v["w"]), n(&v["h"]));
+        let kinds: Vec<BlockState> = v["names"].as_array().unwrap().iter().map(|s| estate::state(s.as_str().unwrap().trim()).unwrap_or(BlockKind::Stone.into())).collect();
+        let (mut near, mut chunks) = (PartialChunkStorage::new(8), ChunkStorage::default());
+        for x in 0..7 { for z in 0..7 { near.set(&ChunkPos::new(x, z), Some(Chunk::default()), &mut chunks); } }
+        let to = |x: i32, y: i32, z: i32| BlockPos::new(x - x0, y, z - z0);
+        for (i, k) in raw[cut + 1..].chunks(2).enumerate() { let i = i as i32; chunks.set_block_state(to(x0 + i % w, y0 + i / (w * w), z0 + i / w % w), kinds[u16::from_le_bytes([k[0], k[1]]) as usize]); }
+        let _ = h;
+        let at = |p| chunks.get_block_state(p);
+        let from = to(-342, 64, -80);
+        let old: Vec<Part> = std::env::var("OLD").unwrap_or_default().split_whitespace().filter_map(Part::named).collect();
+        let site = Site { from, seed: 2, east: true, flat: true, done: old.clone(), old };
+        let plan = site.draft();
+        let mut me = to(-294, 64, -45);
+        let all = queue(at, &plan, from);
+        let walk = flood(at, me, |p| (p - me).length_squared() < 90 * 90);
+        println!("要做 {} 件，從 {:?} 走得到 {} 格", all.len(), me, walk.len());
+        for (r, p, need) in all.iter().step_by(12) {
+            let by = walk.keys().filter(|b| (b.x - p.x).abs() <= 4 && (b.z - p.z).abs() <= 4).count();
+            println!("  {r} {need:?} {} {} {} 現在 {:?} 要 {}　旁邊走得到 {by} 格 held {}", p.x + x0, p.y, p.z + z0, at(*p).map(BlockKind::from), wanted(&plan, from, *p), held(at, *p, wanted(&plan, from, *p)));
+        }
+        let (did, climbed, left) = erect(&chunks, &plan, from, &mut me);
+        println!("模擬做了 {did} 件，墊 {climbed} 格，剩 {} 件：{:?}", left.len(), left.iter().take(12).map(|(p, n)| (p.x + x0, p.y, p.z + z0, *n)).collect::<Vec<_>>());
+    }
     /// 用錄下來的真地形試蓋大田和籬笆：LAND=檔案 cargo test real_land。沒給檔案就跳過
     #[test]
     fn builds_on_the_real_land() {
