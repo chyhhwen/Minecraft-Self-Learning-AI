@@ -110,6 +110,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     }
     crate::build::trust(bot).await?;
     // 有家的話，先回家修理、放東西，再出門
+    state.0.lock().unwrap().doing = "回家".into();
     match crate::home::visit(bot).await { Ok(true) => { println!("從家裡出發"); mood::say(bot, Mood::Start); }, Ok(false) => {} Err(e) => println!("        {e}") }
     let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
     println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);

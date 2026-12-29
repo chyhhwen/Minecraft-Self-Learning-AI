@@ -164,6 +164,18 @@ fn with_mood(line: String, mood: &str) -> String { format!("{line}（{mood}）")
 static TOPIC: Mutex<Option<(Instant, &'static str, i32)>> = Mutex::new(None);
 const STALE: Duration = Duration::from_secs(90);
 pub fn topic(what: &'static str, left: usize) { *TOPIC.lock().unwrap() = Some((Instant::now(), what, left as i32)); }
+/// 現在在做什麼，給畫面、重播和聊天看。真的發生過：蓋房子蓋了很久，畫面一直寫「站著」
+pub fn current(doing: &str) -> String {
+    static BASE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let topic = *TOPIC.lock().unwrap();
+    pick(&mut BASE.lock().unwrap(), doing, topic, Instant::now())
+}
+/// 花很久的事要比 doing 新才算，不然換了別的事還會寫著剛才那件。base 是 doing 什麼時候換成這樣的
+fn pick(base: &mut Option<(Instant, String)>, doing: &str, topic: Option<(Instant, &'static str, i32)>, now: Instant) -> String {
+    if base.as_ref().is_none_or(|b| b.1 != doing) { *base = Some((now, doing.into())); }
+    let since = base.as_ref().map_or(now, |b| b.0);
+    topic.filter(|t| t.0 >= since && now.duration_since(t.0) < STALE).map_or(doing, |t| t.1).into()
+}
 /// 換了動作就講出來。同一句不重講
 pub fn think(bot: &Client, doing: &str) { *TOPIC.lock().unwrap() = None; muse(bot, doing, CALM); }
 /// 蓋房子、挖隧道、逛地獄的時候不會換動作，每隔一陣子自己想一下。
@@ -258,6 +270,18 @@ mod tests {
         assert!(shout(&Scene { foe: Some(2), ..s.clone() }, 20., 0).is_some() && shout(&Scene { hp: 5., ..s }, 5., 0).is_some());
         assert_eq!(feel(5., 20, false, Some(Mood::Won))[0], "快嚇哭了", "快死了就不得意");
         assert_eq!((feel(20., 20, true, None)[0], feel(20., 20, true, Some(Mood::Won))[0]), ("有點怕黑", "得意"));
+    }
+    #[test]
+    fn shows_the_long_job_until_something_else_starts() {
+        let (t, s) = (Instant::now(), Duration::from_secs);
+        let mut base = None;
+        assert_eq!(pick(&mut base, "回家", None, t), "回家");
+        let topic = Some((t + s(5), "蓋莊園", 484));
+        assert_eq!(pick(&mut base, "回家", topic, t + s(6)), "蓋莊園");
+        assert_eq!(pick(&mut base, "地底狩獵", topic, t + s(8)), "地底狩獵", "換了別的事就不寫蓋莊園");
+        assert_eq!(pick(&mut base, "地底狩獵", topic, t + s(9)), "地底狩獵");
+        assert_eq!(pick(&mut base, "地底狩獵", Some((t + s(10), "挖石頭", 9)), t + s(11)), "挖石頭");
+        assert_eq!(pick(&mut base, "地底狩獵", Some((t + s(10), "挖石頭", 9)), t + s(10) + STALE), "地底狩獵", "太久沒更新就當成做完了");
     }
     /// 一直做同一件事，講 40 句都不重複，換了數字的同一句也算重複
     #[test]

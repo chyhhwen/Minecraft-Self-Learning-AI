@@ -217,7 +217,7 @@ async fn handle(bot: Client, event: Event, state: State) {
         }
         // 看選單的時候，外掛的回答常常寫在聊天裡
         Event::Chat(c) if menu::asked().is_some() => println!("  聊天：{}", c.message()),
-        Event::Chat(c) => if let (Some(who), text) = c.split_sender_and_content() { talk::hear(&bot, &who, &text, &log.doing, c.is_whisper()) },
+        Event::Chat(c) => if let (Some(who), text) = c.split_sender_and_content() { talk::hear(&bot, &who, &text, &mood::current(&log.doing), c.is_whisper()) },
         Event::Death(why) => {
             // 同一次死亡會來兩個事件，只有一個可能帶著伺服器寫的死因，所以兩個都印
             let why = why.map_or("沒有附死因".into(), |p| p.message.to_string());

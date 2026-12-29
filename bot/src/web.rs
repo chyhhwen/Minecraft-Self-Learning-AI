@@ -63,7 +63,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let (p, look) = (bot.position()?, bot.direction()?);
     let (time, doing, steps, goals, fence, chose) = {
         let log = log.0.lock().unwrap();
-        (online(&log), log.doing.clone(), log.steps, log.goals, log.fence.clone(), log.chose)
+        (online(&log), crate::mood::current(&log.doing), log.steps, log.goals, log.fence.clone(), log.chose)
     };
     // 拆任務的程式也是看這個，每格一個十六進位數字
     let view: Option<String> = if map {

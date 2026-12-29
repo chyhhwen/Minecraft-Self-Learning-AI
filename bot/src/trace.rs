@@ -59,7 +59,7 @@ pub async fn record(bot: Client, state: State, trip: Option<&'static str>) {
     let (mut old, begun) = (Spot::default(), Instant::now());
     for n in 1u32.. {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let doing = trip.map_or_else(|| state.0.lock().unwrap().doing.clone(), |t| t.into());
+        let doing = trip.map_or_else(|| mood::current(&state.0.lock().unwrap().doing), |t| t.into());
         mood::drift(&bot, &doing);
         crate::brawl::rest(&bot, false);
         if let Ok(new) = spot(&bot, doing) && new != old { add(&line(begun.elapsed().as_secs(), &old, &new)); old = new; }

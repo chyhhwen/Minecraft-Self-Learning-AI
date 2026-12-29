@@ -27,20 +27,21 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:#e8eadf;font:15px/1.5 sys
 .slot img{width:28px;height:28px;object-fit:cover;object-position:top;image-rendering:pixelated}.slot img.none{opacity:.35}
 .slot b{position:absolute;right:2px;bottom:-1px;font-size:13px;line-height:1.2;text-shadow:1px 1px #000,-1px 0 #000}
 .slot u{position:absolute;left:3px;right:3px;bottom:2px;height:3px;background:#000}.slot u i{display:block;height:100%}
+#bag .slots{grid-template-columns:repeat(9,1fr)}#bag .slots .slot{width:auto}
 .slot.now{outline:2px solid #fff;outline-offset:-2px;z-index:1}
 #bar{margin-top:6px;justify-content:center}
 #bag h2{font-size:14px;margin:0 0 4px;color:#b4bba6;font-weight:600}#bag .slots+h2,#bag ul+h2{margin-top:10px}
 #wear{list-style:none;margin:0;padding:0;font-size:13px;line-height:1.35;display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}#wear li{display:flex;align-items:center;gap:6px}#wear .slot{flex:none}#wear small{color:#b4bba6;font-size:12px}
 #acts{list-style:none;margin:6px 0 0;padding:0;font-size:13px;color:#b4bba6}#acts li{display:flex;justify-content:space-between;gap:12px}#acts li:first-child{color:#e8eadf;font-size:15px}
-@media(max-width:760px){#ai{display:none}#left{bottom:190px}#hud{left:50%;max-width:calc(100vw - 24px)}}
+@media(max-width:760px){#ai{display:none}#left{bottom:auto;max-height:38vh}#hud{left:50%;max-width:calc(100vw - 24px)}#life i{width:14px;height:14px}}
 #msg{top:50%;left:50%;transform:translate(-50%,-50%);font-size:18px}#msg:empty{display:none}
 button{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:3px 12px;margin:6px 4px 4px 0;cursor:pointer}
 button.on{background:#4f6f3a;border-color:#8fc46a}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
 <div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div><div id="plans"></div><div id="nether"></div>
- <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button>
- <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><button id="open" class="on">背包</button><ul id="acts"></ul><p class="tip" id="note"></p></div>
+ <button id="side" class="on">從旁邊看</button><button id="eyes">bot 的眼睛</button><button id="open" class="on">背包</button>
+ <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><ul id="acts"></ul><p class="tip" id="note"></p></div>
 <div class="box" id="bag"></div></div>
 <div class="box" id="ai">AI 看到的（上是北）<canvas id="grid" width="198" height="198"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p><ul id="foes"></ul></div>
 <div class="box" id="hud"><p id="mind"></p><div id="life"></div><div id="bar" class="slots"></div></div>
@@ -670,7 +671,20 @@ let names_zh = {};
 const called = id => names_zh['item.minecraft.' + id] ?? names_zh['block.minecraft.' + id] ?? id;
 const plain = s => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt()};`); // 伺服器寫的字不能當成網頁的程式
 const titled = s => s.name ? plain(s.name) : called(s.id); // 商店的裝備有自己的名字
-const icon = memo(async id => { for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`, `block/${id}_top`, 'gui/sprites/container/slot/' + id]) { const u = await picture(p); if (u) return `<img src="${u}" alt="">`; } return called(id).slice(0, 3); });
+/** 樓梯、半磚這種沒有自己的圖，照遊戲檔的說明找到它用的材質，再剪成差不多的樣子 */
+async function look_up(id) {
+  const name = JSON.stringify(await json('items/' + id) ?? {}).match(/"model":"([^"]+)"/)?.[1];
+  if (!name) return null;
+  const { tex = {} } = await model(short(name));
+  let ref = tex.layer0 ?? tex.all ?? tex.side ?? tex.front ?? tex.texture ?? tex.wall ?? tex.particle;
+  for (let n = 0; n < 9 && (ref?.sprite ?? ref)?.[0] === '#'; n++) ref = tex[(ref.sprite ?? ref).slice(1)];
+  ref = ref?.sprite ?? ref;
+  return ref ? picture(short(ref)) : null;
+}
+const CUT = [[/_stairs$/, 'polygon(0 50%,50% 50%,50% 0,100% 0,100% 100%,0 100%)'], [/_slab$/, 'inset(50% 0 0 0)']];
+const icon = memo(async id => { for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`, `block/${id}_top`, 'gui/sprites/container/slot/' + id]) { const u = await picture(p); if (u) return `<img src="${u}" alt="">`; }
+  const u = await look_up(id), cut = CUT.find(c => c[0].test(id))?.[1];
+  return u ? `<img src="${u}" alt=""${cut ? ` style="clip-path:${cut}"` : ''}>` : called(id).slice(0, 3); });
 /** 一格：圖、數量、剩多少耐久。none 是空著時畫的圖 */
 async function cell(s, now, none) {
   if (!s) { const u = none && await picture('gui/sprites/container/slot/' + none); return `<div class="slot${now ? ' now' : ''}">${u ? `<img class="none" src="${u}" alt="">` : ''}</div>`; }
@@ -705,8 +719,8 @@ async function show() {
   const { lines, skills } = now.rpg;
   put('rpg', lines.length ? `<h2>角色</h2>${lines.map(l => `<p>${plain(l)}</p>`).join('')}${skills.length ? `<ol>${skills.map((s, i) => `<li${s === '－' ? '' : ' class="set"'}><b>${i + 1}</b>${s === '－' ? '空' : plain(s)}</li>`).join('')}</ol>` : ''}` : '');
   const { chose = [], land = 0, coins = [], pens = [], hell = [], left = 0, fort = false, rods = 0, kills = 0 } = now.plans ?? {};
-  put('plans', hell.length ? `<h2>進地獄的準備</h2><ul>${hell.map(([what, have, need]) => `<li${have >= need ? ' class="set"' : ''}><span>${what}</span><span>${need > 1 ? `${have} / ${need}` : have ? '有了' : '還沒'}</span></li>`).join('')}</ul>${pens.length ? `<p>柵欄裡：${pens.map(([what, n]) => `${BEAST[what] ?? what} ${n} 隻`).join('、')}</p>` : ''}` : '');
-  put('nether', now.plans ? `<h2>${now.hell ? '人在地獄' : '烈焰棒'}</h2><ul><li${fort ? ' class="set"' : ''}><span>堡壘</span><span>${fort ? '找到了' : '還沒找到'}</span></li><li${rods ? ' class="set"' : ''}><span>烈焰棒</span><span>${rods} 根</span></li><li${kills ? ' class="set"' : ''}><span>地底打倒</span><span>${kills} 隻</span></li></ul>${left ? `<p>路邊還沒收回的工作台和熔爐：最多 ${left} 個</p>` : ''}${land ? `<p>領地：${land} 塊</p>` : ''}${coins[0] != null ? `<p>金幣：${coins[0].toLocaleString()}${coins[1] > coins[0] ? `，存到 ${coins[1].toLocaleString()} 就能買地` : ''}</p>` : ''}${chose.length ? `<h2>她自己決定的</h2><ul>${chose.map(([what, n]) => `<li class="set"><span>${what}</span><span>${n} 次</span></li>`).join('')}</ul>` : ''}` : '');
+  put('plans', hell.length ? `<h2>進地獄的準備${hell.every(h => h[1] >= h[2]) ? '：都好了' : ''}</h2>${hell.every(h => h[1] >= h[2]) ? '' : `<ul>${hell.map(([what, have, need]) => `<li${have >= need ? ' class="set"' : ''}><span>${what}</span><span>${need > 1 ? `${have} / ${need}` : have ? '有了' : '還沒'}</span></li>`).join('')}</ul>`}${pens.length ? `<p>柵欄裡：${pens.map(([what, n]) => `${BEAST[what] ?? what} ${n} 隻`).join('、')}</p>` : ''}` : '');
+  put('nether', now.plans ? `<h2>${now.hell ? '人在地獄' : '烈焰棒'}</h2><ul><li${fort ? ' class="set"' : ''}><span>堡壘</span><span>${fort ? '找到了' : '還沒找到'}</span></li><li${rods ? ' class="set"' : ''}><span>烈焰棒</span><span>${rods} 根</span></li><li${kills ? ' class="set"' : ''}><span>地底打倒</span><span>${kills} 隻</span></li></ul>${left ? `<p>路邊還沒收回的工作台和熔爐：最多 ${left} 個</p>` : ''}${land || coins[0] != null ? `<p>${[land && `領地：${land} 塊`, coins[0] != null && `金幣：${coins[0].toLocaleString()}${coins[1] > coins[0] ? `，存到 ${coins[1].toLocaleString()} 就能買地` : ''}`].filter(Boolean).join('　')}</p>` : ''}${chose.length ? `<h2>她自己決定的</h2><ul>${chose.map(([what, n]) => `<li class="set"><span>${what}</span><span>${n} 次</span></li>`).join('')}</ul>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
   kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % n * s, (i / n | 0) * s, s, s); });
   g.fillStyle = '#ff4d3d'; g.fillRect(mid, mid, s, s);
