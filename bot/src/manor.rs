@@ -35,9 +35,12 @@ pub async fn settle(bot: &Client) -> Try {
     match build::renew(bot).await { Ok(None) => {} Ok(Some(why)) => println!("        莊園沒整過地，先不拆：{why}"), Err(e) => println!("        沒開始拆：{e}") }
     // 拆的時候每次都要裝很多土和石頭，用不到的先放好
     // 背包快滿的時候也放。真的發生過：滿著出門，木棒沒地方放，24 次都白等 8 秒
-    if (build::razing() || act::room(bot)? < 6) && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+    // 整地要挖很多土，背包也要空
+    let wide = build::digs(bot)? >= 100;
+    if (build::razing() || wide || act::room(bot)? < 6) && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     dream(bot, true).await?;
-    if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
+    // 先整完地才蓋，建材不用帶；只有被弄壞的要修才帶
+    if (!wide || build::razing() || build::hurting()) && let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
     let digs = build::digs(bot)?;

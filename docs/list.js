@@ -1,4 +1,5 @@
-LIST({"games":[{"start":1798549471,"secs":572,"marks":[]},
+LIST({"games":[{"start":1798550643,"secs":912,"marks":[]},
+{"start":1798549471,"secs":853,"marks":[]},
 {"start":1798549415,"secs":8,"marks":["這場結束：斷線（Server closed）"]},
 {"start":1798549266,"secs":99,"marks":["蓋房子：莊園要挖 0 格、放 219 格，外面還有 3423 格","這場結束：斷線（Server closed）"]},
 {"start":1798549143,"secs":46,"marks":[]},
