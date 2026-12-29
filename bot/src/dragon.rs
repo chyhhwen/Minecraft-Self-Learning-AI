@@ -8,7 +8,7 @@ use azalea::ecs::query::{With, Without};
 use azalea::entity::{LocalEntity, LookDirection, metadata::{Creepy, EnderDragon, EndCrystal, Phase}};
 use azalea::prelude::*;
 use azalea::protocol::packets::game::{ServerboundAttack, ServerboundPunch};
-use azalea::registry::builtin::{BlockKind, EntityKind, ItemKind};
+use azalea::registry::builtin::{BlockKind, EntityKind};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, EntityRef, Vec3};
 use std::collections::HashMap;
@@ -60,12 +60,12 @@ fn ground(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, p: BlockPos) -> bo
 
 /// 站在哪裡射得到這顆水晶、往哪邊看。from 是走得到的地方和要走幾步，近的先試 400 格，都不行再試四個正方向的，
 /// 拆開的欄杆只有正對著才射得進去
-fn post(chunks: &ChunkStorage, from: &[(BlockPos, i32)], crystal: Vec3) -> Option<(BlockPos, (f32, f32))> {
+fn post(chunks: &ChunkStorage, from: &[(BlockPos, i32)], crystal: Vec3, speed: f64) -> Option<(BlockPos, (f32, f32))> {
     let at = |p| chunks.get_block_state(p);
     let mid = crystal.up(1.);
     let far = || from.iter().map(|a| a.0).filter(|p| RANGE.contains(&flat(p.center_bottom(), crystal)));
     let ahead = far().filter(|p| { let d = p.center_bottom() - crystal; d.x.abs().min(d.z.abs()) < 4. });
-    far().take(400).chain(ahead).find_map(|p| Some((p, bow::clean(at, p.center_bottom().up(1.62), mid, 1.)?)))
+    far().take(400).chain(ahead).find_map(|p| Some((p, bow::clean(at, p.center_bottom().up(1.62), mid, 1., speed)?)))
 }
 /// 水晶外面有沒有鐵欄杆
 fn caged(at: impl Fn(BlockPos) -> Option<BlockState>, c: Vec3) -> bool { let b = BlockPos::from(c); [(2, 0), (-2, 0), (0, 2), (0, -2)].iter().any(|d| at(b + BlockPos::new(d.0, 0, d.1)).is_some_and(|s| BlockKind::from(s) == BlockKind::IronBars)) }
@@ -130,6 +130,7 @@ impl Fight<'_> {
         if let Some((d, Mode::Dying)) = &dragon { return self.won(d).await.map(|_| true); }
         // 終界使者生氣了就先打牠
         if let Some(e) = see::near::<Without<LocalEntity>>(bot)?.into_iter().find(|e| e.kind().is_ok_and(|k| k == EntityKind::Enderman) && e.get_component::<Creepy>().is_some_and(|c| c.0) && e.position().is_ok_and(|p| p.distance_to(me) < 3.5)) { self.slash(&e).await?; return Ok(false); }
+        if let Err(e) = act::ward(bot).await { println!("        {e}"); }
         let (fog, crystals) = (self.fog()?, self.crystals()?);
         let near = fog.iter().any(|f| flat(*f, me) < 5.5 && (f.y - me.y).abs() < 6.);
         let turn = choose(hp, self.healing, near, crystals.len(), bow::arrows(bot)?, dragon.as_ref().map(|d| d.1));
@@ -181,7 +182,8 @@ impl Fight<'_> {
         let chunks = self.chunks()?;
         let mut from = walk(&chunks, here, 56);
         from.sort_by_key(|a| a.1);
-        let Some((spot, _)) = post(&chunks, &from, c) else {
+        let speed = bow::speed(bow::gun(bot)?.ok_or("沒有弓也沒有弩")?);
+        let Some((spot, _)) = post(&chunks, &from, c, speed) else {
             if !caged(|p| chunks.get_block_state(p), c) { return Err("擋住了，射不到".into()); }
             return self.open(&chunks, &from, c).await;
         };
@@ -191,7 +193,7 @@ impl Fight<'_> {
         }
         act::halt(bot, spot).await?;
         let mid = c.up(1.);
-        bow::loose(bot, || Ok(bow::clean(|p| chunks.get_block_state(p), bot.eye_position()?, mid, 1.).ok_or("擋住了")?)).await?;
+        bow::loose(bot, || Ok(bow::clean(|p| chunks.get_block_state(p), bot.eye_position()?, mid, 1., speed).ok_or("擋住了")?)).await?;
         for _ in 0..120 { bot.wait_ticks(1).await; if !self.crystals()?.iter().any(|p| p.distance_to(c) < 1.) { println!("        打掉一顆水晶，剩 {} 支箭", bow::arrows(bot)?); mood::say(bot, mood::Mood::Won); return Ok(()); } }
         Ok(())
     }
@@ -284,7 +286,7 @@ impl Fight<'_> {
 
 /// 帶的東西夠不夠打
 pub fn ready(bot: &Client) -> Try {
-    if act::count(bot, &ItemKind::Bow.into())? == 0 { return Err("沒有弓".into()); }
+    if bow::gun(bot)?.is_none() { return Err("沒有弓也沒有弩".into()); }
     let (n, b, f) = (bow::arrows(bot)?, trek::blocks(bot)?, act::count(bot, &act::food())?);
     if n < NEED.0 { return Err(format!("只有 {n} 支箭，打龍要 {} 支", NEED.0).into()); }
     if b < NEED.1 { return Err(format!("只有 {b} 塊搭橋的方塊，要 {} 塊", NEED.1).into()); }
@@ -327,6 +329,7 @@ fn perch(at: impl Fn(BlockPos) -> Option<BlockState>) -> Option<i32> { (40..90).
 #[cfg(test)]
 mod tests {
     use super::*;
+    use azalea::registry::builtin::ItemKind;
     use azalea::core::position::ChunkPos;
     use azalea::physics::collision::BlockWithShape;
     use azalea::world::{Chunk, PartialChunkStorage};
@@ -369,7 +372,7 @@ mod tests {
             let mut used = 0;
             for (c, caged) in all {
                 let from = walk(&chunks, me, 56);
-                let got = post(&chunks, &from, c);
+                let got = post(&chunks, &from, c, bow::speed(ItemKind::Bow));
                 assert_eq!(super::caged(at, c), caged);
                 let got = if caged {
                     assert!(got.is_none(), "欄杆裡的不該射得到 {c:?}");
@@ -381,7 +384,7 @@ mod tests {
                         assert!(b.center().distance_to(base.up(high).center_bottom().up(1.62)) < 4.);
                     }
                     for b in bars { chunks.set_block_state(b, Air.into()); }
-                    post(&chunks, &from, c)
+                    post(&chunks, &from, c, bow::speed(ItemKind::Bow))
                 } else { got };
                 let (p, look) = got.unwrap_or_else(|| panic!("找不到地方射 {c:?}"));
                 me = p;
@@ -392,7 +395,7 @@ mod tests {
                     n += 1;
                     let mut g = || (0..12).map(|_| rand()).sum::<f64>() - 6.;
                     let off = 0.0172275f64.to_degrees() / 2.; // 三角分布換成差不多寬的角度
-                    if bow::hits(at, eye, (look.0 + (g() * off) as f32, look.1 + (g() * off) as f32), c.up(1.), 1., 0.) { break; }
+                    if bow::hits(at, eye, (look.0 + (g() * off) as f32, look.1 + (g() * off) as f32), c.up(1.), 1., 0., bow::speed(ItemKind::Bow)) { break; }
                     assert!(n < 60, "射了 60 箭都沒中 {c:?}，仰角 {}", look.1);
                 }
                 used += n;

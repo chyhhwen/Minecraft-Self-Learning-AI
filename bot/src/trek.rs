@@ -4,7 +4,7 @@ use crate::{act::{self, Try}, see};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
-use azalea::registry::builtin::BlockKind;
+use azalea::registry::builtin::{BlockKind, ItemKind};
 use azalea::{BlockPos, WalkDirection};
 use mc_self_learn::world::Block;
 use std::cmp::Reverse;
@@ -205,10 +205,58 @@ pub async fn lean(bot: &Client, me: BlockPos, way: BlockPos) -> Try {
     Ok(())
 }
 
+/// 出遠門帶幾根木棒。一把石鎬要 3 個鵝卵石、2 根木棒
+pub const STICKS: i32 = 64;
+/// 石鎬剩這麼少就先做新的
+const LAST: i32 = 1;
+/// 材料還能做幾把石鎬：鵝卵石、木棒，和有沒有工作台
+fn makes(cobble: i32, stick: i32, table: bool) -> i32 { if table { (cobble / 3).min(stick / 2) } else { 0 } }
+/// 身上的材料路上還能做幾把石鎬
+pub fn spare(bot: &Client) -> azalea::Result<i32> {
+    let of = |k: ItemKind| act::count(bot, &vec![k].into());
+    Ok(makes(of(ItemKind::Cobblestone)?, of(ItemKind::Stick)?, of(ItemKind::CraftingTable)? > 0))
+}
+/// 家裡和身上的材料不夠出遠門，還要去挖、去砍幾個
+pub fn short(have: &crate::stock::Pile) -> Vec<(&'static str, i32)> {
+    let of = |k: &str| have.get(k).copied().unwrap_or(0);
+    // 一根原木做 8 根木棒，工作台再加一根
+    let wood = of("oak_log") * 8 + of("oak_planks") * 2 + of("stick");
+    [("cobblestone", if of("cobblestone") < 128 { 128 } else { 0 }), ("oak_log", if wood < STICKS + 8 { 12 } else { 0 })].into_iter().filter(|a| a.1 > 0).collect()
+}
+/// 石鎬快用完了就放下工作台當場做，做完收回來。一把都沒有、也做不出來才算錯
+pub async fn picks(bot: &Client, me: BlockPos) -> Try {
+    let left = || act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into());
+    if left()? > LAST { return Ok(()); }
+    let n = spare(bot)?.min(3);
+    let mut why = "鎬都挖斷了".to_string();
+    if n > 0 && act::room(bot)? > 0 && act::close(bot)?.is_none() {
+        let did = async {
+            let at = act::bench(bot, me).await?;
+            let did = crate::stock::make(bot, "stone_pickaxe", n).await;
+            // 沒做成也要收回來
+            act::break_block(bot, at).await?;
+            bot.wait_ticks(15).await;
+            did
+        }.await;
+        match did { Ok(()) => println!("        當場做了 {n} 把石鎬"), Err(e) => why = format!("鎬快用完，當場做不了：{e}") }
+    }
+    if left()? > 0 { Ok(()) } else { Err(why.into()) }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
     use BlockKind::*;
+    /// 材料不夠出遠門就先去挖、去砍；路上能做幾把看最少的那樣
+    #[test]
+    fn packs_material_for_tools() {
+        assert_eq!((makes(64, 32, true), makes(128, 32, true), makes(2, 32, true), makes(64, 1, true), makes(64, 32, false)), (16, 16, 0, 0, 0));
+        let pile = |all: &[(&str, i32)]| all.iter().map(|&(k, n)| (k.to_string(), n)).collect();
+        assert_eq!(short(&pile(&[])), [("cobblestone", 128), ("oak_log", 12)]);
+        assert_eq!(short(&pile(&[("cobblestone", 128), ("oak_log", 9)])), []);
+        assert_eq!(short(&pile(&[("cobblestone", 500), ("stick", 71)])), [("oak_log", 12)]);
+        assert_eq!(short(&pile(&[("cobblestone", 127), ("stick", 72)])), [("cobblestone", 128)]);
+    }
 
     /// 假的地獄：地獄岩裡有大大小小的洞，31 以下空的地方都是岩漿，牆裡也藏著一格一格的岩漿
     pub fn nether(seed: i32) -> impl Fn(BlockPos) -> Option<BlockState> + Copy + Send + Sync {

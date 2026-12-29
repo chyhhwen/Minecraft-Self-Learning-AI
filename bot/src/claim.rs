@@ -147,7 +147,7 @@ async fn draw(bot: &Client, a: &Area, name: &str) -> Try {
     }
     let mut all = load();
     all.push(*a);
-    std::fs::write(FILE, all.iter().map(|a| a.map(|n| n.to_string()).join(" ") + "\n").collect::<String>())?;
+    crate::trial::save(FILE, all.iter().map(|a| a.map(|n| n.to_string()).join(" ") + "\n").collect::<String>())?;
     println!("        領地多了一塊 {name}：{} 格，{:.2} 金幣", size(a), size(a) as f64 * PRICE);
     crate::trace::mark(&format!("畫了一塊領地，{:.2} 金幣", size(a) as f64 * PRICE));
     Ok(())

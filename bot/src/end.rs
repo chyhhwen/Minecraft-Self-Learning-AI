@@ -84,7 +84,7 @@ fn load() -> Vec<Throw> {
 }
 fn save(all: &[Throw]) {
     let text: String = all.iter().map(|t| format!("{:.3} {:.3} {:.6} {:.6}{}\n", t.at.0, t.at.1, t.way.0, t.way.1, if t.here { " here" } else { "" })).collect();
-    if let Err(e) = std::fs::write(FILE, text) { println!("        記不下來：{e}"); }
+    if let Err(e) = crate::trial::save(FILE, text) { println!("        記不下來：{e}"); }
 }
 
 /// 這趟進去以後要打龍，不只看一眼
@@ -110,8 +110,7 @@ pub async fn trip(bot: &Client, all: &[Option<BlockPos>], minutes: u64) -> Try {
     let fence = Fence { farms: crate::farm::load(), ..Default::default() };
     crate::build::go_out(bot, &fence).await?;
     find(bot, &fence, until).await?;
-    let frames = blaze::gate(bot, until).await?;
-    open(bot, &frames, until).await?;
+    enter(bot, until).await?;
     crate::will::mark("end");
     if fight { crate::dragon::slay(bot, until).await } else { peek(bot).await }
 }
@@ -277,6 +276,22 @@ async fn open(bot: &Client, first: &[BlockPos], until: Instant) -> Try {
     if bot.world_name().is_ok_and(|w| w == here) { return Err("跳不進傳送門".into()); }
     hell::arrive(bot).await
 }
+/// 人已經在要塞裡：找到傳送門、補滿、跳進去
+pub async fn enter(bot: &Client, until: Instant) -> Try { let frames = blaze::gate(bot, until).await?; open(bot, &frames, until).await }
+/// 傳送門的房間照遊戲的樣子：從哪格到哪格填什麼，後面的蓋掉前面的。角落在 0 0 0，走路的地板在 y 1，門口在北邊。測試用的
+pub fn room() -> Vec<([i32; 3], [i32; 3], &'static str)> {
+    let mut all = vec![
+        ([0, 0, 0], [10, 7, 15], "stone_bricks"), ([1, 1, 1], [9, 6, 14], "air"), ([4, 1, 0], [6, 3, 0], "air"),
+        ([1, 1, 1], [2, 1, 4], "stone_bricks"), ([8, 1, 1], [9, 1, 4], "stone_bricks"), ([1, 1, 1], [1, 1, 3], "lava"), ([9, 1, 1], [9, 1, 3], "lava"),
+        ([3, 1, 8], [7, 1, 12], "stone_bricks"), ([4, 1, 9], [6, 1, 11], "lava"),
+        ([4, 1, 5], [6, 1, 7], "stone_bricks"), ([4, 2, 6], [6, 2, 7], "stone_bricks"), ([4, 3, 7], [6, 3, 7], "stone_bricks"),
+    ];
+    for (y, z) in [(1, 4), (2, 5), (3, 6)] { all.push(([4, y, z], [6, y, z], "stone_brick_stairs[facing=south]")); }
+    all.push(([5, 3, 6], [5, 3, 6], "spawner"));
+    // 框要朝著中間，12 顆都放好才會開
+    for (a, b, k) in [([4, 3, 8], [6, 3, 8], "end_portal_frame[facing=south]"), ([4, 3, 12], [6, 3, 12], "end_portal_frame[facing=north]"), ([3, 3, 9], [3, 3, 11], "end_portal_frame[facing=east]"), ([7, 3, 9], [7, 3, 11], "end_portal_frame[facing=west]")] { all.push((a, b, k)); }
+    all
+}
 /// 在終界看一眼：有沒有龍、幾個水晶、有沒有別人。不走動，不看終界使者的眼睛
 async fn peek(bot: &Client) -> Try {
     println!("        到了 {}", bot.world_name()?.to_string());
@@ -339,22 +354,17 @@ mod tests {
         println!("最多丟 {most} 顆，最多走直線的 {longest:.2} 倍");
     }
 
-    /// 照遊戲的樣子排出傳送門的房間，角落在 0 30 0，走路的地板在 y 31
+    /// 傳送門的房間，角落在 0 30 0，走路的地板在 y 31
     fn room() -> HashMap<BlockPos, azalea::block::BlockState> {
-        use azalea::block::blocks;
+        use azalea::block::{blocks, properties::{FacingCardinal, StairShape, TopBottom}};
         let mut all = HashMap::new();
-        let mut fill = |a: [i32; 3], b: [i32; 3], s: azalea::block::BlockState| for x in a[0]..=b[0] { for y in a[1]..=b[1] { for z in a[2]..=b[2] { all.insert(BlockPos::new(x, y + 30, z), s); } } };
-        let (brick, lava, air) = (BlockKind::StoneBricks.into(), BlockKind::Lava.into(), BlockKind::Air.into());
-        fill([0, 0, 0], [10, 7, 15], brick);
-        fill([1, 1, 1], [9, 6, 14], air);
-        fill([4, 1, 0], [6, 3, 0], air); // 門口
-        fill([1, 1, 1], [2, 1, 4], brick); fill([8, 1, 1], [9, 1, 4], brick);
-        fill([1, 1, 1], [1, 1, 3], lava); fill([9, 1, 1], [9, 1, 3], lava);
-        fill([3, 1, 8], [7, 1, 12], brick); fill([4, 1, 9], [6, 1, 11], lava);
-        fill([4, 1, 5], [6, 1, 7], brick); fill([4, 2, 6], [6, 2, 7], brick); fill([4, 3, 7], [6, 3, 7], brick);
-        for (y, z) in [(1, 4), (2, 5), (3, 6)] { fill([4, y, z], [6, y, z], blocks::StoneBrickStairs { facing: azalea::block::properties::FacingCardinal::South, half: azalea::block::properties::TopBottom::Bottom, shape: azalea::block::properties::StairShape::Straight, waterlogged: false }.into()); }
-        fill([5, 3, 6], [5, 3, 6], BlockKind::Spawner.into());
-        for n in 0..3 { for (x, z) in [(4 + n, 8), (4 + n, 12), (3, 9 + n), (7, 9 + n)] { fill([x, 3, z], [x, 3, z], BlockKind::EndPortalFrame.into()); } }
+        for (a, b, k) in super::room() {
+            let s = match k.split('[').next().unwrap() {
+                "stone_brick_stairs" => blocks::StoneBrickStairs { facing: FacingCardinal::South, half: TopBottom::Bottom, shape: StairShape::Straight, waterlogged: false }.into(),
+                k => format!("minecraft:{k}").parse::<BlockKind>().unwrap().into(),
+            };
+            for x in a[0]..=b[0] { for y in a[1]..=b[1] { for z in a[2]..=b[2] { all.insert(BlockPos::new(x, y + 30, z), s); } } }
+        }
         all
     }
     fn put(room: &HashMap<BlockPos, azalea::block::BlockState>) -> (azalea::world::PartialChunkStorage, azalea::world::ChunkStorage) {

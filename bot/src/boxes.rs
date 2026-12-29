@@ -58,6 +58,7 @@ async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::Cont
 
 /// 把用不到的分類放好
 pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    mood::topic("整理箱子", 0);
     let need = build::missing(bot);
     // 蓋房子要的多留一點，但不能塞滿背包。真的發生過：橡木佔了 9 格，做好的鑽石鎬沒地方放
     put(bot, all, |k| if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) }).await
@@ -68,7 +69,7 @@ fn needed(k: ItemKind) -> usize {
     let s = name(k);
     if k == ItemKind::StonePickaxe { return crate::manor::PICKS; }
     let tool = ["_sword", "_axe", "_pickaxe", "_shovel", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e));
-    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
+    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "stick", "golden_apple", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
 }
 /// 只留去地底挖石頭要用的，其他全部分類放好。真的發生過：36 格每種留一格就滿了，挖到 y 42 就回來
 pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed).await }
@@ -105,7 +106,7 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
         let menu = chest.menu()?;
         let stay: Vec<usize> = mine.iter().copied().filter(|&i| menu.slot(first + i).is_some_and(|s| s.is_present())).collect();
         let now = home::listed(&menu.slots()[..size]);
-        std::fs::write(file(b), &now)?;
+        crate::trial::save(file(b), &now)?;
         println!("        {}箱放了 {} 格，裡面：{}", KINDS[n], mine.len() - stay.len(), now.trim_end().replace('\n', "、"));
         if !stay.is_empty() { println!("        {}箱滿了，還有 {} 格放不下", KINDS[n], stay.len()); }
         chest.close();
@@ -135,7 +136,7 @@ pub async fn some(bot: &Client, all: &[Option<BlockPos>], what: &str, mut most: 
         let size = menu.slots().len() - 36;
         for i in 0..size { if most > 0 && menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k) { chest.shift_click(i); most -= 1; bot.wait_ticks(3).await; } }
         bot.wait_ticks(10).await;
-        std::fs::write(file(n), home::listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
+        crate::trial::save(file(n), home::listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
         chest.close();
         bot.wait_ticks(10).await;
     }
@@ -162,7 +163,7 @@ pub async fn get(bot: &Client, all: &[Option<BlockPos>], want: &crate::stock::Pi
             bot.wait_ticks(3).await;
         }
         bot.wait_ticks(10).await;
-        std::fs::write(file(n), home::listed(&chest.menu()?.slots()[..size]))?;
+        crate::trial::save(file(n), home::listed(&chest.menu()?.slots()[..size]))?;
         chest.close();
         bot.wait_ticks(10).await;
     }
@@ -182,7 +183,7 @@ mod tests {
         assert!(36 - kept.len() >= 18, "{kept:?}");
         for k in [StonePickaxe, DiamondSword, Mace, Bread, IronIngot, Diamond, Cobblestone, WaterBucket] { assert!(kept.contains(&k), "{k:?}"); }
         for k in [Bucket, Shield, IronHelmet, DiamondChestplate, IronLeggings, IronBoots, StoneShovel] { assert_eq!(needed(k), 1, "裝備和鏟子不能收走：{k:?}"); }
-        assert_eq!(kept.iter().filter(|k| **k == StonePickaxe).count(), 4);
+        assert_eq!(kept.iter().filter(|k| **k == StonePickaxe).count(), crate::manor::PICKS);
     }
     #[test]
     fn sorts_things() {

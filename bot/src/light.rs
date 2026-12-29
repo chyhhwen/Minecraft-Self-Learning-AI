@@ -17,7 +17,7 @@ fn parse(line: &str) -> Option<BlockPos> {
 }
 pub fn save(lit: &HashSet<BlockPos>) {
     let text: String = lit.iter().map(|p| format!("{} {} {}\n", p.x, p.y, p.z)).collect();
-    if let Err(e) = std::fs::write(FILE, text) { println!("        火把的位置存不起來：{e}"); }
+    if let Err(e) = crate::trial::save(FILE, text) { println!("        火把的位置存不起來：{e}"); }
 }
 
 fn shines(s: BlockState) -> bool {

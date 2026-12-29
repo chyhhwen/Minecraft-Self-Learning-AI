@@ -74,8 +74,8 @@ pub async fn pack(bot: &Client) -> Try<Option<(&'static str, Potion)>> {
     Ok(Some((k, p)))
 }
 /// 站在釀造台前面：三瓶水變成粗製的，再加 k 變成 want。中間等 40 秒
-pub async fn brew(bot: &Client, k: &str, want: Potion) -> Try {
-    let at = stand(bot).ok_or("沒有釀造台")?;
+async fn brew(bot: &Client, k: &str, want: Potion) -> Try { brew_at(bot, stand(bot).ok_or("沒有釀造台")?, k, want).await }
+pub async fn brew_at(bot: &Client, at: BlockPos, k: &str, want: Potion) -> Try {
     let open = act::unbox(bot, at).await?;
     if open.kind()? != Some(MenuKind::BrewingStand) { open.close(); return Err("打開的不是釀造台".into()); }
     let did = async {

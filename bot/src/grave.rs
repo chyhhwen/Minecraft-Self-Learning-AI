@@ -11,7 +11,7 @@ struct Graves { died: u32, owed: u32, tries: u32 }
 impl Graves {
     fn parse(s: &str) -> Graves { let n: Vec<u32> = s.split_whitespace().filter_map(|n| n.parse().ok()).collect(); match n[..] { [died, owed, tries] => Graves { died, owed, tries }, _ => Graves::default() } }
     fn load() -> Graves { Graves::parse(&std::fs::read_to_string(FILE).unwrap_or_default()) }
-    fn save(self) { if let Err(e) = std::fs::write(FILE, format!("{} {} {}\n", self.died, self.owed, self.tries)) { println!("        墓碑記不下來：{e}"); } }
+    fn save(self) { if let Err(e) = crate::trial::save(FILE, format!("{} {} {}\n", self.died, self.owed, self.tries)) { println!("        墓碑記不下來：{e}"); } }
     fn die(self) -> Graves { Graves { died: self.died + 1, owed: self.owed + 1, tries: 0 } }
     /// 去拿了一次。got 是拿到了，沒有墓碑是 None
     fn tried(self, got: Option<bool>) -> Graves {

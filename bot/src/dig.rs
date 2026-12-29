@@ -29,16 +29,18 @@ const LIDS: i32 = 4;
 /// 連續幾次沒做成就不挖了
 const FAILS: u32 = 6;
 
-/// 挖石頭在哪一層：y 0 以下是深板岩，以上是石頭
-const LAYERS: [(ItemKind, i32); 2] = [(ItemKind::CobbledDeepslate, -20), (ItemKind::Cobblestone, 24)];
+/// 挖石頭在哪一層：y 0 以下是深板岩，以上是石頭。金礦在 y -16 最多，地獄的遠古遺骸在 y 15 附近最多
+const LAYERS: [(ItemKind, i32); 4] = [(ItemKind::CobbledDeepslate, -20), (ItemKind::Cobblestone, 24), (ItemKind::RawGold, -16), (ItemKind::AncientDebris, 15)];
 /// 正在挖蓋東西的石頭：只用石鎬和鐵鎬，鑽石鎬留著挖黑曜石
 pub static PLAIN: AtomicBool = AtomicBool::new(false);
 /// 身上有鐵鎬或鑽石鎬。沒有的話，鑽石和金礦挖了什麼都不會掉，先留著
 static FINE: AtomicBool = AtomicBool::new(false);
+/// 身上有鑽石鎬，挖得動遠古遺骸
+static HARD: AtomicBool = AtomicBool::new(false);
 /// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬
 fn gem(k: BlockKind) -> bool {
     use BlockKind::*;
-    matches!(k, LapisOre | DeepslateLapisOre) || FINE.load(Relaxed) && matches!(k, DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre)
+    matches!(k, LapisOre | DeepslateLapisOre) || k == AncientDebris && HARD.load(Relaxed) || FINE.load(Relaxed) && matches!(k, DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre)
 }
 
 /// 聽得到的岩漿裡最近的一池，和聽到幾格。bad 是去過不行的
@@ -140,6 +142,7 @@ impl Trip {
         let (me, had) = (see::block_at(bot.position()?), have()?);
         if had >= want { return Ok(false); }
         self.need = want - had;
+        crate::mood::topic(match what { ItemKind::RawGold => "挖金子", ItemKind::AncientDebris => "挖遺骸", ItemKind::Obsidian => "做黑曜石", _ => "挖石頭" }, self.need.max(0) as usize);
         // 一池挖完了，附近還有以前沒挖完的就先回去
         if self.pool.is_none() && self.rock.is_none() && let Some(p) = nether::known(me, &self.bad) { println!("        回去挖 {} {} {} 那一池", p.x, p.y, p.z); self.pool = Some(p); self.rest.1.clear(); }
         let knew = self.pool;
@@ -149,7 +152,7 @@ impl Trip {
         if self.rock.is_some() {
             if act::full(bot)? { act::tidy(bot, self.way, me).await?; }
             if act::full(bot)? { return Err("背包滿了".into()); }
-            if act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into())? == 0 { return Err("鎬用完了".into()); }
+            crate::trek::picks(bot, me).await?;
         }
         let next = {
             let world = bot.world()?;
@@ -178,7 +181,9 @@ impl Trip {
                 let to = leg.last().map_or(me, |m| m.to);
                 println!("        在 {} {} {}，挖到 {} {} {}", me.x, me.y, me.z, to.x, to.y, to.z);
                 PLAIN.store(self.rock.is_some(), Relaxed);
-                FINE.store(act::count(bot, &vec![ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].into())? > 0, Relaxed);
+                let hard = act::count(bot, &vec![ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe].into())? > 0;
+                HARD.store(hard, Relaxed);
+                FINE.store(hard || act::count(bot, &vec![ItemKind::IronPickaxe].into())? > 0, Relaxed);
                 let wide = self.rock.map(|_| &mut self.dug);
                 let did = tokio::select! { d = bore(bot, &path, wide) => d, d = alarm(bot) => d };
                 PLAIN.store(false, Relaxed);
@@ -195,6 +200,25 @@ impl Trip {
         if scary(&e) { hide(bot).await?; }
         if self.fails >= FAILS { Err(format!("連續 {FAILS} 次沒做成").into()) } else { Ok(true) }
     }
+}
+/// 在地獄從門旁邊往下挖到 y 15，再往前挖遠古遺骸，挖到身上有 want 塊或時間到。
+/// 不透視：隧道牆上露出來的才挖。用石鎬開路，鑽石鎬只挖遺骸
+pub async fn debris(bot: &Client, want: i32, minutes: u64) -> Try {
+    let what = || act::count(bot, &vec![ItemKind::AncientDebris].into());
+    let (begin, fence) = (std::time::Instant::now(), Fence::default());
+    let mut trip = Trip::quarry(crate::TICKS.load(Relaxed), see::block_at(bot.position()?), (crate::TICKS.load(Relaxed) % 4) as usize, ItemKind::AncientDebris);
+    let did = loop {
+        if bot.health()? <= 0. { return Err("死在地獄裡了".into()); }
+        if begin.elapsed().as_secs() > minutes * 60 { break "時間到了".to_string(); }
+        if !act::has_food(bot) { break "沒東西吃了".into(); }
+        if bot.hunger()?.food <= 14 { act::eat(bot).await?; }
+        match tokio::time::timeout(std::time::Duration::from_secs(300), trip.step(bot, &fence, want)).await { Ok(Ok(true)) => {} Ok(Ok(false)) => break "挖夠了".into(), Ok(Err(e)) => break e.to_string(), Err(_) => break "這一段做太久".into() }
+    };
+    act::press(bot, (None, false));
+    let got = what()?;
+    println!("        挖了 {} 分鐘，拿到 {got} 塊遠古遺骸：{did}", begin.elapsed().as_secs() / 60);
+    crate::trace::mark(&format!("地獄：{} 秒，{got} 塊遠古遺骸，{did}", begin.elapsed().as_secs()));
+    if got > 0 { Ok(()) } else { Err(did.into()) }
 }
 /// 是因為有怪物或受傷才停的，不是做不到
 pub fn scary(e: &Box<dyn std::error::Error + Send + Sync>) -> bool { [act::DISTURBED, nether::WOUNDED].contains(&&*e.to_string()) }
@@ -252,7 +276,7 @@ fn vein(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, dug: &HashSet
 fn sides(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, from: BlockPos, to: BlockPos, rest: &[Move], dug: &HashSet<BlockPos>) -> Vec<BlockPos> {
     let d = to - from;
     if d.y != 0 { return vec![]; }
-    let ore = |s: BlockState| { let k = BlockKind::from(s); matches!(k, BlockKind::Stone | BlockKind::Deepslate | BlockKind::Andesite | BlockKind::Tuff) || gem(k) || k.to_str().ends_with("_ore") && !k.to_str().contains("diamond") && !k.to_str().contains("gold") || crate::coin::prey(k) };
+    let ore = |s: BlockState| { let k = BlockKind::from(s); matches!(k, BlockKind::Stone | BlockKind::Deepslate | BlockKind::Andesite | BlockKind::Tuff | BlockKind::Netherrack | BlockKind::Basalt | BlockKind::Blackstone) || gem(k) || k.to_str().ends_with("_ore") && !k.to_str().contains("diamond") && !k.to_str().contains("gold") || crate::coin::prey(k) };
     [(d.z, 1, d.x), (-d.z, 1, -d.x), (d.z, 0, d.x), (-d.z, 0, -d.x), (0, 2, 0)].map(|(x, y, z)| to + BlockPos::new(x, y, z)).into_iter().filter(|&p| {
         at(p).is_some_and(ore) && !rest.iter().any(|m| m.to.down(1) == p) && go::clear(at, from_ref(&p), |_| false).is_some() && !nether::beside(at, p)
             && [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)].iter().all(|q| dug.contains(q) || at(*q).is_some_and(|s| see::solid(s).is_some()))
@@ -362,7 +386,7 @@ mod tests {
         let mut r = Rock { base, put: HashMap::new() };
         let (mut me, mut told) = (top, Told::default());
         let dry = |r: &Rock, p: BlockPos| for q in [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)] { assert!(r.at(q).is_some_and(|s| azalea::block::fluid_state::FluidState::from(s).kind == azalea::block::fluid_state::FluidKind::Empty), "{p:?} 旁邊有水或岩漿"); };
-        let drops = |s: BlockState| match s.into() { BlockKind::Deepslate => Some(ItemKind::CobbledDeepslate), BlockKind::Stone => Some(ItemKind::Cobblestone), _ => None };
+        let drops = |s: BlockState| match s.into() { BlockKind::Deepslate => Some(ItemKind::CobbledDeepslate), BlockKind::Stone => Some(ItemKind::Cobblestone), BlockKind::GoldOre | BlockKind::DeepslateGoldOre => Some(ItemKind::RawGold), BlockKind::AncientDebris => Some(ItemKind::AncientDebris), _ => None };
         for n in 1..=2 + LIDS { me = top.down(n); r.set(me, BlockKind::Air); told.ticks += 16; }
         for n in 1..=LIDS { r.set(top.down(n), BlockKind::Stone); told.ticks += 8; }
         while !t.late(told.ticks as u32) {
@@ -448,13 +472,58 @@ mod tests {
     /// 挖一趟石頭：到那一層往前挖，連左右和頭上一起，繞開洞穴，每一塊旁邊都沒有岩漿
     #[test]
     fn hauls_stone() {
-        for (rock, level) in LAYERS { for way in 0..4 {
+        for (rock, level) in LAYERS.into_iter().take(2) { for way in 0..4 {
             let told = haul(&plain, BlockPos::new(0, 64, 0), Trip::quarry(0, BlockPos::new(0, 64, 0), way, rock), 640);
             assert!(told.got >= 640 && told.mouths <= 1, "{told:?}"); // 石頭那層下面剛好是大洞，會碰破一格，馬上補
             assert_eq!(told.deep, level.min(0));
             assert!(told.got > told.along * 5, "一格路要挖到五塊以上：{told:?}");
             println!("{rock:?} 往 {way}：{} 塊，走 {} 格，{} 分鐘", told.got, told.along, told.ticks / 1200);
         } }
+    }
+    /// 固定的亂數：同一個地方每次都一樣
+    fn dice(x: i32, z: i32, k: i32) -> f64 {
+        let mut h = (x as i64 * 341873128712 + z as i64 * 132897987541 + k as i64 * 42317861) as u64;
+        for _ in 0..3 { h ^= h >> 33; h = h.wrapping_mul(0xff51afd7ed558ccd); }
+        (h >> 11) as f64 / (1u64 << 53) as f64
+    }
+    /// 照原版排金礦：y -64 到 32，-16 最多，一個區塊 4 團，一團最多 9 塊
+    fn golden(p: BlockPos) -> Option<BlockState> {
+        if p.y < 60 { for a in -1..=0 { for b in -1..=0 {
+            let (cx, cz) = ((p.x >> 4) + a, (p.z >> 4) + b);
+            for n in 0..4 {
+                let r = |k| dice(cx, cz, n * 8 + k);
+                let at = BlockPos::new(cx * 16 + (r(0) * 16.) as i32, -64 + ((r(1) + r(2)) * 48.) as i32, cz * 16 + (r(3) * 16.) as i32);
+                let d = p - at;
+                if (0..3).contains(&d.x) && (0..2).contains(&d.y) && (0..2).contains(&d.z) && r(4 + (d.x & 1)) < 0.6 { return Some(if p.y < 0 { BlockKind::DeepslateGoldOre } else { BlockKind::GoldOre }.into()); }
+            }
+        } } }
+        plain(p)
+    }
+    /// 照原版排地獄：全是地獄岩，y 31 以下的大洞裡是岩漿，另外到處有單格的岩漿；遠古遺骸一個區塊一團 3 塊（y 8 到 24，16 最多）、一團 2 塊（y 8 到 119）
+    fn hellish(p: BlockPos) -> Option<BlockState> {
+        if !(1..127).contains(&p.y) { return Some(BlockKind::Bedrock.into()); }
+        if p.y >= 64 { return Some(BlockState::AIR); }
+        for a in -1..=0 { for b in -1..=0 {
+            let (cx, cz) = ((p.x >> 4) + a, (p.z >> 4) + b);
+            let r = |k| dice(cx, cz, 100 + k);
+            let spots = [(BlockPos::new((r(0) * 16.) as i32, 8 + ((r(1) + r(2)) * 8.) as i32, (r(3) * 16.) as i32), 3), (BlockPos::new((r(4) * 16.) as i32, 8 + (r(5) * 111.) as i32, (r(6) * 16.) as i32), 2)];
+            for (s, n) in spots { let d = p - BlockPos::new(cx * 16, 0, cz * 16) - s; if (0..n).contains(&d.x) && d.y == 0 && d.z == 0 { return Some(BlockKind::AncientDebris.into()); } }
+        } }
+        let sea = (p.x + 40).rem_euclid(96) < 40 && (p.z + 60).rem_euclid(110) < 40 && (26..32).contains(&p.y);
+        Some(if sea || dice(p.x, p.z, 1000 + p.y) < 0.0015 { BlockKind::Lava } else { BlockKind::Netherrack }.into())
+    }
+    /// 真的發生過：金礦當成挖不動的牆，所以從來沒有金子。照原版的礦排，一趟 20 分鐘挖得到幾個；
+    /// 每一步旁邊都沒有岩漿（檢查寫在 haul 裡）
+    #[test]
+    fn finds_gold_and_ancient_debris() {
+        (FINE.store(true, Relaxed), HARD.store(true, Relaxed));
+        for (what, world, top, least) in [(ItemKind::RawGold, &golden as &(dyn Fn(BlockPos) -> Option<BlockState> + Sync), 64, 8), (ItemKind::AncientDebris, &hellish, 64, 1)] {
+            let all = act::tests::share(16, |n| { let at = BlockPos::new(100 + n as i32 / 4 * 150, top, 100); haul(world, at, Trip::quarry(0, at, n % 4, what), 64) });
+            let mut got: Vec<i32> = all.iter().map(|t| t.got).collect();
+            got.sort();
+            println!("{what:?}：16 趟各 {got:?} 個，平均 {:.1} 個、{} 分鐘、挖 {} 塊", got.iter().sum::<i32>() as f64 / 16., all.iter().map(|t| t.ticks).sum::<i32>() / 16 / 1200, all.iter().map(|t| t.stone).sum::<i32>() / 16);
+            assert!(got[8] >= least, "{got:?}");
+        }
     }
     /// 缺錢的時候碰到一團花崗岩，會停下來多挖；不缺就照樣往前
     #[test]

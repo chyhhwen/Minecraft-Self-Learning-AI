@@ -1,7 +1,7 @@
 //! 她自己決定要不要出遠門：進地獄看一眼、拿烈焰棒、拿終界珍珠、找終界傳送門、打終界龍。
 //! 什麼時候去是 AI 選的：她選了「探險」，這裡看現在該去哪裡，都不用去就照常在附近探險。
 //! 去過的時間和結果記在 runs/will.txt。哪一種不想讓她自己去，從 wants 刪掉那一行就好，用 menu 還是叫得動
-use crate::{act::{self, Try}, blaze::Goal, boxes, build, dragon, end, hell, home, nether, stock};
+use crate::{act::{self, Try}, blaze::{self, Goal}, boxes, build, dragon, end, hell, home, nether, stock};
 use azalea::prelude::*;
 use azalea::registry::builtin::{BlockKind, ItemKind};
 use std::sync::atomic::Ordering::Relaxed;
@@ -11,16 +11,18 @@ const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/will.txt");
 /// 成功以後隔幾秒再去；失敗一次隔這麼久，連續失敗每次加倍，最多 LONG
 const REST: u64 = 1800;
 const LONG: u64 = 4 * 3600;
+/// 一趟多看這麼多區塊就算有進展，大約是走 200 格
+const NEW: usize = 80;
 /// 終界之眼要備幾顆的材料：12 個框，路上再丟壞幾顆。傳送門開過以後會一直開著，只要 3 顆防身
 const EYES: (i32, i32) = (16, 3);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Trip { Look, Rods, Pearls, Gate, Dragon }
+pub enum Trip { Look, Debris, Loot, Rods, Pearls, Gate, Dragon }
 use Trip::*;
 impl Trip {
     /// 記在檔案裡的名字、畫面上寫什麼、最多去幾分鐘
     fn info(self) -> (&'static str, &'static str, u64) {
-        match self { Look => ("peek", "進地獄看一眼", 2), Rods => ("rods", "去地獄找堡壘", 15), Pearls => ("pearls", "去地獄找終界珍珠", 15), Gate => ("end", "找終界傳送門", 90), Dragon => ("dragon", "去打終界龍", 120) }
+        match self { Look => ("peek", "進地獄看一眼", 2), Debris => ("debris", "去地獄挖遠古遺骸", 20), Loot => ("loot", "去堡壘遺跡找升級模板", 60), Rods => ("rods", "去地獄找堡壘", 60), Pearls => ("pearls", "去地獄找終界珍珠", 60), Gate => ("end", "找終界傳送門", 90), Dragon => ("dragon", "去打終界龍", 120) }
     }
     pub fn label(self) -> &'static str { self.info().1 }
 }
@@ -30,15 +32,19 @@ impl Trip {
 struct Know {
     /** 地獄門蓋好了 */ gate: bool, /** 進過地獄 */ been: bool, /** 進過終界 */ end: bool, /** 龍已經倒了 */ won: bool,
     eyes: i32, /** 烈焰粉，一根烈焰棒算兩個 */ power: i32, pearls: i32,
-    /** 有弓，箭也夠打龍 */ armed: bool, /** 吃的和搭橋的方塊夠 */ packed: bool,
+    /** 有弓，箭也夠打龍 */ armed: bool, /** 吃的和搭橋的方塊夠 */ packed: bool, /** 有鑽石鎬，還缺遠古遺骸 */ debris: bool, /** 有鑽石裝，還沒有升級模板 */ loot: bool,
 }
 /// 現在有理由去的，先去的在前
 fn wants(k: &Know) -> Vec<Trip> {
-    if !k.packed || k.won { return vec![]; }
+    if !k.packed { return vec![]; }
+    let (dig, loot) = (k.gate && k.been && k.debris, k.gate && k.been && k.loot);
+    if k.won { return [(Debris, dig), (Loot, loot)].into_iter().filter(|a| a.1).map(|a| a.0).collect(); }
     let need = if k.end { EYES.1 } else { EYES.0 };
     let (rods, pearls) = (k.eyes + k.power >= need, k.eyes + k.pearls >= need);
     [
         (Look, k.gate && !k.been),
+        (Debris, dig),
+        (Loot, loot),
         (Rods, k.gate && k.been && !rods),
         (Pearls, k.gate && k.been && !pearls),
         (Dragon, rods && pearls && k.eyes + k.power.min(k.pearls) >= need && k.armed),
@@ -57,7 +63,7 @@ impl Past {
         p
     }
     fn text(&self) -> String { self.did.iter().map(|d| format!("{d}\n")).chain(self.rest.iter().map(|(k, t, n)| format!("{k} {t} {n}\n"))).collect() }
-    fn save(&self) { if let Err(e) = std::fs::write(FILE, self.text()) { println!("        記不下來：{e}"); } }
+    fn save(&self) { if let Err(e) = crate::trial::save(FILE, self.text()) { println!("        記不下來：{e}"); } }
     fn due(&self, t: Trip, now: u64) -> bool { self.rest.iter().find(|r| r.0 == t.info().0).is_none_or(|r| now >= r.1) }
     /// 記下這趟的結果
     fn went(&mut self, t: Trip, ok: bool, now: u64) {
@@ -78,6 +84,7 @@ fn know(bot: &Client) -> azalea::Result<Know> {
         gate: build::portal().is_some(), been: hell::gate().is_some(), end: done("end"), won: done("won"),
         eyes: of("ender_eye"), power: of("blaze_rod") * 2 + of("blaze_powder"), pearls: of("ender_pearl"),
         armed: of("bow") > 0 && act::count(bot, &vec![ItemKind::Arrow, ItemKind::SpectralArrow].into())? + boxes::holds("arrow") >= dragon::ARROWS,
+        debris: crate::smith::wants(bot)? > 0, loot: crate::smith::seeks(bot)?,
         packed: act::count(bot, &act::food())? + boxes::holds("bread") >= 16 && ["dirt", "cobblestone", "netherrack", "cobbled_deepslate"].map(of).iter().sum::<i32>() >= 120,
     })
 }
@@ -94,15 +101,20 @@ pub async fn go(bot: &Client, t: Trip) -> Try {
     let mut dead = past.clone();
     dead.went(t, false, now());
     dead.save();
+    let looked = || match t { Rods => blaze::looked(Goal::Rods), Pearls => blaze::looked(Goal::Pearls), Loot => blaze::looked(Goal::Loot), _ => 0 };
+    let before = looked();
     let did = async {
         // 門熄了就再點著
-        if matches!(t, Look | Rods | Pearls) && let Some(p) = build::portal() && BlockKind::from(act::block(bot, p)?) != BlockKind::NetherPortal { nether::kindle(bot).await?; println!("        傳送門點著了"); }
+        if matches!(t, Look | Debris | Loot | Rods | Pearls) && let Some(p) = build::portal() && BlockKind::from(act::block(bot, p)?) != BlockKind::NetherPortal { nether::kindle(bot).await?; println!("        傳送門點著了"); }
         end::FIGHT.store(t == Dragon, Relaxed);
-        hell::trip(bot, match t { Look => None, Rods => Some((Goal::Rods, t.info().2)), Pearls => Some((Goal::Pearls, t.info().2)), Gate | Dragon => Some((Goal::Gate, t.info().2)) }).await
+        hell::trip(bot, match t { Look => None, Debris => Some((Goal::Debris, t.info().2)), Loot => Some((Goal::Loot, t.info().2)), Rods => Some((Goal::Rods, t.info().2)), Pearls => Some((Goal::Pearls, t.info().2)), Gate | Dragon => Some((Goal::Gate, t.info().2)) }).await
     }.await;
     // 路上可能記了大事，重新讀
     past.did = Past::load().did;
-    past.went(t, did.is_ok(), now());
+    // 沒拿到，但是看了很多新的地方、活著回來，就不算失敗，半小時後接著找
+    let new = looked().saturating_sub(before);
+    if new >= NEW { println!("        多看了 {new} 個區塊，下次接著找"); }
+    past.went(t, did.is_ok() || new >= NEW && bot.health()? > 0., now());
     past.save();
     if let Some(r) = past.rest.last() { println!("        下次最快 {} 分鐘後再去", r.1.saturating_sub(now()) / 60); }
     did
@@ -128,6 +140,12 @@ mod tests {
         assert_eq!(wants(&k), [Gate]);
         assert_eq!(wants(&Know { armed: true, ..k }), [Dragon]);
         assert_eq!(wants(&Know { packed: false, ..k }), [], "吃的和方塊不夠就不去");
+        // 缺遺骸就先去挖，在休息的話才輪到下一個；龍倒了也還是會去
+        assert_eq!(wants(&Know { debris: true, been: true, gate: true, packed: true, ..Default::default() })[0], Debris);
+        assert_eq!(wants(&Know { debris: true, won: true, ..k }), [Debris]);
+        assert_eq!(wants(&Know { debris: true, loot: true, won: true, ..k }), [Debris, Loot]);
+        assert_eq!(wants(&Know { loot: true, been: true, gate: true, packed: true, ..Default::default() }), [Loot, Rods, Pearls], "沒有模板就去找");
+        assert_eq!(wants(&Know { debris: true, been: false, ..k })[0], Look, "還沒進過地獄先看一眼");
         // 進過終界，眼睛都放在框裡了：沒有弓就等，有弓只要再湊 3 顆
         k = Know { end: true, power: 2, pearls: 3, ..k };
         assert_eq!(wants(&k), [Rods]);
@@ -156,6 +174,6 @@ mod tests {
         assert_eq!(p.rest, [("rods".to_string(), 1000 + REST, 0)]);
         p.did.push("end".into());
         assert_eq!(Past::read(&p.text()), p);
-        assert_eq!([Look, Rods, Pearls, Gate, Dragon].map(|t| t.info().0), ["peek", "rods", "pearls", "end", "dragon"]);
+        assert_eq!([Look, Debris, Loot, Rods, Pearls, Gate, Dragon].map(|t| t.info().0), ["peek", "debris", "loot", "rods", "pearls", "end", "dragon"]);
     }
 }

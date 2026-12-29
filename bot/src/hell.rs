@@ -31,13 +31,13 @@ pub async fn redeem(bot: &Client) -> Try {
         let got = k.parse::<ItemKind>().is_ok_and(|i| act::count(bot, &vec![i].into()).is_ok_and(|n| n > 0));
         if did.is_err() || !got { println!("        {k} 沒拿回來：{}", did.map_or_else(|e| e.to_string(), |_| "背包滿了或箱子裡沒有".into())); if boxes::holds(&k) > 0 || k == "mace" { lost.push(format!("{k} {n}\n")); } }
     }
-    if lost.is_empty() { std::fs::remove_file(STASH)?; } else { std::fs::write(STASH, lost.concat())?; }
+    if lost.is_empty() { crate::trial::remove(STASH)?; } else { crate::trial::save(STASH, lost.concat())?; }
     Ok(())
 }
 /// 還有東西寄放在家裡沒拿回來
 pub fn owed() -> bool { !stashed(&std::fs::read_to_string(STASH).unwrap_or_default()).is_empty() }
 /// 死在地獄很難撿回來，這些先放在家裡
-const DEAR: [ItemKind; 5] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::DiamondPickaxe, ItemKind::DiamondSword, ItemKind::Mace];
+const DEAR: [ItemKind; 8] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe, ItemKind::DiamondSword, ItemKind::NetheriteSword, ItemKind::NetheriteIngot, ItemKind::Mace];
 /// 怪物來到幾格內就不看了
 const NEAR: f64 = 12.;
 
@@ -55,23 +55,27 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     act::wear(bot, see::block_at(bot.position()?)).await?;
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
     // 石鎬不夠就先做滿。真的發生過：箱子裡沒有石鎬，以為會自己做，結果第一趟只帶了 3 把，後來剩 1 把就去不成
-    if find.is_some_and(|f| f.0 != Goal::Gate) && let Err(e) = crate::manor::craft(bot, &[("stone_pickaxe".to_string(), blaze::PICKS)].into()).await { println!("        石鎬沒做成：{e}"); }
+    if find.is_some_and(|f| f.0 != Goal::Gate) && let Err(e) = crate::manor::craft(bot, &[("stone_pickaxe".to_string(), blaze::PICKS), ("stick".to_string(), crate::trek::STICKS), ("crafting_table".to_string(), 1)].into()).await { println!("        石鎬沒做成：{e}"); }
     // 穿一件金的，豬布林就不會打人。放在記清單以前，換下來的靴子才會收進箱子
     if find.is_none_or(|f| f.0 != Goal::Gate) && let Err(e) = gild(bot, &all).await { println!("        沒有金裝可以穿：{e}"); }
+    // 鑽石劍和狼牙棒留在家裡，所以要帶一把鐵劍去，箱子裡沒有就做一把
+    if find.is_some() && act::count(bot, &vec![ItemKind::IronSword].into())? == 0 && let Err(e) = crate::manor::craft(bot, &[("iron_sword".to_string(), 1)].into()).await { println!("        鐵劍沒做成：{e}"); }
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
-    let mut kinds: Vec<ItemKind> = DEAR.into();
+    let mut kinds: Vec<ItemKind> = DEAR.into_iter().filter(|&k| find.is_none_or(|f| !blaze::kit(k, f.0))).collect();
+    let dear = kinds.clone();
     // 去久一點的話只帶用得到的，死了才不會全部掉在那裡
     if let Some((goal, _)) = find { for s in &menu.slots()[menu.player_slots_range()] { if s.is_present() && !blaze::kit(s.kind(), goal) && !kinds.contains(&s.kind()) { kinds.push(s.kind()); } } }
     let had: Vec<(ItemKind, usize)> = kinds.iter().map(|&k| (k, menu.player_slots_range().filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k)).count())).filter(|a| a.1 > 0).collect();
     // 先記下來，中途斷線或死了，下次回家才知道要拿什麼
-    std::fs::write(STASH, had.iter().map(|(k, n)| format!("{} {n}\n", boxes::name(*k))).collect::<String>())?;
+    crate::trial::save(STASH, had.iter().map(|(k, n)| format!("{} {n}\n", boxes::name(*k))).collect::<String>())?;
     boxes::stow(bot, &all, &kinds).await?;
     let mut did = Err("捨不得的東西箱子放不下，不去了".into());
-    if act::count(bot, &DEAR.to_vec().into())? == 0 {
+    if act::count(bot, &dear.into())? == 0 {
         did = match find {
             None => peek(bot, None).await,
             Some((Goal::Gate, m)) => async { pack(bot, &all).await?; quiver(bot, &all).await?; crate::end::trip(bot, &all, m).await }.await,
+            Some((Goal::Loot, _)) if !act::gilded(bot)? => Err("沒有金裝可以穿，豬布林會打人，不去堡壘遺跡".into()),
             Some(_) => async { pack(bot, &all).await?; blaze::ready(bot)?; peek(bot, find).await }.await,
         };
     }
@@ -117,7 +121,9 @@ async fn gild(bot: &Client, all: &[Option<BlockPos>]) -> Try {
 const FILL: i32 = 192;
 /// 去終界要帶弓和兩組箭，箱子裡有就拿
 async fn quiver(bot: &Client, all: &[Option<BlockPos>]) -> Try {
-    for (k, want) in [("bow", 1), ("arrow", 128)] {
+    let own = act::count(bot, &vec![ItemKind::Bow, ItemKind::Crossbow].into())?;
+    let gun = if own == 0 && boxes::holds("bow") == 0 { "crossbow" } else { "bow" };
+    for (k, want) in [(gun, if own > 0 { 0 } else { 1 }), ("arrow", 128)] {
         let lack = (want - act::count(bot, &vec![k.parse::<ItemKind>().map_err(|_| "沒有這種東西")?].into())?).min(boxes::holds(k));
         if lack > 0 { boxes::some(bot, all, k, (lack as usize).div_ceil(64)).await?; }
     }
@@ -125,7 +131,7 @@ async fn quiver(bot: &Client, all: &[Option<BlockPos>]) -> Try {
 }
 /// 從箱子補滿搭橋的、吃的和鎬
 async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
-    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, blaze::PICKS, 1), (ItemKind::Bread, 32, 64)] {
+    for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 128, 64), (ItemKind::StonePickaxe, blaze::PICKS, 1), (ItemKind::Bread, 32, 64)] {
         let lack = want - act::count(bot, &vec![k].into())?;
         let name = boxes::name(k);
         if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(slot)).await?; }
@@ -154,7 +160,7 @@ async fn peek(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     if let Err(e) = report(bot) { println!("        看不到四周：{e}"); }
     if let Some((goal, m)) = find {
         out(bot).await?;
-        blaze::hunt(bot, goal, m).await?;
+        if goal == Goal::Debris { crate::dig::debris(bot, crate::smith::wants(bot)?.clamp(1, 20) + act::count(bot, &vec![ItemKind::AncientDebris].into())?, m).await?; } else { blaze::hunt(bot, goal, m).await?; }
         if let Some((what, _)) = goal.prize() { mood::tell(bot, format!("我拿到 {} 個{}了！", act::count(bot, &what.into())?, goal.name())); }
         return Ok(());
     }
@@ -177,7 +183,7 @@ async fn out(bot: &Client) -> Try<(BlockPos, BlockPos)> {
     let me = see::block_at(bot.position()?);
     let all = { let world = bot.world()?; let world = world.read(); exits(|p| world.get_block_state(p), me) };
     let &(into, out) = all.first().ok_or("門旁邊沒有安全的地方可以站")?;
-    std::fs::write(FILE, format!("{} {} {} {} {} {}\n", into.x, into.y, into.z, out.x, out.y, out.z))?;
+    crate::trial::save(FILE, format!("{} {} {} {} {} {}\n", into.x, into.y, into.z, out.x, out.y, out.z))?;
     println!("        門在 {} {} {}，走到 {} {} {} 看看", into.x, into.y, into.z, out.x, out.y, out.z);
     if me != into { act::walk(bot, into).await?; }
     act::walk(bot, out).await?;
@@ -238,7 +244,7 @@ pub async fn recall(bot: &Client) -> Try { call(bot, 20).await }
 pub async fn call(bot: &Client, n: usize) -> Try {
     let here = bot.world_name()?;
     for _ in 0..n {
-        bot.chat("/home estate");
+        bot.chat(crate::trial::back());
         for _ in 0..40 {
             bot.wait_ticks(1).await;
             if bot.world_name().is_ok_and(|w| w != here) { return arrive(bot).await; }

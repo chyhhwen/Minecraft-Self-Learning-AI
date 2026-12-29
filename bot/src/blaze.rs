@@ -16,21 +16,23 @@ use std::time::{Duration, Instant};
 
 /// 去找什麼：地獄要塞的烈焰棒、扭曲森林的終界珍珠、要塞裡的終界傳送門
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Goal { Rods, Pearls, Gate }
+pub enum Goal { Rods, Pearls, Gate, Debris, Loot }
 impl Goal {
     /// 看過哪些區塊、那個地方在哪裡，下一趟接著找
-    fn file(self) -> &'static str { match self { Goal::Rods => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/fort.txt"), Goal::Pearls => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/warped.txt"), Goal::Gate => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/hold.txt") } }
+    fn file(self) -> &'static str { match self { Goal::Rods => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/fort.txt"), Goal::Pearls => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/warped.txt"), Goal::Gate => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/hold.txt"), Goal::Debris => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/debris.txt"), Goal::Loot => concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/ruins.txt") } }
     /// 要拿的東西，和拿到幾個就回家。12 個終界之眼要 6 根烈焰棒和 12 顆珍珠，找路時還會丟壞幾個
-    pub fn prize(self) -> Option<(ItemKind, i32)> { match self { Goal::Rods => Some((ItemKind::BlazeRod, 6)), Goal::Pearls => Some((ItemKind::EnderPearl, 16)), Goal::Gate => None } }
-    pub fn name(self) -> &'static str { match self { Goal::Rods => "烈焰棒", Goal::Pearls => "終界珍珠", Goal::Gate => "終界傳送門" } }
+    pub fn prize(self) -> Option<(ItemKind, i32)> { match self { Goal::Rods => Some((ItemKind::BlazeRod, 6)), Goal::Pearls => Some((ItemKind::EnderPearl, 16)), Goal::Gate => None, Goal::Debris => Some((ItemKind::AncientDebris, 20)), Goal::Loot => Some((ItemKind::NetheriteUpgradeSmithingTemplate, 1)) } }
+    pub fn name(self) -> &'static str { match self { Goal::Rods => "烈焰棒", Goal::Pearls => "終界珍珠", Goal::Gate => "終界傳送門", Goal::Debris => "遠古遺骸", Goal::Loot => "升級模板" } }
     /// 看得到 BRICKS 塊這種方塊才算找到那個地方
     fn sign(self, k: BlockKind) -> bool {
         use BlockKind::*;
-        match self { Goal::Rods => k == NetherBricks, Goal::Pearls => k == WarpedNylium, Goal::Gate => matches!(k, StoneBricks | MossyStoneBricks | CrackedStoneBricks | InfestedStoneBricks | InfestedMossyStoneBricks | InfestedCrackedStoneBricks) }
+        match self { Goal::Rods => k == NetherBricks, Goal::Pearls => k == WarpedNylium, Goal::Gate => matches!(k, StoneBricks | MossyStoneBricks | CrackedStoneBricks | InfestedStoneBricks | InfestedMossyStoneBricks | InfestedCrackedStoneBricks), Goal::Debris => false, Goal::Loot => ruined(k) }
     }
-    fn place(self) -> &'static str { match self { Goal::Rods | Goal::Gate => "要塞", Goal::Pearls => "扭曲森林" } }
+    fn place(self) -> &'static str { match self { Goal::Rods | Goal::Gate => "要塞", Goal::Pearls => "扭曲森林", Goal::Debris => "地底", Goal::Loot => "堡壘遺跡" } }
     /// 在哪個高度裡找、走路最低到哪裡
     fn deep(self) -> std::ops::Range<i32> { if self == Goal::Gate { -60..64 } else { 20..120 } }
+    /// 走路時挖得動的
+    fn soft(self) -> fn(BlockState) -> bool { match self { Goal::Gate => trek::brick, Goal::Loot => rubble, _ => trek::soft } }
     pub fn low(self) -> i32 { if self == Goal::Gate { -58 } else { 6 } }
 }
 /// 橋和圍牆要用，剩這麼少就回家
@@ -44,6 +46,43 @@ const BRICKS: usize = 8;
 /// 看多遠的東西，單位是格
 const SIGHT: i32 = 80;
 
+/// 堡壘遺跡才有的方塊
+fn ruined(k: BlockKind) -> bool { k.to_str().contains("polished_blackstone") || matches!(k, BlockKind::GoldBlock | BlockKind::GildedBlackstone) }
+/// 在堡壘遺跡裡挖隧道可以挖的。金磚、鑲金的黑石和箱子不挖，豬布林會生氣
+fn rubble(s: BlockState) -> bool { let k = BlockKind::from(s).to_str(); trek::soft(s) || k.contains("polished_blackstone") && !["button", "pressure_plate"].iter().any(|e| k.ends_with(e)) || k.contains("blackstone_") && !k.contains("gilded") }
+/// 是堡壘遺跡自己的箱子：旁邊有很多它的磚，又沒有玩家蓋的東西。別人的箱子不開
+fn natural(at: impl Fn(BlockPos) -> Option<BlockState>, c: BlockPos) -> bool {
+    let all: Vec<BlockKind> = (-6..=6).flat_map(|x| (-6..=6).flat_map(move |y| (-6..=6).map(move |z| c + BlockPos::new(x, y, z)))).filter_map(|p| at(p)).filter(|s| see::made(*s) || matches!(BlockKind::from(*s), BlockKind::CraftingTable | BlockKind::Furnace | BlockKind::GildedBlackstone)).map(BlockKind::from).collect();
+    let own = |k: BlockKind| ["blackstone", "nether_brick", "lantern", "chest", "gold_block"].iter().any(|w| k.to_str().contains(w)) && !["ender_chest", "trapped_chest"].iter().any(|w| k.to_str().contains(w));
+    all.iter().filter(|k| ruined(**k)).count() >= BRICKS && all.iter().all(|&k| own(k))
+}
+/// 開這個箱子可以站哪裡：旁邊低一格，頭跟箱子一樣高。四面都圍起來以後只碰得到箱子，豬布林看不到人，開了也不會生氣
+fn burrow(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, c: BlockPos) -> Vec<BlockPos> {
+    let open = |p: BlockPos| trek::free(at, p) || at(p).is_some_and(rubble);
+    if at(c.up(1)).is_none_or(|s| s.is_collision_shape_full()) { return vec![]; } // 上面壓著東西的箱子打不開
+    [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|d| after(c, d).down(1)).into_iter().filter(|&m| trek::firm(at, m.down(1)) && open(m) && open(m.up(1)) && (-1..=3).all(|y| [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|&d| at(after(m, d).up(y)).is_some_and(|s| !trek::lava(s))))).collect()
+}
+/// 站在 m 開 c 的箱子，箱子左右兩格
+fn beside(m: BlockPos, c: BlockPos) -> [BlockPos; 2] { let d = (c.x - m.x, c.z - m.z); [after(c, (d.1, d.0)), after(c, (-d.1, -d.0))] }
+/// 從 a 看不看得到 b，中間隔著 c 的箱子。箱子四邊各少 1/16 格，高 14/16 格
+fn peeps(at: impl Fn(BlockPos) -> Option<BlockState>, a: Vec3, b: Vec3, c: BlockPos) -> bool {
+    let d = b - a;
+    // 一格一格算，才不會從牆角跳過去：線在哪些地方跨過格線
+    let mut cuts = vec![0., 1.];
+    for (p, v) in [(a.x, d.x), (a.y, d.y), (a.z, d.z)] { if v != 0. { for k in p.min(p + v).ceil() as i32..=p.max(p + v).floor() as i32 { cuts.push((k as f64 - p) / v); } } }
+    cuts.sort_by(f64::total_cmp);
+    // 穿過箱子那個小一點的方塊
+    let (mut into, mut out) = (0f64, 1f64);
+    for (p, v, low, high) in [(a.x, d.x, c.x as f64 + 0.0625, c.x as f64 + 0.9375), (a.y, d.y, c.y as f64, c.y as f64 + 0.875), (a.z, d.z, c.z as f64 + 0.0625, c.z as f64 + 0.9375)] {
+        if v == 0. { if p < low || p > high { out = -1.; } continue; }
+        let (s, t) = ((low - p) / v, (high - p) / v);
+        (into, out) = (into.max(s.min(t)), out.min(s.max(t)));
+    }
+    into > out && cuts.windows(2).filter(|w| w[1] - w[0] > 1e-9).all(|w| { let q = BlockPos::from(a + d * ((w[0] + w[1]) / 2.)); q == c || at(q).is_some_and(|s| s.is_collision_shape_empty()) })
+}
+/// 箱子裡值得帶走的，要的那個排第一
+pub fn worthy(k: ItemKind) -> Option<usize> { let s = k.to_str(); ["netherite", "ancient_debris", "diamond", "golden_apple", "gold_ingot", "gold_block", "golden_carrot", "iron_ingot"].iter().position(|w| s.contains(w)) }
+
 fn after(p: BlockPos, d: (i32, i32)) -> BlockPos { p + BlockPos::new(d.0, 0, d.1) }
 fn apart(a: BlockPos, b: BlockPos) -> i32 { (a.x - b.x).abs().max((a.z - b.z).abs()) }
 fn here(bot: &Client) -> azalea::Result<BlockPos> { Ok(see::block_at(bot.position()?)) }
@@ -54,18 +93,24 @@ fn most() -> f32 { *crate::MOST.lock().unwrap() }
 /// 找到過地獄堡壘嗎
 pub fn found() -> bool { Notes::load(Goal::Rods).fort.is_some() }
 
+/// 找這個看過幾個區塊了
+pub fn looked(goal: Goal) -> usize { Notes::load(goal).seen.len() }
 /// 記得的事：看過的區塊、要塞上看過的落腳處、走過的地方
 #[derive(Default)]
-struct Notes { seen: HashSet<(i32, i32)>, fort: Option<BlockPos>, tops: Vec<BlockPos>, been: Vec<BlockPos> }
+struct Notes { /** 開過的箱子 */ opened: Vec<BlockPos>, /** 不用再找的那幾塊：放的是別的東西，或已經找完了 */ ruins: HashSet<(i32, i32)>, seen: HashSet<(i32, i32)>, fort: Option<BlockPos>, tops: Vec<BlockPos>, been: Vec<BlockPos> }
 /// 找堡壘時看過哪些區塊，和找到的堡壘在哪裡，給重播頁看
 pub fn known() -> (Vec<(i32, i32)>, Option<[i32; 3]>) { let n = Notes::load(Goal::Rods); let mut all: Vec<_> = n.seen.into_iter().collect(); all.sort(); (all, n.fort.map(|f| [f.x, f.y, f.z])) }
+fn zone(p: BlockPos) -> (i32, i32) { ((p.x >> 4).div_euclid(27), (p.z >> 4).div_euclid(27)) }
+/// 找這個的路上看到另一個，也記給它，下次直接去
+fn share(goal: Goal, p: BlockPos) { let mut n = Notes::load(goal); if n.fort.is_none() && !n.ruins.contains(&zone(p)) { println!("        順便看到{}，記下來", goal.place()); n.fort = Some(p); n.save(goal); } }
 impl Notes {
     fn load(goal: Goal) -> Self {
         let mut n = Notes::default();
+        if crate::trial::on() { return n; } // 真伺服器的位置，在測試伺服器沒有用
         for l in std::fs::read_to_string(goal.file()).unwrap_or_default().lines() {
             let w: Vec<&str> = l.split_whitespace().collect();
             let v: Vec<i32> = w.iter().skip(1).filter_map(|v| v.parse().ok()).collect();
-            match (w.first(), &v[..]) { (Some(&"fort"), &[x, y, z]) => n.fort = Some(BlockPos::new(x, y, z)), (Some(&"seen"), &[x, z]) => { n.seen.insert((x, z)); } _ => {} }
+            match (w.first(), &v[..]) { (Some(&"fort"), &[x, y, z]) => n.fort = Some(BlockPos::new(x, y, z)), (Some(&"seen"), &[x, z]) => { n.seen.insert((x, z)); } (Some(&"ruin"), &[x, z]) => { n.ruins.insert((x, z)); } (Some(&"open"), &[x, y, z]) => n.opened.push(BlockPos::new(x, y, z)), _ => {} }
         }
         n
     }
@@ -73,20 +118,31 @@ impl Notes {
         let mut all: Vec<_> = self.seen.iter().collect();
         all.sort();
         let fort = self.fort.map_or(String::new(), |f| format!("fort {} {} {}\n", f.x, f.y, f.z));
-        if let Err(e) = std::fs::write(goal.file(), fort + &all.iter().map(|(x, z)| format!("seen {x} {z}\n")).collect::<String>()) { println!("        記不下來：{e}"); }
+        if let Err(e) = crate::trial::save(goal.file(), fort + &self.opened.iter().map(|p| format!("open {} {} {}\n", p.x, p.y, p.z)).collect::<String>() + &self.ruins.iter().map(|(x, z)| format!("ruin {x} {z}\n")).chain(all.iter().map(|(x, z)| format!("seen {x} {z}\n"))).collect::<String>()) { println!("        記不下來：{e}"); }
     }
-    /// 附近 3 個區塊算看過了
-    fn mark(&mut self, me: BlockPos) { for a in -3..=3 { for b in -3..=3 { self.seen.insert(((me.x >> 4) + a, (me.z >> 4) + b)); } } }
-    /// 往 16 個方向各看 96 格，哪邊沒看過的最多。原本的方向多算一點，走不通的方向不要
-    fn way(&self, me: BlockPos, old: f64, shut: &[(BlockPos, f64)]) -> Option<f64> {
+    /// 這裡有堡壘遺跡，同一塊就不會有要塞
+    fn ruin(&mut self, p: BlockPos) { self.ruins.insert(zone(p)); }
+    /// 附近 wide 個區塊算看過了
+    fn mark(&mut self, me: BlockPos, wide: i32) { for a in -wide..=wide { for b in -wide..=wide { self.seen.insert(((me.x >> 4) + a, (me.z >> 4) + b)); } } }
+    /// 原版每 27×27 個區塊放一個東西，要塞四成、堡壘遺跡六成，只會在每塊的前 23 個。這是遊戲的規則，不是偷看地圖。
+    /// 看過堡壘遺跡的那塊就不會有要塞。這個區塊沒看過的話，值得去看幾分
+    fn worth(&self, (x, z): (i32, i32), grid: bool) -> f64 {
+        if self.seen.contains(&(x, z)) { return 0.; }
+        if !grid { return 1.; }
+        let zone = (x.div_euclid(27), z.div_euclid(27));
+        if self.ruins.contains(&zone) { 0.05 } else if x.rem_euclid(27) < 23 && z.rem_euclid(27) < 23 { 1. } else { 0.3 }
+    }
+    /// 往 16 個方向各看 512 格，哪邊沒看過的最值得去；遠的打折，原本的方向多算一點，走不通的方向不要。
+    /// 以前只看 96 格，每趟都從傳送門出發，門旁邊看完以後每個方向都一樣，就不知道該往哪裡
+    fn way(&self, me: BlockPos, old: f64, shut: &[(BlockPos, f64)], grid: bool) -> Option<f64> {
         let turn = |a: f64, b: f64| ((a - b + 540.).rem_euclid(360.) - 180.).abs();
         (0..16).map(|k| (old + k as f64 * 22.5) % 360.).filter(|&w| !shut.iter().any(|&(p, s)| apart(p, me) < 24 && turn(w, s) < 20.)).map(|w| {
-            let mut new = HashSet::new();
-            for n in 1..=6 {
+            let (mut new, mut sum) = (HashSet::new(), 0.);
+            for n in 1..=32 {
                 let p = leg(me, w, n as f64 * 16.);
-                for a in -2..=2 { for b in -2..=2 { let k = ((p.x >> 4) + a, (p.z >> 4) + b); if !self.seen.contains(&k) { new.insert(k); } } }
+                for a in -3..=3 { for b in -3..=3 { let k = ((p.x >> 4) + a, (p.z >> 4) + b); if new.insert(k) { sum += self.worth(k, grid) * 0.95f64.powi(n); } } }
             }
-            (new.len() as f64 * if w == old { 1.5 } else { 1. } + 0.01, w)
+            (sum * if w == old { 1.1 } else { 1. } + 0.01, w)
         }).max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1))).map(|a| a.1)
     }
     /// 要塞上看過、還沒走過的落腳處，最近的那個
@@ -135,12 +191,12 @@ fn wary(k: EntityKind, goal: Goal, gilt: bool) -> f64 {
     if goal == Goal::Gate { return if k == Creeper { 7. } else { 0. }; }
     match k { Ghast => 48., PiglinBrute | Hoglin | Zoglin | Piglin | WitherSkeleton | Skeleton => 14., MagmaCube => 8., _ => 0. }
 }
-/// 要躲的怪物。精英怪的技能會穿牆，躲不了，所以是 Err(回家)
+/// 要躲的怪物，近的精英怪也算。精英怪的技能會穿牆，圍起來沒用：14 格內是 Err(回家)，還遠就繞開，跟在主世界一樣
 fn foes(bot: &Client, goal: Goal) -> Try<Vec<BlockPos>> {
     if bot.health()? <= 0. { return Err("死了".into()); }
-    if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪"); return Err(HOME.into()); }
+    if !act::menace(bot, act::CLOSE)?.is_empty() { println!("        精英怪太近"); return Err(HOME.into()); }
     let gilt = act::gilded(bot)?;
-    Ok(mobs(bot, 48.)?.into_iter().filter(|m| m.clear && m.far < wary(m.kind, goal, gilt)).map(|m| m.at).collect())
+    Ok(act::menace(bot, act::WARY)?.into_iter().chain(mobs(bot, 48.)?.into_iter().filter(|m| m.clear && m.far < wary(m.kind, goal, gilt)).map(|m| m.at)).collect())
 }
 /// 靠過來、手打得到的普通怪站在哪裡
 pub fn biter(bot: &Client) -> azalea::Result<Option<BlockPos>> {
@@ -154,7 +210,7 @@ pub async fn hunt(bot: &Client, goal: Goal, minutes: u64) -> Try {
     let (what, want) = goal.prize().ok_or("不是在地獄拿的")?;
     let mut q = Quest::new(bot, goal);
     let begin = Instant::now();
-    q.notes.mark(here(bot)?);
+    q.notes.mark(here(bot)?, 3);
     if let Some(f) = q.notes.fort { println!("        上次看到{}在 {} {} {}", goal.place(), f.x, f.y, f.z); }
     let did = loop {
         if act::count(bot, &what.into())? >= want { break Ok(()); }
@@ -162,7 +218,8 @@ pub async fn hunt(bot: &Client, goal: Goal, minutes: u64) -> Try {
         if trek::blocks(bot)? < BLOCKS { break Err("方塊快用完了".into()); }
         if !act::has_food(bot) { break Err("沒東西吃了".into()); }
         // 真的發生過：3 把石鎬 10 分鐘就挖斷了，後面都用手挖，一格要 5 秒
-        if act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into())? == 0 { break Err("鎬都挖斷了".into()); }
+        // 現在帶材料，快用完就當場做
+        if let Err(e) = trek::picks(bot, here(bot)?).await { break Err(e.to_string()); }
         if q.fails >= 12 { break Err("一直走不動".into()); }
         match tokio::time::timeout(Duration::from_secs(400), q.turn()).await {
             Ok(Ok(())) => q.fails = 0,
@@ -184,12 +241,16 @@ pub async fn hunt(bot: &Client, goal: Goal, minutes: u64) -> Try {
 }
 pub fn still(bot: &Client) { bot.walk(WalkDirection::None); bot.set_jumping(false); bot.set_crouching(false); }
 
+/// 只開這一個箱子，測試用
+pub async fn try_chest(bot: &Client, c: BlockPos) -> Try { Quest::new(bot, Goal::Loot).crack(c).await }
 struct Quest<'a> {
     bot: &'a Client, goal: Goal, notes: Notes, way: f64,
     /// 在哪裡往幾度走不通
     shut: Vec<(BlockPos, f64)>,
     /// 躲了幾次、連續幾次沒做成
     hides: u32, fails: u32,
+    /// 繞開了幾次，和從哪裡開始算
+    slips: u32, base: BlockPos,
     /// 堡壘遺跡，有一堆豬布林，不靠近
     bad: Vec<BlockPos>,
     /// 撿不到的東西
@@ -200,13 +261,14 @@ struct Quest<'a> {
     doors: Vec<BlockPos>,
 }
 impl<'a> Quest<'a> {
-    fn new(bot: &'a Client, goal: Goal) -> Self { Quest { bot, goal, notes: Notes::load(goal), way: 0., shut: vec![], hides: 0, fails: 0, bad: vec![], skip: vec![], rest: Instant::now(), doors: vec![] } }
+    fn new(bot: &'a Client, goal: Goal) -> Self { Quest { bot, goal, notes: Notes::load(goal), way: 0., shut: vec![], hides: 0, fails: 0, slips: 0, base: BlockPos::new(0, 0, 0), bad: vec![], skip: vec![], rest: Instant::now(), doors: vec![] } }
     /// 做一件事：先保命，再撿棒子、打烈焰人、逛要塞、找要塞
     async fn turn(&mut self) -> Try {
         let bot = self.bot;
         // 掉進岩漿或著火，有抗火藥水就先喝
         if (bot.physics()?.is_in_lava() || crate::nether::burning(bot)) && let Err(e) = potion::sip(bot, Plight { hot: true, ..Default::default() }).await { println!("        {e}"); }
         if bot.physics()?.is_in_lava() { return climb(bot).await; }
+        if let Err(e) = act::ward(bot).await { println!("        {e}"); }
         let near = foes(bot, self.goal)?;
         if !near.is_empty() || bot.health()? < most() * 0.6 { return self.hide(&near).await; }
         if bot.hunger()?.food <= 17 { act::eat(bot).await?; }
@@ -231,6 +293,13 @@ impl<'a> Quest<'a> {
             if !went.as_ref().is_err_and(|e| e.to_string() == SPOTTED) { self.skip.push(p); }
             return went;
         }
+        if self.goal == Goal::Loot && let Some(c) = { let w = chunks(bot)?; let at = |p| w.get_block_state(p); spy(&w, bot.eye_position()?, self.goal.deep(), |k| k == BlockKind::Chest).into_iter().find(|c| !self.notes.opened.contains(c) && !self.skip.contains(c) && natural(at, *c)) } {
+            if apart(c, here(bot)?) > 24 { let went = self.go(c, 16).await; if went.as_ref().is_err_and(|e| e.to_string() != SPOTTED && e.to_string() != HOME) { self.skip.push(c); } return went; }
+            let did = self.crack(c).await;
+            // 被怪物打斷的等一下再來，其他的就算了
+            if did.as_ref().is_err_and(|e| e.to_string() != SPOTTED && e.to_string() != HOME) { self.skip.push(c); }
+            return did;
+        }
         self.look()?;
         if let Some(t) = self.notes.next(here(bot)?) {
             let went = self.go(t, 2).await;
@@ -240,7 +309,7 @@ impl<'a> Quest<'a> {
         // 上次看到的要塞，走過去再看
         if let Some(f) = self.notes.fort {
             if apart(f, here(bot)?) > 12 { return self.toward(f).await; }
-            if self.notes.tops.is_empty() { println!("        {}不在這裡，重新找", self.goal.place()); self.notes.fort = None; } else { println!("        看得到的地方都走過了，再逛一次"); self.notes.been.clear(); }
+            if self.notes.tops.is_empty() { println!("        {}不在這裡，重新找", self.goal.place()); self.notes.fort = None; } else if self.goal == Goal::Loot { println!("        這個堡壘遺跡找完了，去找下一個"); self.notes.ruin(f); (self.notes.fort, self.notes.tops, self.notes.been) = (None, vec![], vec![]); self.notes.save(self.goal); } else { println!("        看得到的地方都走過了，再逛一次"); self.notes.been.clear(); }
         }
         self.search().await
     }
@@ -248,18 +317,22 @@ impl<'a> Quest<'a> {
     fn look(&mut self) -> Try {
         let (chunks, eye) = (chunks(self.bot)?, self.bot.eye_position()?);
         let at = |p| chunks.get_block_state(p);
-        if let Some(&p) = spy(&chunks, eye, self.goal.deep(), |k| k.to_str().contains("polished_blackstone") || k == BlockKind::GoldBlock).get(4) && !self.bad.iter().any(|&b| apart(b, p) < 24) {
+        if self.goal == Goal::Loot { if let Some(&p) = spy(&chunks, eye, self.goal.deep(), |k| k == BlockKind::NetherBricks).get(BRICKS) && !self.notes.ruins.contains(&zone(p)) { self.notes.ruin(p); share(Goal::Rods, p); } }
+        else if let Some(&p) = spy(&chunks, eye, self.goal.deep(), ruined).get(4) && !self.bad.iter().any(|&b| apart(b, p) < 24) {
             println!("        {} {} {} 有豬布林的堡壘遺跡，繞開", p.x, p.y, p.z);
             self.bad.push(p);
+            if self.goal == Goal::Rods { self.notes.ruin(p); }
+            if self.goal != Goal::Gate { share(Goal::Loot, p); }
         }
-        let bricks = spy(&chunks, eye, self.goal.deep(), |k| self.goal.sign(k));
+        let mut bricks = spy(&chunks, eye, self.goal.deep(), |k| self.goal.sign(k));
+        if self.goal == Goal::Loot { bricks.retain(|b| !self.notes.ruins.contains(&zone(*b))); }
         // 終界之眼已經指出要塞在這裡，看到一塊石磚就算
         if bricks.len() < if self.goal == Goal::Gate { 1 } else { BRICKS } { return Ok(()); }
         let tops: Vec<BlockPos> = bricks.iter().map(|b| b.up(1)).filter(|&p| trek::stands(at, p)).collect();
         if self.notes.fort.is_none() {
             let f = tops.first().copied().unwrap_or(bricks[0]);
             println!("        看到{}了！在 {} {} {}", self.goal.place(), f.x, f.y, f.z);
-            mood::tell(self.bot, match self.goal { Goal::Rods => "我找到地獄要塞了！", Goal::Pearls => "找到扭曲森林了，有終界使者", Goal::Gate => "我找到要塞了！" }.into());
+            mood::tell(self.bot, match self.goal { Goal::Rods => "我找到地獄要塞了！", Goal::Pearls => "找到扭曲森林了，有終界使者", Goal::Gate => "我找到要塞了！", Goal::Debris => "", Goal::Loot => "找到堡壘遺跡了，去開箱子！" }.into());
             self.notes.fort = Some(f);
             self.notes.save(self.goal);
         }
@@ -269,7 +342,7 @@ impl<'a> Quest<'a> {
     /// 沒去過的地方走一段
     async fn search(&mut self) -> Try {
         let me = here(self.bot)?;
-        let Some(w) = self.notes.way(me, self.way, &self.shut) else { self.shut.clear(); return Err("四面都走不出去".into()) };
+        let Some(w) = self.notes.way(me, self.way, &self.shut, matches!(self.goal, Goal::Rods | Goal::Loot)) else { self.shut.clear(); return Err("四面都走不出去".into()) };
         self.way = w;
         // 邊走邊存。真的發生過：走了 414 格後斷線，看過哪裡全沒記到
         self.notes.save(self.goal);
@@ -292,7 +365,9 @@ impl<'a> Quest<'a> {
         };
         let went = self.walk(aim, done).await;
         if went.as_ref().is_err_and(|e| e.to_string() != SPOTTED && e.to_string() != HOME) { self.shut.push((me, way)); if self.shut.len() > 24 { self.shut.remove(0); } }
-        self.notes.mark(here(self.bot)?);
+        // 在自己挖的隧道裡什麼都看不到，只算走過的那一小塊
+        let me = here(self.bot)?;
+        self.notes.mark(me, if airy(at, me) { 3 } else { 1 });
         went
     }
     /// 走到離 to 這麼多格以內
@@ -308,11 +383,11 @@ impl<'a> Quest<'a> {
             let at = |p| world.get_block_state(p);
             // 別人蓋的東西旁邊不挖。要塞的地獄磚是天然的，不算
             let mut built = if self.goal == Goal::Gate { vec![] } else { see::buildings(at, me, 40, &[]) };
-            built.retain(|&p| at(p).is_some_and(|s| !BlockKind::from(s).to_str().contains("nether_brick")));
+            built.retain(|&p| at(p).is_some_and(|s| { let k = BlockKind::from(s).to_str(); !k.contains("nether_brick") && !(self.goal == Goal::Loot && ["blackstone", "gold_block", "lantern", "chest"].iter().any(|w| k.contains(w))) }));
             let gilt = act::gilded(bot)?;
             let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0. && m.kind != EntityKind::Ghast).map(|m| m.at).collect();
             let shun = |p: BlockPos| p != me && (foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3) || self.bad.iter().any(|b| apart(*b, p) < 20));
-            trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), soft: if self.goal == Goal::Gate { trek::brick } else { trek::soft } }).ok_or("這邊沒有路")?
+            trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), soft: self.goal.soft() }).ok_or("這邊沒有路")?
         };
         let hp = bot.health()?;
         let watch = || -> Try { if bot.health()? < hp - 2.5 || !foes(bot, self.goal)?.is_empty() || bot.health()? > 0. && (blazes(bot, 20.)?.iter().any(|b| b.clear) || self.goal == Goal::Gate && biter(bot)?.is_some()) { Err(SPOTTED.into()) } else { Ok(()) } };
@@ -324,10 +399,64 @@ impl<'a> Quest<'a> {
         Ok(see::near::<With<Item>>(self.bot)?.into_iter().filter(|e| e.get_component::<ItemItem>().is_some_and(|i| self.goal.prize().is_some_and(|p| p.0 == i.0.kind())))
             .filter_map(|e| e.position().ok()).filter(|p| p.distance_to(me) < 32.).map(see::block_at).find(|p| !self.skip.iter().any(|s| s.distance_squared_to(*p) <= 4)))
     }
+    /// 開堡壘遺跡的箱子：盡量從牆和地板裡挖過去，站在箱子旁邊低一格，圍好才開。不拆箱子：拆了附近的豬布林一定會生氣
+    async fn crack(&mut self, c: BlockPos) -> Try {
+        let bot = self.bot;
+        let me = here(bot)?;
+        let blocks = trek::blocks(bot)?.saturating_sub(BLOCKS / 2);
+        let path = {
+            let world = chunks(bot)?;
+            let at = |p| world.get_block_state(p);
+            let gilt = act::gilded(bot)?;
+            let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0.).map(|m| m.at).collect();
+            tunnel(at, me, c, &foes, blocks).ok_or("到不了箱子旁邊")?
+        };
+        println!("        去開 {} {} {} 的箱子，{} 步", c.x, c.y, c.z, path.len());
+        let hp = bot.health()?;
+        trek::follow(bot, &path, &|| if bot.health()? < hp - 2.5 || !foes(bot, self.goal)?.is_empty() { Err(SPOTTED.into()) } else { Ok(()) }).await?;
+        let m = here(bot)?;
+        act::halt(bot, m).await?;
+        let mut shut = false;
+        // 箱子左右兩格也擋起來，不然從縫裡看得到人
+        still(bot);
+        for q in beside(m, c) { if let Err(e) = act::stuff(bot, q).await { println!("        {e}"); } }
+        for _ in 0..3 { still(bot); bot.wait_ticks(4).await; shut = act::shell(bot, m, 0).await?.1 && !act::block(bot, m.up(2))?.is_collision_shape_empty(); if shut { break; } }
+        // 圍不好的話，看得到豬布林就不開
+        if !shut && mobs(bot, 24.)?.iter().any(|m| m.clear && matches!(m.kind, EntityKind::Piglin | EntityKind::PiglinBrute)) { return Err("圍不好，豬布林看得到，先不開".into()); }
+        // 箱子比一格小一點，旁邊有縫，緊貼在另一邊的還是看得過來，等牠走開
+        for n in 0.. {
+            let (world, eye) = (chunks(bot)?, bot.eye_position()?);
+            let peek = see::near::<Without<LocalEntity>>(bot)?.into_iter().filter(|e| e.kind().is_ok_and(|k| matches!(k, EntityKind::Piglin | EntityKind::PiglinBrute))).filter_map(|e| Some(e.position().ok()?.up(1.79))).any(|p| p.distance_to(eye) < 17. && peeps(|q| world.get_block_state(q), eye, p, c));
+            if !peek { break; }
+            if n >= 40 { return Err("豬布林一直看得到，先不開".into()); }
+            bot.wait_ticks(10).await;
+        }
+        let open = act::unbox(bot, c).await?;
+        let got = async {
+            let menu = open.menu()?;
+            let size = menu.slots().len().saturating_sub(36);
+            let mut all: Vec<(usize, usize, ItemKind, i32)> = menu.slots()[..size].iter().enumerate().filter(|(_, s)| s.is_present()).filter_map(|(i, s)| Some((worthy(s.kind())?, i, s.kind(), s.count()))).collect();
+            all.sort_by_key(|a| (a.2 != ItemKind::NetheriteUpgradeSmithingTemplate, a.0));
+            for a in &all { open.shift_click(a.1); bot.wait_ticks(3).await; }
+            bot.wait_ticks(5).await;
+            Try::Ok(all.iter().map(|a| format!("{} 個 {}", a.3, a.2.to_str().trim_start_matches("minecraft:"))).collect::<Vec<_>>())
+        }.await;
+        open.close();
+        bot.wait_ticks(5).await;
+        let got = got?;
+        println!("        箱子裡拿了：{}", if got.is_empty() { "沒有要的".into() } else { got.join("、") });
+        self.notes.opened.push(c);
+        self.notes.save(self.goal);
+        Ok(())
+    }
     /// 四面圍起來，吃東西、等血回滿，再從別邊挖出去
     async fn hide(&mut self, near: &[BlockPos]) -> Try {
         let bot = self.bot;
+        // 同一個地方躲太多次才算
+        let spot = here(bot)?;
+        if apart(spot, self.base) > 40 { (self.hides, self.slips, self.base) = (0, 0, spot); }
         self.hides += 1;
+        if !act::menace(bot, act::WARY)?.is_empty() { return self.slip(near).await; }
         if self.hides > 20 { println!("        躲太多次了"); return Err(HOME.into()); }
         // 懸崖邊和傳送門旁邊放不了牆，先退到圍得起來的地方，或挖進岩壁裡
         let back = { let world = chunks(bot)?; ledge(|p| world.get_block_state(p), here(bot)?, near) };
@@ -347,10 +476,25 @@ impl<'a> Quest<'a> {
         let mut shut = false;
         // 剛停下來的時候眼睛的位置可能還沒跟上，等一下再放
         for _ in 0..4 { still(bot); bot.wait_ticks(4).await; shut = act::shell(bot, me, first).await?.1; if shut { break; } }
-        if !shut { println!("        圍不起來"); return Err(HOME.into()); }
+        // 真的發生過：六趟有四趟圍牆差一格就回家，血都還是滿的
+        if !shut { println!("        圍不起來，先繞開"); return self.slip(near).await; }
         // 圍起來還是被打，就是躲不了
         if act::mend(bot).await.is_err() { return Err(HOME.into()); }
         foes(bot, self.goal).map(|_| ())
+    }
+    /// 圍不起來，或是還有一段距離的精英怪：走到牠們看不到的地方，之後換個方向找。血不到六成、連躲五次都沒離開這附近，就回家
+    async fn slip(&mut self, near: &[BlockPos]) -> Try {
+        let bot = self.bot;
+        self.slips += 1;
+        if near.is_empty() || self.slips > 5 || bot.health()? < most() * 0.6 { return Err(HOME.into()); }
+        let (me, elites) = (here(bot)?, act::menace(bot, act::WARY)?);
+        for f in near { self.shut.push((me, ((f.z - me.z) as f64).atan2((f.x - me.x) as f64).to_degrees().rem_euclid(360.))); }
+        let path = { let world = chunks(bot)?; dodge(|p| world.get_block_state(p), me, near, &elites, trek::blocks(bot)?.saturating_sub(BLOCKS / 2), self.goal) };
+        let Some(path) = path else { println!("        繞不開"); return Err(HOME.into()) };
+        println!("        走 {} 步繞開，血 {:.1}", path.len(), bot.health()?);
+        let hp = bot.health()?;
+        // 牠們看得到人也照走，被打得痛了才停
+        trek::follow(bot, &path, &|| if !act::menace(bot, act::CLOSE)?.is_empty() { Err(HOME.into()) } else if bot.health()? < hp - 6. { Err(SPOTTED.into()) } else { Ok(()) }).await
     }
     /// 看一眼終界使者的眼睛，牠就會過來。丟過去的東西牠會躲，所以用劍打；打到會瞬間移動，轉過去再打
     async fn lure(&mut self, m: Mob) -> Try {
@@ -477,7 +621,7 @@ async fn climb(bot: &Client) -> Try {
 }
 
 /// 去一趟要帶幾把石鎬
-pub const PICKS: i32 = 8;
+pub const PICKS: i32 = 3;
 /// 掩體：f 是開火的位置，前面 d 那邊頭的高度開一個窗；c 在旁邊，從窗外看不到。
 /// 兩格都圍起來加屋頂，烈焰人的火球幾乎打不進 c，只有斜斜對著窗口的一小塊地方可以
 #[derive(Debug, Clone)]
@@ -543,6 +687,23 @@ fn ledge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near:
         } }
     }
     None
+}
+/// 去開箱子的路：先找整條都在牆和地板裡的，沒有才走空的地方。終點見 burrow
+fn tunnel(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, c: BlockPos, foes: &[BlockPos], blocks: usize) -> Option<Vec<trek::Step>> {
+    let ends = burrow(at, c);
+    if ends.contains(&me) { return Some(vec![]); }
+    let near = |p: BlockPos| p != me && foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3);
+    let bare = |p: BlockPos| p != me && !ends.contains(&p) && [p, p.up(1), p.up(2)].iter().all(|&q| trek::free(at, q)) && apart(p, me) > 3;
+    [true, false].into_iter().find_map(|hid| trek::plan(at, me, c.down(1), |p| ends.contains(&p), &Rules { blocks, keep: &|p| p == c, shun: &|p| near(p) || hid && bare(p), low: 6, soft: rubble }))
+}
+/// 繞開的路：走到怪物都看不到的地方，精英怪要離 24 格以上。不往牠們那邊走
+fn dodge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near: &[BlockPos], elites: &[BlockPos], blocks: usize, goal: Goal) -> Option<Vec<trek::Step>> {
+    let eye = |p: BlockPos| p.center_bottom().up(1.62);
+    let sum = near.iter().fold((0., 0.), |a, f| { let (x, z) = ((me.x - f.x) as f64, (me.z - f.z) as f64); let d = x.hypot(z).max(1.); (a.0 + x / d, a.1 + z / d) });
+    let aim = leg(me, sum.1.atan2(sum.0).to_degrees(), 24.);
+    let safe = |p: BlockPos| p != me && elites.iter().all(|e| e.distance_squared_to(p) >= 24 * 24) && near.iter().all(|&f| elites.contains(&f) || !magic::clear(at, eye(f), eye(p)) && !magic::clear(at, eye(f), p.center()));
+    let shun = |p: BlockPos| p != me && near.iter().any(|f| f.distance_squared_to(p) < f.distance_squared_to(me).min(if elites.contains(f) { 14 * 14 } else { 36 }));
+    trek::plan(at, me, aim, safe, &Rules { blocks, keep: &|_| false, shun: &shun, low: goal.low(), soft: goal.soft() })
 }
 /// 蓋掩體：先在 c 圍 c 的牆，再到 f 圍 f 的，最後蓋屋頂
 async fn raise(bot: &Client, n: &Nook) -> Try {
@@ -661,9 +822,10 @@ async fn battle(bot: &Client, n: &Nook, camp: bool) -> Try {
 /// 出遠門要帶的，其他的都先放家裡
 pub fn kit(k: ItemKind, goal: Goal) -> bool {
     use ItemKind::*;
-    if matches!(k, EnderEye | Bow | Arrow | SpectralArrow) { return goal == Goal::Gate; }
+    if matches!(k, EnderEye | Bow | Crossbow | Arrow | SpectralArrow) { return goal == Goal::Gate; }
     if matches!(k, GoldenBoots | GoldenHelmet) { return goal != Goal::Gate; }
-    matches!(k, Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | Bread | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
+    if matches!(k, DiamondPickaxe | NetheritePickaxe) { return goal == Goal::Debris; }
+    matches!(k, TotemOfUndying | GoldenApple | Stick | OakPlanks | CraftingTable | Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | Bread | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
 }
 /// 帶的東西夠不夠
 pub fn ready(bot: &Client) -> Try {
@@ -674,6 +836,8 @@ pub fn ready(bot: &Client) -> Try {
     let food = act::count(bot, &act::food())?;
     if food < 16 { return Err(format!("只有 {food} 份食物，要 16 份").into()); }
     if picks < PICKS { return Err(format!("只有 {picks} 把石鎬，要 {PICKS} 把").into()); }
+    let kit = trek::spare(bot)?;
+    if kit < 12 { return Err(format!("材料只夠路上再做 {kit} 把石鎬，要 12 把").into()); }
     if !hell::shielded(bot)? { return Err("沒有盾牌".into()); }
     Ok(())
 }
@@ -772,6 +936,25 @@ mod tests {
         let wall: HashMap<_, _> = (-9..=9).flat_map(|z| (60..70).map(move |y| (BlockPos::new(5, y, z), Netherrack))).collect();
         assert!(nook(&on(wall, 5), f, foe).is_none());
     }
+    /// 真的發生過：懸崖邊圍不起來就回家。現在有路就走到看不到牠們的地方；沒有路才回家
+    #[test]
+    fn slips_away_when_it_cannot_wall_in() {
+        let me = BlockPos::new(0, 60, 0);
+        let foe = BlockPos::new(10, 60, 0);
+        // 平台，西邊 8 格有一道牆，南北都是懸崖
+        let open = |p: BlockPos| Some(if p.y < 60 && p.x >= -16 && p.z.abs() <= 6 || p.x == -8 && p.z.abs() <= 3 && (60..64).contains(&p.y) { Netherrack } else { Air }.into());
+        let path = dodge(open, me, &[foe], &[], 0, Goal::Rods).unwrap();
+        let last = path.last().unwrap().to;
+        assert!(!magic::clear(open, foe.center_bottom().up(1.62), last.center_bottom().up(1.62)) && path.iter().all(|s| s.to.x < 6), "{last:?}");
+        // 精英怪隔著牆也要離 24 格
+        let wide = |p: BlockPos| Some(if p.y < 60 { Netherrack } else { Air }.into());
+        let elite = BlockPos::new(16, 60, 0);
+        let path = dodge(wide, me, &[elite], &[elite], 0, Goal::Rods).unwrap();
+        assert!(path.last().unwrap().to.distance_squared_to(elite) >= 24 * 24 && path.iter().all(|s| s.to.distance_squared_to(elite) >= 14 * 14));
+        // 站在小平台上沒有方塊，就沒有路
+        let islet = |p: BlockPos| Some(if p.y == 59 && p.x.abs() <= 1 && p.z.abs() <= 1 { NetherBricks } else { Air }.into());
+        assert!(dodge(islet, me, &[foe], &[], 0, Goal::Rods).is_none());
+    }
     /// 血少先補，補到夠才出來；貼近的用劍；火球沒用就躲著等牠靠過來
     #[test]
     fn heals_before_fighting() {
@@ -787,16 +970,88 @@ mod tests {
     fn searches_new_places() {
         let mut n = Notes::default();
         let (mut me, mut way) = (BlockPos::new(0, 60, 0), 0.);
-        n.mark(me);
-        for _ in 0..40 { way = n.way(me, way, &[]).unwrap(); me = leg(me, way, 30.); n.mark(me); }
+        n.mark(me, 3);
+        for _ in 0..40 { way = n.way(me, way, &[], false).unwrap(); me = leg(me, way, 30.); n.mark(me, 3); }
         assert!(n.seen.len() > 400, "40 段只看了 {} 個區塊", n.seen.len());
         let all: Vec<_> = (0..16).map(|k| (me, k as f64 * 22.5)).collect();
-        assert!(n.way(me, 0., &all).is_none());
-        assert!(n.way(me, 0., &all[1..]).is_some_and(|w| w == 0.));
+        assert!(n.way(me, 0., &all, false).is_none());
+        assert!(n.way(me, 0., &all[1..], false).is_some_and(|w| w == 0.));
         n.add(&[BlockPos::new(0, 70, 0), BlockPos::new(1, 70, 0), BlockPos::new(20, 70, 0)]);
         assert_eq!(n.tops.len(), 2);
         n.been.push(BlockPos::new(2, 70, 0));
         assert_eq!(n.next(BlockPos::new(0, 70, 0)), Some(BlockPos::new(20, 70, 0)));
+    }
+    /// 照原版的間隔排要塞和堡壘遺跡（每 27×27 個區塊一個，四成是要塞），從傳送門出發找。
+    /// 走多快是 2026-12-28 伺服器上那趟量的，一秒 0.96 格；沒有怪物、也沒有地形會擋住視線，所以真的會比較低
+    #[test]
+    fn finds_a_fortress_in_an_hour() {
+        struct R(u64); impl R { fn f(&mut self) -> f64 { self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15); let mut z = self.0; z = (z ^ z >> 30).wrapping_mul(0xBF58476D1CE4E5B9); z = (z ^ z >> 27).wrapping_mul(0x94D049BB133111EB); z ^= z >> 31; (z >> 11) as f64 / (1u64 << 53) as f64 } }
+        // 要塞是四條 30 到 100 格的手臂
+        let land = |seed: u64| { let (mut r, mut forts, mut ruins) = (R(seed * 7919 + 13), vec![], vec![]); for zx in -8..=8 { for zz in -8..=8 {
+            let c = BlockPos::new((zx * 27 + (r.f() * 23.) as i32) * 16 + 8, 60, (zz * 27 + (r.f() * 23.) as i32) * 16 + 8);
+            if r.f() < 0.4 { for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] { let long = 30 + (r.f() * 70.) as i32; for n in (0..=long).step_by(10) { forts.push(c + BlockPos::new(d.0 * n, 0, d.1 * n)); } } } else { ruins.push(c); }
+        } } (forts, ruins) };
+        let gate = BlockPos::new(-49, 52, -13);
+        let flat = |a: BlockPos, b: BlockPos| ((a.x - b.x) as f64).hypot((a.z - b.z) as f64);
+        // 回傳每趟結束時一共有幾成找到了。risk 是平均幾秒會碰到一次非回家不可的
+        let run = |mins: f64, risk: f64, loot: bool| -> Vec<usize> {
+            let all = act::tests::share(240, |i| {
+                let (forts, ruins) = land(i as u64);
+                let (forts, ruins) = if loot { (ruins, forts) } else { (forts, ruins) };
+                let (mut r, mut n) = (R(i as u64 * 31 + 5), Notes::default());
+                for t in 0..4 {
+                    let (mut me, mut way, mut shut, mut clock) = (gate, 0., vec![], 0.);
+                    let end = (mins * 60.).min(-risk * r.f().max(1e-9).ln());
+                    while clock < end {
+                        let Some(w) = n.way(me, way, &shut, true) else { shut.clear(); clock += 5.; continue };
+                        way = w;
+                        if r.f() < 0.15 { shut.push((me, w)); clock += 20.; continue; }
+                        for _ in 0..3 {
+                            (me, clock) = (leg(me, w, 10.), clock + 10. / 0.96);
+                            if forts.iter().any(|&f| flat(f, me) < 48.) { return Some(t); }
+                            for &b in ruins.iter().filter(|&&b| flat(b, me) < 48.) { n.ruin(b); }
+                        }
+                        n.mark(me, 3);
+                    }
+                }
+                None
+            });
+            (0..4).map(|t| all.iter().filter(|a| a.is_some_and(|x| x <= t)).count() * 100 / all.len()).collect()
+        };
+        for (mins, risk) in [(15., f64::INFINITY), (60., f64::INFINITY), (15., 198.), (60., 198.), (15., 990.), (60., 990.)] { let got = run(mins, risk, false); println!("找要塞 {mins} 分鐘、平均 {risk} 秒要回家一次：第 1 到 4 趟一共 {got:?}%"); if mins == 60. && risk.is_infinite() { assert!(got[0] >= 65 && got[1] >= 85, "{got:?}"); } }
+        for risk in [f64::INFINITY, 990.] { println!("找堡壘遺跡 60 分鐘、平均 {risk} 秒要回家一次：第 1 到 4 趟一共 {:?}%", run(60., risk, true)); }
+    }
+    /// 箱子旁邊低一格挖得過去；圍好以後房間裡哪裡都看不到她，箱子還是開得了、點得到。只開堡壘遺跡自己的箱子
+    #[test]
+    fn opens_chests_out_of_sight() {
+        let brick = PolishedBlackstoneBricks;
+        for c in [BlockPos::new(3, 60, 0), BlockPos::new(-4, 60, 4), BlockPos::new(0, 60, -3), BlockPos::new(4, 60, 4)] {
+            // 9×9 的房間，地板兩層磚，外面都是地獄岩，她從外面 20 格來
+            let room = move |put: HashMap<BlockPos, BlockKind>| move |p: BlockPos| Some(BlockState::from(put.get(&p).copied().unwrap_or(if p == c { Chest } else if p.x.abs() <= 4 && p.z.abs() <= 4 && (60..64).contains(&p.y) || p == BlockPos::new(20, 60, 0) || p == BlockPos::new(20, 61, 0) { Air } else if p.x.abs() <= 5 && p.z.abs() <= 5 && (58..65).contains(&p.y) { brick } else { Netherrack })));
+            let at = room(HashMap::new());
+            assert!(natural(&at, c));
+            assert!(!natural(room(HashMap::from([(BlockPos::new(1, 60, 1), OakPlanks)])), c), "旁邊有人蓋的東西就是別人的");
+            assert!(burrow(&room(HashMap::from([(c.up(1), Netherrack)])), c).is_empty(), "上面壓著的打不開");
+            let path = tunnel(&at, BlockPos::new(20, 60, 0), c, &[], 64).unwrap();
+            let m = path.last().unwrap().to;
+            assert!(burrow(&at, c).contains(&m) && m.y == 59 && path.iter().all(|s| !s.dig.contains(&c)), "{m:?}");
+            assert!(path[..path.len() - 1].iter().all(|s| !(s.to.x.abs() <= 4 && s.to.z.abs() <= 4 && s.to.y >= 60)), "整條都在牆和地板裡");
+            // 照 shell 圍好：四面的腳和頭，還有頭頂
+            let mut put: HashMap<BlockPos, BlockKind> = path.iter().flat_map(|s| s.dig.clone()).map(|p| (p, Air)).collect();
+            for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] { for y in 0..2 { let q = after(m, d).up(y); if q != c { put.insert(q, Cobblestone); } } }
+            put.insert(m.up(2), Cobblestone);
+            for q in beside(m, c) { if trek::free(&at, q) { put.insert(q, Cobblestone); } }
+            let done = room(put);
+            let eye = m.center_bottom().up(1.62);
+            for x in -4..=4 { for z in -4..=4 { for h in [0.9, 1.62, 1.79] {
+                let q = BlockPos::new(x, 60, z);
+                if q == m.up(1) || !trek::free(&done, q) || !trek::free(&done, q.up(1)) { continue; }
+                let to = q.center_bottom() + Vec3::new(0.11, h, 0.04); // 不要剛好從牆角的線上穿過去
+                let sees = peeps(&done, eye, to, c);
+                assert!(!sees || apart(q, c) <= 2, "箱子 {c:?} 人 {m:?} 站在 {q:?} 高 {h} 看得到她");
+            } } }
+            assert!((c.center() - eye).length() < 3. && done(c.up(1)).unwrap().is_air());
+        }
     }
     /// 要塞被牆擋住就不知道，拆掉牆才看得到
     #[test]

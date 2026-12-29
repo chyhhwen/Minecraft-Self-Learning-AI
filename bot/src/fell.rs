@@ -63,7 +63,7 @@ async fn chop(bot: &Client, fence: &Fence, first: BlockPos, mine: Option<HashSet
     // 木頭會掉在四周
     if tree.len() > 1 {
         for _ in 0..16 {
-            act::fetch(bot, fence, |k| k.to_str().ends_with("_log") || k == ItemKind::OakSapling)?;
+            act::fetch(bot, fence, |k| k.to_str().ends_with("_log") || matches!(k, ItemKind::OakSapling | ItemKind::Apple))?;
             bot.wait_ticks(5).await;
         }
         bot.walk(azalea::WalkDirection::None);
@@ -73,13 +73,15 @@ async fn chop(bot: &Client, fence: &Fence, first: BlockPos, mine: Option<HashSet
 
 /// 橡樹苗要留幾顆
 const YOUNG: i32 = 24;
-/// 樹苗不夠就打搆得到的橡樹葉，最多 20 秒，怪物來了就停
+/// 樹苗不夠，或有金子卻沒有蘋果，就打搆得到的橡樹葉，最多 20 秒，怪物來了就停
 async fn seedlings(bot: &Client, tree: BlockPos) -> Try {
     let have = || act::count(bot, &vec![ItemKind::OakSapling].into());
-    if have()? + crate::boxes::holds("oak_sapling") >= YOUNG || act::room(bot)? == 0 { return Ok(()); }
+    let fruit = crate::smith::hungry(&crate::stock::with(&crate::stock::bag(bot)?, &crate::boxes::all()));
+    let apples = || act::count(bot, &vec![ItemKind::Apple].into());
+    if !fruit && have()? + crate::boxes::holds("oak_sapling") >= YOUNG || act::room(bot)? == 0 { return Ok(()); }
     let begin = std::time::Instant::now();
     let mut bad = HashSet::new();
-    while begin.elapsed().as_secs() < 20 && have()? < YOUNG && act::close(bot)?.is_none() {
+    while begin.elapsed().as_secs() < 20 && if fruit { apples()? == 0 } else { have()? < YOUNG } && act::close(bot)?.is_none() {
         let me = see::block_at(bot.position()?);
         let mut next = None;
         for x in -4..=4 { for y in 0..=6 { for z in -4..=4 {

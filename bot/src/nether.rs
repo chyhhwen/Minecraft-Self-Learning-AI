@@ -49,7 +49,7 @@ pub fn load() -> Vec<(BlockPos, i32)> {
         Some((BlockPos::new(x, y, z), n))
     }).collect()
 }
-fn save(all: &[(BlockPos, i32)]) { std::fs::write(FILE, all.iter().map(|(p, n)| format!("{} {} {} {n}\n", p.x, p.y, p.z)).collect::<String>()).ok(); }
+fn save(all: &[(BlockPos, i32)]) { crate::trial::save(FILE, all.iter().map(|(p, n)| format!("{} {} {} {n}\n", p.x, p.y, p.z)).collect::<String>()).ok(); }
 /// 很近，算同一個池子
 pub fn same(p: BlockPos, q: BlockPos) -> bool { apart(p, q) <= SAME && (q.y - p.y).abs() <= 6 }
 /// 記住一格岩漿。跟已經知道的池子很近就算同一個，記比較大的數字；記成 0 的是不能用的，不改。回傳是不是新的池子
@@ -95,7 +95,7 @@ impl Scout {
     fn save(&mut self) {
         let mut all: Vec<_> = self.seen.iter().collect();
         all.sort();
-        if let Err(e) = std::fs::write(LOOKED, all.iter().map(|(x, z)| format!("{x} {z}\n")).collect::<String>()) { println!("        看過的地方存不起來：{e}"); }
+        if let Err(e) = crate::trial::save(LOOKED, all.iter().map(|(x, z)| format!("{x} {z}\n")).collect::<String>()) { println!("        看過的地方存不起來：{e}"); }
         self.kept = self.seen.len();
     }
     /// 一共看過幾個區塊
@@ -319,14 +319,14 @@ impl Miner {
     /// 缺很多石頭，為什麼現在不能去挖。可以去就是 None，離家多遠不管
     pub fn unfit(&self, bot: &Client, now: u32) -> azalea::Result<Option<String>> {
         // 真的發生過：只算最好的一把，沒有鐵鎬就永遠不到 200 次，帶了 4 把石鎬還是不去挖
-        let picks = see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])?;
+        let picks = see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? + crate::trek::spare(bot)? as u32 * 131;
         Ok(if self.trip.is_some() { Some("已經在挖了".into()) } else if picks < 200 { Some(format!("鎬只能再用 {picks} 次")) } else if now < self.again { Some("剛挖過，等一下".into()) } else { None })
     }
     pub fn close(me: BlockPos) -> bool { build::door().is_some_and(|h| apart(h, me) <= NEAR) }
     /// 蓋東西缺 n 個 what，離家近、鎬也夠的話就去地底挖一趟。回傳去不去
     pub fn quarry(&mut self, bot: &Client, what: ItemKind, n: i32, now: u32) -> azalea::Result<bool> {
         let me = see::block_at(bot.position()?);
-        if n < LOAD || self.unfit(bot, now)?.is_some() || !Self::close(me) { return Ok(false); }
+        if n < LOAD && what != ItemKind::RawGold || self.unfit(bot, now)?.is_some() || !Self::close(me) { return Ok(false); }
         self.rock = Some((what, act::count(bot, &vec![what].into())? + n));
         Ok(true)
     }

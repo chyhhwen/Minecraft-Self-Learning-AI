@@ -30,6 +30,25 @@ pub fn mark(what: &str) {
     add(&format!("!\t{t}\t{what}\n"));
 }
 
+/// 程式要自己結束以前，記下為什麼。放在別的執行緒做，最多等一秒：卡死或出錯的時候，檔案可能正被鎖著。
+/// 真的發生過：69 場裡有一大半沒有結束原因，不知道是程式自己停的，還是被關掉的
+pub fn last(why: &str) {
+    let what = format!("這場結束：{why}");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { mark(&what); let _ = tx.send(()); });
+    let _ = rx.recv_timeout(Duration::from_secs(1));
+}
+/// 伺服器說的斷線原因。會公開在網頁上，所以網址和 IP 遮掉，太長的截短
+pub fn plain(why: Option<String>) -> String {
+    let Some(why) = why else { return "斷線（連線斷掉，伺服器沒說原因）".into() };
+    let words: Vec<String> = why.split_whitespace().map(|w| {
+        let dots = w.split(['.', ':', '/']).filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())).count();
+        if w.contains("://") || w.contains("www.") || dots >= 4 || w.contains('.') && w.split('.').all(|p| !p.is_empty()) && w.is_ascii() && w.split('.').count() > 1 && w.chars().any(|c| c.is_ascii_alphabetic()) { "…".into() } else { w.to_string() }
+    }).collect();
+    let s: String = words.join(" ").chars().take(60).collect();
+    if s.is_empty() { plain(None) } else { format!("斷線（{s}）") }
+}
+
 /// 從進伺服器開始記，一直記到離線。trip 是有特別要做的事，不是自己玩
 pub async fn record(bot: Client, state: State, trip: Option<&'static str>) {
     let start = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -41,6 +60,8 @@ pub async fn record(bot: Client, state: State, trip: Option<&'static str>) {
     for n in 1u32.. {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let doing = trip.map_or_else(|| state.0.lock().unwrap().doing.clone(), |t| t.into());
+        mood::drift(&bot, &doing);
+        crate::brawl::rest(&bot, false);
         if let Ok(new) = spot(&bot, doing) && new != old { add(&line(begun.elapsed().as_secs(), &old, &new)); old = new; }
         if n.is_multiple_of(150) { let _ = tokio::task::spawn_blocking(make).await; }
     }
@@ -94,6 +115,14 @@ fn brief(s: &str) -> Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 斷線原因看得到，但是 IP 和網址不會放上網頁
+    #[test]
+    fn hides_addresses_in_the_reason() {
+        assert_eq!(plain(None), "斷線（連線斷掉，伺服器沒說原因）");
+        assert_eq!(plain(Some("Server closed".into())), "斷線（Server closed）");
+        assert_eq!(plain(Some("Kicked for flying\nby 10.0.0.1:25565 see https://a.example.com/x or mc.example.net".into())), "斷線（Kicked for flying by … see … or …）");
+        assert!(plain(Some("字".repeat(200))).chars().count() < 70);
+    }
     /// 一樣的字不重複寫，換行不會把一筆拆成兩筆
     #[test]
     fn one_line_each() {

@@ -109,8 +109,9 @@ pub async fn quaff(bot: &Client, f: impl Fn(&ItemStack) -> bool) -> Try<bool> {
     let menu = bot.menu()?;
     let Some(slot) = menu.player_slots_range().find(|&n| menu.slot(n).is_some_and(&f)) else { return Ok(false) };
     let splash = menu.slot(slot).is_some_and(|i| i.kind() == ItemKind::SplashPotion);
-    let left = || bot.menu().map(|m| m.slots()[m.player_slots_range()].iter().filter(|i| f(i)).map(|i| i.count()).sum::<i32>());
-    let (before, now) = (left()?, bot.direction()?);
+    // 喝完會少一瓶；可以喝好幾次的，是說明變了
+    let all = || bot.menu().map(|m| { let mut all: Vec<ItemStack> = m.slots()[m.player_slots_range()].iter().filter(|i| f(i)).cloned().collect(); all.sort_by_key(|i| format!("{i:?}")); all });
+    let (before, now) = (all()?, bot.direction()?);
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
     grab(bot, slot, *menu.hotbar_slots_range().start())?;
@@ -122,11 +123,33 @@ pub async fn quaff(bot: &Client, f: impl Fn(&ItemStack) -> bool) -> Try<bool> {
     let mut used = false;
     for _ in 0..50 {
         bot.wait_ticks(1).await;
-        used = left()? < before;
+        used = all()? != before;
         if used { break; }
     }
     bot.set_direction(now.y_rot(), now.x_rot());
     if used { Ok(true) } else { Err("藥水用不了".into()) }
+}
+/// 左手該換成什麼。血剩不到四成五就拿不死圖騰，會死的那一下能救回來；補到七成五再換回盾牌
+fn left(now: ItemKind, hp: f32, totem: bool, shield: bool) -> Option<ItemKind> {
+    match now {
+        ItemKind::TotemOfUndying => (hp >= 0.75 && shield).then_some(ItemKind::Shield),
+        _ => (hp < 0.45 && totem).then_some(ItemKind::TotemOfUndying),
+    }
+}
+/// 照血量換左手拿的東西。回傳有沒有換
+pub async fn ward(bot: &Client) -> Try<bool> {
+    let menu = bot.menu()?;
+    let find = |k: ItemKind| menu.player_slots_range().find(|&n| menu.slot(n).is_some_and(|i| i.is_present() && i.kind() == k));
+    let now = menu.slot(Player::OFFHAND_SLOT).map_or(ItemKind::Air, |i| i.kind());
+    let hp = bot.health()? / *crate::MOST.lock().unwrap();
+    if hp <= 0. { return Ok(false); }
+    let Some(k) = left(now, hp, find(ItemKind::TotemOfUndying).is_some(), find(ItemKind::Shield).is_some()) else { return Ok(false) };
+    let from = find(k).ok_or("東西不見了")?;
+    let bag = bot.open_inventory()?;
+    for n in [from, Player::OFFHAND_SLOT, from] { bag.left_click(n); }
+    bot.wait_ticks(3).await;
+    println!("        左手換成 {}，血 {:.1}", k.to_str(), bot.health()?);
+    Ok(true)
 }
 /// 要做的裝備和各要幾個鐵錠。劍和盾牌便宜又最能保命，先做；再來是最擋傷害的。都齊了才用鑽石做更好的，見 gems
 const GEAR: [(ItemKind, ItemKind, u32); 7] = [
@@ -153,6 +176,10 @@ fn worn_at(what: ItemKind) -> Option<usize> {
     })
 }
 
+/// 打架要的都齊了：劍、盾牌和四件護甲。水桶不算，少一個水桶不用躲怪物
+pub fn armored(bot: &Client) -> azalea::Result<bool> { Ok(lacks(bot)?.iter().all(|l| l.0 == ItemKind::Bucket)) }
+/// 用最好的武器，一秒大約打多少。邊退邊打的時候跳砍比較少，就不多算
+pub fn might(bot: &Client) -> azalea::Result<f64> { Ok(weapon(bot)?.map_or(2., |w| w.1)) }
 /// 還沒有的裝備，照順序，和各要幾個鐵錠
 pub fn lacks(bot: &Client) -> azalea::Result<Vec<(ItemKind, u32)>> { Ok(absent(bot)?.iter().map(|g| (g.0, g.2)).collect()) }
 /// 還沒有的裝備：鐵的和鑽石的各是什麼
@@ -161,19 +188,23 @@ fn absent(bot: &Client) -> azalea::Result<Vec<(ItemKind, ItemKind, u32)>> {
     let menu = bot.menu()?;
     let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
         // 商店買的或撿到的，不比鐵的差就不用再做
-        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || same_place(i.kind(), iron) && tough(i) >= tough(&iron));
+        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || same_place(i.kind(), iron) && tough(i) >= tough(&iron) || iron == ItemKind::IronSword && i.kind().to_str().ends_with("_sword") && power(i) >= power(&iron));
         menu.slots()[menu.player_slots_range()].iter().any(good) || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(good))
     };
     Ok(GEAR.into_iter().filter(|g| !has(g)).collect())
 }
 
-/// 鐵的都齊了，鑽石又夠，就做更好的：先劍（2 顆），再胸甲（8 顆）。n 是有幾顆鑽石，沒有木頭就先不做劍
+/// 鐵的都齊了，鑽石又夠，就做更好的：先劍（2 顆），再胸甲（8 顆）、護腿、頭盔、靴子，一共 26 顆。已經有一樣好或更好的就不做。n 是有幾顆鑽石，沒有木頭就先不做劍
 pub fn gems(bot: &Client, n: u32) -> azalea::Result<Option<ItemKind>> {
     let menu = bot.menu()?;
     let any = |f: &dyn Fn(ItemKind) -> bool| menu.slots()[1..].iter().any(|i| i.is_present() && f(i.kind()));
     let wood = any(&|k| k == ItemKind::Stick || k.to_str().ends_with("_log")) || planks(bot)?.is_some();
-    Ok(pick(n, wood, |k| any(&|i| i == k)))
+    // 商店買的、獄髓的，不比鑽石的差就不用再做
+    let better = |k: ItemKind| menu.slots()[1..].iter().any(|i| i.is_present() && same_slot(i.kind(), k) && if k == ItemKind::DiamondSword { power(i) >= power(&k) } else { tough(i) >= tough(&k) });
+    Ok(pick(n, wood, |k| any(&|i| i == k) || better(k)))
 }
+/// 是同一種劍，或穿在同一個地方
+fn same_slot(a: ItemKind, b: ItemKind) -> bool { let end = |k: ItemKind| k.to_str().rsplit('_').next().unwrap_or("").to_string(); end(a) == end(b) }
 /// 有 2 片以上的木板是哪一種
 fn planks(bot: &Client) -> azalea::Result<Option<ItemKind>> {
     Ok(bot.menu()?.slots()[1..].iter().find(|i| i.count() >= 2 && i.kind().to_str().ends_with("_planks")).map(|i| i.kind()))
@@ -198,7 +229,7 @@ pub async fn upgrade(bot: &Client, table: BlockPos) -> Try {
     }
     Ok(())
 }
-const GEMS: [(ItemKind, u32); 2] = [(ItemKind::DiamondSword, 2), (ItemKind::DiamondChestplate, 8)];
+const GEMS: [(ItemKind, u32); 5] = [(ItemKind::DiamondSword, 2), (ItemKind::DiamondChestplate, 8), (ItemKind::DiamondLeggings, 7), (ItemKind::DiamondHelmet, 5), (ItemKind::DiamondBoots, 4)];
 
 /// 用身邊的工作台做一件裝備
 pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try {
@@ -246,6 +277,14 @@ pub async fn don(bot: &Client, what: ItemKind) -> Try {
     bag.left_click(from);
     bot.wait_ticks(10).await;
     if bot.menu()?.slot(to).is_some_and(|i| i.kind() == what) { Ok(()) } else { Err("穿不上去".into()) }
+}
+/// 身上穿著的這件脫下來放進背包。沒穿著就不用動
+pub async fn doff(bot: &Client, what: ItemKind) -> Try {
+    let menu = bot.menu()?;
+    let Some(at) = Player::ARMOR_SLOTS.into_iter().find(|&n| menu.slot(n).is_some_and(|i| i.kind() == what)) else { return Ok(()) };
+    bot.open_inventory()?.shift_click(at);
+    bot.wait_ticks(10).await;
+    if bot.menu()?.slot(at).is_none_or(|i| i.is_empty()) { Ok(()) } else { Err("脫不下來".into()) }
 }
 /// 背包快滿的時候可以丟掉哪幾格：用不到的石頭和雜物，還有留夠了以後多的鵝卵石和土。不在名單上的都不丟。
 /// want 是正在蓋的還缺的原料，也不丟。每格是什麼、幾個、有沒有自己的名字。有名字的是伺服器的特殊東西，用打火石、羽毛、腐肉當外觀，不能丟
@@ -606,7 +645,7 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     let point = aim(bot, at, false)?.ok_or(UNSEEN)?;
     let before = block(bot, at)?;
     // 石頭和礦拿最好的鎬，木頭拿斧頭；土不要用鎬，會白白磨損
-    if BlockKind::from(before) == BlockKind::Obsidian { bot.hold(ItemKind::DiamondPickaxe)?; } // 鐵鎬挖黑曜石什麼都不會掉，鑽石鎬只留著挖這個
+    if VANILLA_TAGS[tag::NEEDS_DIAMOND_TOOL].contains(&before.into()) { if bot.hold(ItemKind::NetheritePickaxe).is_err() { bot.hold(ItemKind::DiamondPickaxe)?; } } // 黑曜石和遠古遺骸用鐵鎬挖什麼都不會掉，鑽石鎬只留著挖這些
     else if stony(before) {
         let gem = || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > KEEP) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
         // 挖蓋東西的石頭用石鎬就好。鑽石和金礦要鐵鎬，用石鎬挖什麼都不會掉
@@ -884,9 +923,9 @@ pub const CLOSE: f64 = 14.;
 /// 這麼近有過得來的精英怪，就不用魔法打任何怪物，牠們 30 格內都會追過來。
 /// 真的發生過：隔著 19 格打一隻，旁邊 18 隻一起追來；打起來以後不能傳送，被追了 50 格打死
 pub const HORDE: f64 = 32.;
-/// 裝備齊、血夠、會用魔法，附近也沒有過得來的精英怪：普通怪物打得贏，不用看到就躲
+/// 有劍有盾有護甲、血有六成，附近也沒有要躲的精英怪：普通怪物打得贏，不用看到就躲
 pub fn bold(bot: &Client) -> azalea::Result<bool> {
-    Ok(bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && bot.hunger()?.food >= 12 && crate::magic::learned() && lacks(bot)?.is_empty() && menace(bot, 24.)?.is_empty())
+    Ok(bot.health()? >= *crate::MOST.lock().unwrap() * 0.6 && bot.hunger()?.food > 6 && armored(bot)? && strong(bot)? && crate::brawl::dread(bot, 24.)?.is_empty())
 }
 /// far 格內真的過得來的精英怪站在哪裡，關在洞穴裡的不算，躲在水裡的要算。近的在前
 pub fn menace(bot: &Client, far: f64) -> azalea::Result<Vec<BlockPos>> {
@@ -986,8 +1025,14 @@ async fn plunge(bot: &Client, at: BlockPos) -> Try<bool> {
 pub async fn fight(bot: &Client, at: BlockPos) -> Try {
     // 被圍住或血不多的時候，有藥水就先喝
     let (crowd, hp) = (see::foes(bot)?.iter().filter(|(e, _)| e.position().is_ok_and(|p| bot.position().is_ok_and(|m| p.distance_to(m) < 6.))).count(), bot.health()? / *crate::MOST.lock().unwrap());
-    if (crowd >= 3 || hp < 0.6) && hp > 0.3 && let Err(e) = crate::potion::sip(bot, crate::potion::Plight { tough: crowd >= 3, weak: hp < 0.6, ..Default::default() }).await { println!("        {e}"); }
-    if hp > 0.5 && plunge(bot, at).await? { return Ok(()); }
+    let boss = crate::brawl::nerve(bot)?;
+    let hard = crowd >= 3 || boss;
+    if let Err(e) = ward(bot).await { println!("        左手換不了：{e}"); }
+    if (hard || hp < 0.6) && hp > 0.3 && let Err(e) = crate::potion::sip(bot, crate::potion::Plight { tough: hard, weak: hp < 0.6, ..Default::default() }).await { println!("        {e}"); }
+    // 血不到一半，又還沒貼上來，就吃金蘋果
+    if hp < 0.5 && !golden(bot)? && let Err(e) = gild(bot).await { println!("        金蘋果吃不下去：{e}"); }
+    // 墊高要一秒多，精英怪會趁機打，所以對牠不用重錘
+    if !boss && hp > 0.5 && plunge(bot, at).await? { return Ok(()); }
     let mut up = false;
     let did = bout(bot, at, &mut up).await;
     if up { lower(bot); } // 中途出錯也要放下盾牌，不然接著不能挖
@@ -998,14 +1043,16 @@ pub async fn fight(bot: &Client, at: BlockPos) -> Try {
 fn lower(bot: &Client) {
     bot.write_packet(ServerboundPlayerAction { action: s_player_action::Action::ReleaseUseItem, pos: BlockPos::new(0, 0, 0), direction: Direction::Down, seq: 0 });
 }
+/// 盾牌要不要舉著。up 是現在舉著，room 是有地方退。有地方退就放下，舉著走不快；武器快好了才舉的話來不及放下
+fn guard(up: bool, room: bool, ground: bool, left: usize) -> bool { !room && (up || ground && left > RISE) }
 /// 這一刻該做什麼
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Beat { Wait, Jump, Hit }
+pub enum Beat { Wait, Jump, Hit }
 /// 起跳到開始往下掉要這麼多 tick，所以武器快好的時候就先跳
 const RISE: usize = 6;
 /// 跳砍的節奏：往下掉的時候打中是暴擊，1.5 倍傷害。left 是武器還要幾 tick 才好，fall 是正在往下掉，
 /// leap 是這一下可以用跳的。跳起來卻沒打到，落地就直接打，不會一直跳
-fn beat(left: usize, ground: bool, fall: bool, leap: bool) -> Beat {
+pub fn beat(left: usize, ground: bool, fall: bool, leap: bool) -> Beat {
     match (ground, leap) {
         (false, _) if left == 0 && fall => Beat::Hit,
         (false, _) => Beat::Wait,
@@ -1027,7 +1074,8 @@ fn sweeps(bot: &Client) -> azalea::Result<bool> {
     let me = bot.position()?;
     Ok(see::foes(bot)?.iter().filter(|(e, _)| e.position().is_ok_and(|p| p.distance_to(me) < 3.)).count() >= 3)
 }
-/// 一直打，最多 6 秒，回傳打了幾下。能跳就跳砍；武器冷卻的時候舉盾牌，面向怪物才擋得到
+/// 一直打，最多 6 秒，打精英怪 15 秒，回傳打了幾下。武器冷卻的時候往後退，讓牠搆不到（見 brawl.rs）；
+/// 退不了就站著，能跳就跳砍，冷卻的時候舉盾牌，面向怪物才擋得到
 async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
     let ready = wield(bot)?;
     let wait = if ready { 0 } else { 13 }; // 剛換成劍，伺服器會重新算冷卻，太早打沒力
@@ -1036,11 +1084,33 @@ async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
     let mut leapt = false; // 這一下已經跳過了
     let mut last: Option<(EntityRef, f32, bool)> = None; // 剛打的那隻、打之前的血、是不是跳砍
     let mut hurt: [Vec<String>; 2] = Default::default(); // 站著打和跳砍各掉多少血，用來比哪個痛
-    for t in 0..120 {
+    let mut gone: Option<f64> = None; // 上一 tick 離對手多遠
+    let most = if crate::brawl::nerve(bot)? { 300 } else { 120 };
+    for t in 0..most {
         if let Some((foe, was, crit)) = &last && let Ok(now) = foe.health() && now < *was { hurt[*crit as usize].push(format!("{:.1}", was - now)); last = None; }
         if hits > 0 && (bot.health()? <= FLEE || creeper(bot)?) { break; }
+        // 精英怪打到一半不敢打了，馬上收手去逃
+        if most > 120 && t % 5 == 0 && !crate::brawl::dread(bot, WARY)?.is_empty() { break; }
+        // 腳步：苦力怕照舊打一下就跑，不繞著牠
+        let foe = if creeper(bot)? { None } else { crate::brawl::rival(bot)? };
+        crate::brawl::track(bot, foe.as_ref().map(|f| &f.0));
+        let mut room = false; // 有地方退，就不用舉盾牌，舉著走不快
+        let mut near = true;
+        if let Some((_, kind, feet)) = &foe {
+            let me = bot.position()?;
+            let gap = (feet.x - me.x).hypot(feet.z - me.z);
+            let left = bot.attack_cooldown_remaining_ticks();
+            let step = crate::brawl::foot(gap, gone.unwrap_or(gap) - gap, left, *kind == Kind::Archer);
+            let yaw = direction_looking_at(bot.eye_position()?, feet.up(1.)).y_rot();
+            let way = { let world = bot.world()?; let world = world.read(); crate::brawl::keys(|p| world.get_block_state(p), me, yaw, step) };
+            bot.walk(way.unwrap_or_default());
+            // 射箭的，或已經被貼上來，才舉盾牌
+            (room, near, gone) = (way.is_some() && *kind != Kind::Archer && gap >= crate::brawl::CAUGHT, gap <= crate::brawl::HOP, Some(gap));
+        } else { bot.walk(WalkDirection::None); gone = None; }
         let Some((foe, kind, p)) = target(bot, Some(at))? else {
-            calm += 1;
+            // 還在追過來或退開的，看著牠等武器好
+            if let Some((_, _, feet)) = &foe { let d = direction_looking_at(bot.eye_position()?, feet.up(1.)); bot.set_direction(d.y_rot(), d.x_rot()); }
+            calm += if foe.is_some() && t % 4 != 0 { 0 } else { 1 };
             if calm > 10 { break; } // 半秒都打不到，就讓保命規則決定
             bot.wait_ticks(1).await;
             continue;
@@ -1050,7 +1120,7 @@ async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
         bot.set_direction(d.y_rot(), d.x_rot());
         let (body, left) = (bot.physics()?, bot.attack_cooldown_remaining_ticks().max(wait.max(t) - t));
         let (ground, fall) = (body.on_ground(), body.velocity.y < 0. && body.fall_distance > 0.);
-        let next = beat(left, ground, fall, !leapt && kind != Kind::Creeper && headroom(bot)? && !sweeps(bot)?);
+        let next = beat(left, ground, fall, !leapt && kind != Kind::Creeper && !(room && near) && headroom(bot)? && !sweeps(bot)?);
         if next != Beat::Wait {
             if *up { // 舉著盾牌不能打
                 lower(bot);
@@ -1069,13 +1139,15 @@ async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
             (hits, leapt) = (hits + 1, false);
             bot.wait_ticks(1).await;
             if kind == Kind::Creeper { break; }
-        } else if shield && !*up && ground && left > RISE {
+        } else if shield && *up && !guard(true, room, ground, left) { lower(bot); *up = false;
+        } else if shield && !*up && guard(false, room, ground, left) {
             bot.write_packet(ServerboundUseItem { hand: InteractionHand::OffHand, seq: 0, y_rot: d.y_rot(), x_rot: d.x_rot() });
             *up = true;
         }
         bot.wait_ticks(1).await;
     }
-    for _ in 0..20 { if bot.physics()?.on_ground() { break; } bot.wait_ticks(1).await; } // 落地了才做別的事
+    bot.walk(WalkDirection::None);
+    for _ in 0..20 { crate::brawl::track(bot, None); if bot.physics()?.on_ground() { break; } bot.wait_ticks(1).await; } // 落地了才做別的事
     if hurt.iter().any(|h| !h.is_empty()) { println!("        傷害：站著打 [{}]，跳砍 [{}]", hurt[0].join(" "), hurt[1].join(" ")); }
     Ok(hits)
 }
@@ -1117,6 +1189,33 @@ pub fn food() -> Kinds {
 }
 pub fn has_food(bot: &Client) -> bool { count(bot, &food()).is_ok_and(|n| n > 0) }
 
+/// 金蘋果的效果還在
+pub fn golden(bot: &Client) -> azalea::Result<bool> { Ok(bot.component::<azalea::entity::ActiveEffects>()?.0.contains_key(&MobEffect::Absorption)) }
+/// 打架的時候吃一個金蘋果：血多 4 點，再慢慢補。要 1.6 秒，邊吃邊退。沒有就回傳 false。平常餓了不吃這個
+pub async fn gild(bot: &Client) -> Try<bool> {
+    let k: Kinds = vec![ItemKind::GoldenApple, ItemKind::EnchantedGoldenApple].into();
+    let had = count(bot, &k)?;
+    if had == 0 { return Ok(false); }
+    bot.set_jumping(false);
+    bot.hold(k.clone())?;
+    bot.wait_ticks(2).await;
+    use_held(bot)?;
+    let mut ate = false;
+    for _ in 0..45 {
+        if let Some((_, _, feet)) = crate::brawl::rival(bot)? {
+            let me = bot.position()?;
+            let yaw = direction_looking_at(bot.eye_position()?, feet.up(1.)).y_rot();
+            bot.set_direction(yaw, 0.);
+            let way = { let world = bot.world()?; let world = world.read(); crate::brawl::keys(|p| world.get_block_state(p), me, yaw, crate::brawl::Step::Back) };
+            bot.walk(way.unwrap_or_default());
+        } else { bot.walk(WalkDirection::None); }
+        bot.wait_ticks(1).await;
+        if count(bot, &k)? < had { ate = true; break; }
+    }
+    bot.walk(WalkDirection::None);
+    if ate { println!("        吃了金蘋果，血 {:.1}", bot.health()?); }
+    Ok(ate)
+}
 /// 生的肉和煮熟變成什麼
 const RAW: [(ItemKind, ItemKind); 4] = [
     (ItemKind::Beef, ItemKind::CookedBeef), (ItemKind::Porkchop, ItemKind::CookedPorkchop),
@@ -1238,6 +1337,25 @@ async fn place(bot: &Client, column: BlockPos, item: ItemKind) -> Try {
     Err("伺服器沒讓它放下去".into())
 }
 
+/// 在身邊空著的地方放下工作台，四面都是石頭就先挖一格。回傳放在哪裡
+pub async fn bench(bot: &Client, me: BlockPos) -> Try<BlockPos> {
+    halt(bot, me).await?;
+    let sides = [me.north(1), me.south(1), me.east(1), me.west(1)];
+    let full = |p: BlockPos| -> azalea::Result<bool> { Ok(block(bot, p)?.is_collision_shape_full()) };
+    let mut at = None;
+    for p in sides { if block(bot, p)?.is_air() && full(p.down(1))? { at = Some(p); break; } }
+    // 挖開以後旁邊不能是水或岩漿
+    if at.is_none() { for p in sides {
+        let ok = { let world = bot.world()?; let world = world.read(); crate::go::clear(|q| world.get_block_state(q), &[p], |_| false).is_some() && !crate::nether::beside(|q| world.get_block_state(q), p) };
+        if ok && full(p.down(1))? && break_block(bot, p).await.is_ok() { at = Some(p); break; }
+    } }
+    let at = at.ok_or("旁邊沒地方放工作台")?;
+    bot.hold(ItemKind::CraftingTable)?;
+    face(bot, aim(bot, at.down(1), true)?.ok_or("看不到地面")?).await?;
+    bot.block_interact(at.down(1));
+    for _ in 0..40 { bot.wait_ticks(1).await; if BlockKind::from(block(bot, at)?) == BlockKind::CraftingTable { return Ok(at); } }
+    Err("工作台放不下去".into())
+}
 /// 身上有幾塊生肉
 pub fn raw(bot: &Client) -> azalea::Result<i32> { count(bot, &RAW.map(|r| r.0).to_vec().into()) }
 /// 煮 n 塊要放什麼燃料、放幾個：煤一個煮 8 塊，木板和原木一個煮 1 塊半
@@ -1586,14 +1704,24 @@ pub mod tests {
         // 護甲照實際的數字比，商店的皮帽不會換掉鐵帽
         assert_eq!((low(25.5, false), low(25.5, true), low(20., false)), (15, 22, 12));
         // 先劍再胸甲；沒木頭就先做胸甲；做過的不再做
-        assert_eq!([pick(1, true, |_| false), pick(5, true, |_| false), pick(14, false, |_| false), pick(5, false, |_| false)], [None, Some(DiamondSword), Some(DiamondChestplate), None]);
-        assert_eq!([pick(12, true, |k| k == DiamondSword), pick(7, true, |k| k == DiamondSword), pick(64, true, |_| true)], [Some(DiamondChestplate), None, None]);
+        assert_eq!([pick(1, true, |_| false), pick(5, true, |_| false), pick(14, false, |_| false), pick(5, false, |_| false), pick(3, false, |_| false)], [None, Some(DiamondSword), Some(DiamondChestplate), Some(DiamondHelmet), None]);
+        assert_eq!([pick(12, true, |k| k == DiamondSword), pick(7, true, |k| k == DiamondSword), pick(64, true, |_| true)], [Some(DiamondChestplate), Some(DiamondLeggings), None]);
         assert!(tough(&DiamondChestplate) > tough(&IronChestplate) && tough(&IronHelmet) > tough(&LeatherHelmet) && tough(&IronHelmet) > 0.);
         assert!(same_place(LeatherHelmet, IronHelmet) && !same_place(LeatherBoots, IronHelmet) && !same_place(DiamondSword, IronSword) && !same_place(Bucket, Shield));
         // 沒有武器時拿鎬，不會拿會畫領地的木鋤頭，也不會拿土
         for k in [BlockKind::WeepingVines, BlockKind::WeepingVinesPlant, BlockKind::TwistingVines, BlockKind::CrimsonFungus] { assert!(tangle(k.into()), "{k:?}"); }
         for k in [BlockKind::Air, BlockKind::Stone, BlockKind::Torch, BlockKind::Wheat, BlockKind::Water, BlockKind::NetherPortal, BlockKind::OakSapling] { assert!(!tangle(k.into()), "{k:?}"); }
         assert!(p(WoodenPickaxe) > 2.1 && p(WoodenHoe) <= 2.1 && p(Dirt) <= 2.1);
+    }
+    /// 舉盾牌的每一種情況：有地方退就不舉，退不了又還要等才舉，舉了就舉到要打
+    #[test]
+    fn shields_only_when_cornered() {
+        for up in [false, true] { for room in [false, true] { for ground in [false, true] { for left in 0..30 {
+            let g = guard(up, room, ground, left);
+            assert!(!(room && g), "有地方退就不舉");
+            assert!(room || !up || g, "還沒要打不放下");
+            assert_eq!(!up && g, !up && !room && ground && left > RISE);
+        } } } }
     }
     #[test]
     fn gear_costs_match_the_game() {

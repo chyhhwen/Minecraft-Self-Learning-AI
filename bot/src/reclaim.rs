@@ -21,7 +21,7 @@ fn read(s: &str) -> Vec<BlockPos> {
 fn load() -> Vec<BlockPos> { read(&std::fs::read_to_string(FILE).unwrap_or_default()) }
 /// 還有幾個沒收回來
 pub fn left() -> usize { load().len() }
-fn save(all: &[BlockPos]) { if let Err(e) = std::fs::write(FILE, all.iter().map(|p| format!("{} {} {}\n", p.x, p.y, p.z)).collect::<String>()) { println!("        放過的位置記不下來：{e}"); } }
+fn save(all: &[BlockPos]) { if let Err(e) = crate::trial::save(FILE, all.iter().map(|p| format!("{} {} {}\n", p.x, p.y, p.z)).collect::<String>()) { println!("        放過的位置記不下來：{e}"); } }
 /// 剛放了一個
 pub fn note(p: BlockPos) { let mut all = load(); all.push(p); save(&all); }
 fn forget(p: BlockPos) { let mut all = load(); all.retain(|q| *q != p); save(&all); }

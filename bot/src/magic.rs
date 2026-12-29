@@ -7,7 +7,7 @@ use azalea::block::BlockState;
 use azalea::prelude::*;
 use azalea::physics::collision::BlockWithShape;
 use azalea::{BlockPos, Vec3, WalkDirection};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering::Relaxed}};
 use std::time::{Duration, Instant};
 
 /// 血條上面那行字，伺服器在技能模式裡會一直送：法力 44/44　1 火球術 ✔
@@ -22,6 +22,19 @@ pub fn least(kind: Kind, hole: bool) -> f64 { if kind == Kind::Archer { 3. } els
 const NEAR: f64 = 7.;
 /// 放一次要這麼多法力
 const COST: u32 = 15;
+/// 上次是因為法力用完才停的
+static DRY: AtomicBool = AtomicBool::new(false);
+pub fn dry() -> bool { DRY.load(Relaxed) }
+/// 是不是回魔力的東西。伺服器自己做的，效果只寫在名字上
+fn blue(kind: &str, name: &str) -> bool { (kind.ends_with("potion") || kind.ends_with("bottle")) && ["魔力", "回魔"].iter().any(|w| name.contains(w)) }
+/// 法力用完了，有回魔藥水就喝一瓶，馬上可以再打。技能模式裡背包是鎖住的，所以離開了才喝；怪物靠太近就不喝。回傳喝了沒
+pub async fn refill(bot: &Client) -> Try<bool> {
+    if on(bot)? || seen(bot)?.first().is_some_and(|f| f.0 < 5.) { return Ok(false); }
+    if !act::quaff(bot, |i| crate::menu::title(i).is_some_and(|t| blue(i.kind().to_str(), &t))).await? { return Ok(false); }
+    DRY.store(false, Relaxed);
+    println!("        喝了回魔藥水");
+    Ok(true)
+}
 /// 一次最多打多久
 const LONG: Duration = Duration::from_secs(45);
 
@@ -99,6 +112,7 @@ pub async fn duel(bot: &Client, fence: &Fence) -> Try<u32> {
 async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
     let (begin, mut calm, mut n) = (Instant::now(), 0, 0);
     let mut stuck = 0; // 到第幾 tick 以前先不要再試著跑
+    DRY.store(false, Relaxed);
     while begin.elapsed() < LONG {
         // 打起來就不能傳送，精英怪靠過來就先收手
         if !act::menace(bot, act::WARY)?.is_empty() { println!("        精英怪來了，不打了"); break; }
@@ -119,6 +133,8 @@ async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
             println!("        放第 {n} 次，{far:.1} 格，血 {:.1}{left}", bot.health()?);
             continue;
         }
+        // 法力不夠再放一次就不等了，離開技能模式換武器。以前會在這裡等法力回來，最多等到 45 秒
+        if n > 0 && mana(&bar).is_some_and(|m| m.0 < COST) { println!("        法力沒了，換武器"); DRY.store(true, Relaxed); break; }
         if far < NEAR && stuck == 0 && let Err(e) = run(bot, fence, &foes).await { println!("        跑不開：{e}"); stuck = 40; }
         bot.wait_ticks(1).await;
     }
@@ -146,6 +162,11 @@ async fn run(bot: &Client, fence: &Fence, foes: &[(f64, Vec3, BlockPos, Kind)]) 
 mod tests {
     use super::*;
     /// 真伺服器送來的字
+    #[test]
+    fn knows_mana_potions() {
+        for n in ["初階瞬回魔力藥水", "初階緩回魔力藥水", "冥想回魔花茶", "旅者魔力隨身壺"] { assert!(blue("minecraft:potion", n), "{n}"); }
+        assert!(!blue("minecraft:potion", "初階瞬間補血藥水") && !blue("minecraft:enchanted_book", "魔力之書"));
+    }
     #[test]
     fn reads_the_bar() {
         assert_eq!(mana("法力 44/44　1 火球術 ✔"), Some((44, 44)));

@@ -9,7 +9,7 @@ pub type Pile = BTreeMap<String, i32>;
 /// 做什麼、一次做出幾個、怎麼排（一列一列，用 / 隔開）、每個字母是什麼
 type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
 /// 排在後面的只用得到前面的，所以照這個順序做就對了
-const RECIPES: [Recipe; 49] = [
+const RECIPES: [Recipe; 54] = [
     ("oak_planks", 4, "L", &[('L', "oak_log")]),
     ("stick", 4, "P/P", &[('P', "oak_planks")]),
     ("torch", 4, "C/S", &[('C', "coal"), ('S', "stick")]),
@@ -58,10 +58,16 @@ const RECIPES: [Recipe; 49] = [
     ("blaze_powder", 2, "R", &[('R', "blaze_rod")]),
     ("brewing_stand", 1, " R /CCC", &[('R', "blaze_rod"), ('C', "cobblestone")]),
     ("magma_cream", 1, "PS", &[('P', "blaze_powder"), ('S', "slime_ball")]),
+    ("golden_apple", 1, "GGG/GAG/GGG", &[('G', "gold_ingot"), ('A', "apple")]),
+    ("iron_sword", 1, "I/I/S", &[('I', "iron_ingot"), ('S', "stick")]),
+    ("smithing_table", 1, "II/PP/PP", &[('I', "iron_ingot"), ('P', "oak_planks")]),
+    ("netherite_ingot", 1, "SSS/SGG/GG ", &[('S', "netherite_scrap"), ('G', "gold_ingot")]),
+    // 要先有一個才能複製，所以缺的時候不會自己去做，見 smith.rs
+    (crate::smith::TEMPLATE, 2, "DTD/DND/DDD", &[('D', "diamond"), ('T', crate::smith::TEMPLATE), ('N', "netherrack")]),
     ("ender_eye", 1, "PE", &[('P', "blaze_powder"), ('E', "ender_pearl")]),
 ];
 /// 要用熔爐燒的：燒出什麼、拿什麼燒
-pub const SMELT: [(&str, &str); 3] = [("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold")];
+pub const SMELT: [(&str, &str); 4] = [("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris")];
 /// 自己知道去哪裡拿的原料。做得出來、又只要這些的才會等材料；其他的缺了也算蓋好，有了再補
 const FOUND: [&str; 3] = ["oak_log", "cobblestone", "cobbled_deepslate"];
 
@@ -80,12 +86,14 @@ pub fn with(a: &Pile, b: &Pile) -> Pile {
 }
 
 fn recipe(what: &str) -> Option<&'static Recipe> { RECIPES.iter().find(|r| r.0 == what) }
+/// 不用先有一個自己就做得出來的
+fn fresh(what: &str) -> Option<&'static Recipe> { recipe(what).filter(|r| r.3.iter().all(|a| a.1 != what)) }
 /// 會不會做
 pub fn known(what: &str) -> bool { recipe(what).is_some() }
 /// 做一次要用哪些、各幾個
 fn uses(r: &Recipe) -> Vec<(&'static str, i32)> { r.3.iter().map(|&(c, k)| (k, r.2.chars().filter(|&x| x == c).count() as i32)).collect() }
 /// 只要 FOUND 裡的原料就做得出來
-pub fn common(what: &str) -> bool { FOUND.contains(&what) || SMELT.iter().any(|s| s.0 == what && common(s.1)) || recipe(what).is_some_and(|r| r.3.iter().all(|a| common(a.1))) }
+pub fn common(what: &str) -> bool { FOUND.contains(&what) || SMELT.iter().any(|s| s.0 == what && common(s.1)) || fresh(what).is_some_and(|r| r.3.iter().all(|a| common(a.1))) }
 
 /// 要拿出來用的、要做的（做幾個，照順序）、還缺的原料
 #[derive(Default, Debug, PartialEq)]
@@ -97,7 +105,7 @@ fn get(stock: &mut Pile, what: &str, n: i32, out: &mut (Pile, Pile, Pile)) {
     if had > 0 { *stock.get_mut(what).unwrap() -= had; *out.0.entry(what.into()).or_default() += had; }
     let n = n - had;
     if n == 0 { return; }
-    let Some(r) = recipe(what) else { *out.2.entry(what.into()).or_default() += n; return };
+    let Some(r) = fresh(what) else { *out.2.entry(what.into()).or_default() += n; return };
     let times = (n + r.1 - 1) / r.1;
     for (k, m) in uses(r) { get(stock, k, m * times, out); }
     *out.1.entry(what.into()).or_default() += times * r.1;
@@ -221,7 +229,7 @@ mod tests {
             assert!(r.0.parse::<ItemKind>().is_ok(), "{}", r.0);
             assert!(r.2.split('/').count() <= 3 && r.2.split('/').all(|w| w.len() <= 3));
             assert!(r.2.chars().all(|c| "/ ".contains(c) || r.3.iter().any(|a| a.0 == c)), "{}", r.0);
-            for (k, n) in uses(r) { assert!(n > 0 && k.parse::<ItemKind>().is_ok(), "{k}"); assert!(RECIPES.iter().position(|a| a.0 == k).is_none_or(|j| j < i), "{} 要先有 {k}", r.0); }
+            for (k, n) in uses(r) { assert!(n > 0 && k.parse::<ItemKind>().is_ok(), "{k}"); assert!((k == r.0 || RECIPES.iter().position(|a| a.0 == k).is_none_or(|j| j < i)), "{} 要先有 {k}", r.0); }
         }
     }
     /// 跟遊戲自己的配方比對，一個都不能抄錯

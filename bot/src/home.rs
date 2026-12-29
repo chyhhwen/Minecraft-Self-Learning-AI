@@ -160,12 +160,12 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
         };
         let Some((log, by)) = next else {
             moved += 1;
-            if moved > 8 { std::fs::write(WAY, turn(way(), true).to_string())?; return Err(format!("附近找不到 {}", block.to_str()).into()); }
+            if moved > 8 { crate::trial::save(WAY, turn(way(), true).to_string())?; return Err(format!("附近找不到 {}", block.to_str()).into()); }
             println!("        這附近沒有 {}，換個地方找", block.to_str());
             let way = way();
             if let Err(e) = crate::go::detour(bot, fence, way, 40.).await {
                 println!("        {e}");
-                std::fs::write(WAY, turn(way, false).to_string())?;
+                crate::trial::save(WAY, turn(way, false).to_string())?;
                 for _ in 0..2 { let _ = act::up(bot).await; } // 可能在坑裡，墊高爬出來
             }
             continue;
@@ -194,7 +194,7 @@ pub async fn build(bot: &Client) -> Try {
         wood(bot, &fence, 4).await?;
         let me = see::block_at(bot.position()?);
         let h = { let world = bot.world()?; let world = world.read(); site(|p| world.get_block_state(p), &fence, me).ok_or("附近沒有適合蓋房子的平地")? };
-        std::fs::write(FILE, format!("{} {} {}\n", h.0.x, h.0.y, h.0.z))?; // 蓋到一半斷線，下次可以接著蓋
+        crate::trial::save(FILE, format!("{} {} {}\n", h.0.x, h.0.y, h.0.z))?; // 蓋到一半斷線，下次可以接著蓋
         h
     } };
     println!("家蓋在 {} {} {}", h.0.x, h.0.y, h.0.z);
@@ -356,7 +356,7 @@ async fn tidy(bot: &Client, h: Home) -> Try {
         mood::say(bot, Mood::Gone);
         if act::block(bot, h.chest())?.is_air() && let Ok(had) = std::fs::read_to_string(CHEST) {
             println!("        箱子也不見了，裡面原本有：{}", had.trim_end().replace('\n', "、"));
-            std::fs::remove_file(CHEST)?;
+            crate::trial::remove(CHEST)?;
         }
     } else if n > 0 {
         println!("        家破了 {n} 塊");
@@ -467,7 +467,7 @@ pub fn keep(k: ItemKind) -> bool {
     use ItemKind::*;
     let s = k.to_str();
     act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS)
-        || matches!(k, Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | WheatSeeds | Wheat | CraftingTable | Furnace)
+        || matches!(k, GoldenApple | EnchantedGoldenApple | Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | WheatSeeds | Wheat | CraftingTable | Furnace)
         || ["_log", "_planks", "_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e))
 }
 /// 站在家裡，把用不到的放進箱子
@@ -490,7 +490,7 @@ pub async fn store(bot: &Client) -> Try {
     }
     bot.wait_ticks(10).await;
     let now = inside(&chest.menu()?);
-    std::fs::write(CHEST, &now)?;
+    crate::trial::save(CHEST, &now)?;
     println!("        放了 {n} 格進箱子，箱子裡：{}", now.trim_end().replace('\n', "、"));
     chest.close();
     bot.wait_ticks(5).await;
@@ -511,7 +511,7 @@ pub async fn take(bot: &Client, what: &str) -> Try {
         bot.wait_ticks(3).await;
     }
     bot.wait_ticks(10).await;
-    std::fs::write(CHEST, listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
+    crate::trial::save(CHEST, listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
     chest.close();
     bot.wait_ticks(5).await;
     println!("  身上有 {} 個 {what}", bot.menu()?.slots().iter().filter(|s| s.is_present() && s.kind().to_str().trim_start_matches("minecraft:") == what).map(|s| s.count()).sum::<i32>());

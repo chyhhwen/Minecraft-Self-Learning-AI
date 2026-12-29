@@ -21,7 +21,7 @@ static HAVE: Mutex<Option<f64>> = Mutex::new(None);
 /// 要存到多少。0 是現在不缺
 static NEED: OnceLock<Mutex<f64>> = OnceLock::new();
 fn need() -> &'static Mutex<f64> { NEED.get_or_init(|| Mutex::new(std::fs::read_to_string(FILE).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0.))) }
-fn aim(n: f64) -> Try { *need().lock().unwrap() = n; Ok(std::fs::write(FILE, format!("{n:.2}\n"))?) }
+fn aim(n: f64) -> Try { *need().lock().unwrap() = n; Ok(crate::trial::save(FILE, format!("{n:.2}\n"))?) }
 
 /// 「餘額 2,655」裡的數字
 fn balance(s: &str) -> Option<f64> {

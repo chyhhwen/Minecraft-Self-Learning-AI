@@ -226,7 +226,7 @@ pub async fn near(bot: &Client, fence: &Fence, a: &EntityRef) -> Try {
     Err("追不上動物".into())
 }
 /// 餵一隻
-async fn give(bot: &Client, fence: &Fence, a: &EntityRef, food: ItemKind) -> Try {
+pub async fn give(bot: &Client, fence: &Fence, a: &EntityRef, food: ItemKind) -> Try {
     near(bot, fence, a).await?;
     let had = act::count(bot, &food.into())?;
     bot.hold(food)?;

@@ -22,6 +22,8 @@ const COOK: u32 = 100;
 /// 為了補一把鎬最多花幾步，鎬夠用了就重新算
 const SPARE: u32 = 300;
 
+/// 普通怪離這麼近就上去用劍打，再遠用魔法
+const CHARGE: f64 = 10.;
 /// 最近幾步都是走路，卻只在幾格以內打轉。高低差旁邊會這樣：站高一格和低一格，想去的地方不一樣
 fn paces(walked: &[(i32, i32)]) -> bool {
     LOOPS.iter().any(|&(steps, cells)| walked.len() >= steps && walked[walked.len() - steps..].iter().collect::<BTreeSet<_>>().len() <= cells)
@@ -91,6 +93,7 @@ pub fn end(log: &mut Log, why: &str) {
     for (a, (n, real, mini)) in log.spent.iter().enumerate().filter(|s| s.1.0 > 0) {
         println!("        {} {n} 次，平均 {} tick，迷你世界算 {} tick", ACTION_NAMES[a], real / n, mini / n);
     }
+    crate::pace::note(&log.spent, true);
     let chose: Vec<String> = (0..task::TASKS).filter(|&t| log.chose[t] > 0).map(|t| format!("{} {} 次", TASK_NAMES[t], log.chose[t])).collect();
     if !chose.is_empty() { println!("        裝備齊了以後她選了：{}", chose.join("、")); }
 }
@@ -113,6 +116,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
     let mut w = World::sized(see::AREA); // 這場看過的地方都記在這裡
     w.eyes = see::EYES;
+    let mut held = std::collections::VecDeque::new(); // 前幾步的背包，見 highest
     let mut all = crate::bag(bot)?; // 上一步背包裡的全部東西，迷你世界不認得的也算
     let mut job = None; // 正在做的任務，和最多再做幾步
     let (mut prepare, mut cook, mut farmer) = (PREPARE, COOK, Farmer::new());
@@ -129,7 +133,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let (mut prowl, mut chase) = (0, 0); // 第幾 tick 之後才再去找怪物練等級，和這次追了幾段
     let mut resting = false; // 正在休息回血
     let mut hid = None; // 從第幾 tick 開始，封在洞裡等怪物走
-    let mut braced = 0; // 連續幾次站著等怪物走過來
+    let mut chased = 0; // 連續追了幾次還沒打到
+    let mut charge = 0; // 到第幾步以前先不要再主動上去打
     let mut fought = true; // 上次點完點數以後有沒有打過怪。一開始先看一次
     let mut gemmed = 0; // 第幾 tick 之後才能再為了做鑽石裝回家
     let mut back = EVERY; // 玩到第幾 tick 要回家一趟
@@ -173,6 +178,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Err(e) => { println!("        {e}，這場不再試"); hungry = false; }
             }
         }
+        if let Err(e) = act::ward(bot).await { println!("        {e}"); }
         if thirsty && !bot.physics()?.is_in_water() {
             match act::drink(bot).await {
                 Ok(true) => println!("        用了補血藥水，血 {:.1}", bot.health()?),
@@ -232,7 +238,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         }
         // 可能是別人的東西：帶著會弄丟，成績也不準，所以不玩了
         let now = crate::bag(bot)?;
-        if let Some((what, n)) = gift(&all, &now).filter(|g| !thrown.contains(g.0)) { return Err(format!("背包突然多了 {n} 個 {what}，不是自己拿到的，先離線").into()); }
+        if let Some((what, n)) = gift(&highest(&all, &held), &now).filter(|g| !thrown.contains(g.0)) { return Err(format!("背包突然多了 {n} 個 {what}，不是自己拿到的，先離線").into()); }
+        held.push_back(now.clone());
+        if held.len() > 4 { held.pop_front(); }
         all = now;
         {
             let mut log = state.0.lock().unwrap();
@@ -365,10 +373,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let able = step >= magic && float.is_none() && bot.health()? > act::HURT && crate::magic::learned() && act::menace(bot, act::HORDE)?.is_empty()
             && { let bad = act::elites(bot, 24.)?; bad.is_empty() || crate::go::escape(bot, &fence, &bad, 12.)?.is_some() }; // 真的發生過：在直井裡對精英怪用魔法，退不開，4 秒就死了
         let aim = if able { crate::magic::marks(bot)?.into_iter().next().filter(|f| f.0 >= crate::magic::least(f.3, w.mouth.is_some())) } else { None };
+        // 近的普通怪直接用劍，兩三下就倒。用魔法打一場平均要 20 秒，打的時候又什麼都不能做
+        let bold = act::bold(bot)?;
+        let aim = aim.filter(|f| f.3 == Kind::Creeper || f.0 > CHARGE || !bold || w.mouth.is_some() || step < charge);
         // 探險的路上有普通怪物，血夠又不餓就去打，順便練等級。走到看得見，下面的魔法就會開打
         let healthy = bot.health()? >= *crate::MOST.lock().unwrap() * 0.8 && w.food >= 12;
-        if on == Some(ROAM) && !weak && healthy && aim.is_none() && w.ticks >= prowl && w.foes.is_empty() && float.is_none() && crate::magic::learned() && act::menace(bot, act::HORDE)?.is_empty() {
-            if let Some(&foe) = act::prey(bot)?.first() {
+        if (on == Some(ROAM) || done && bold) && !weak && healthy && aim.is_none() && w.ticks >= prowl && w.foes.is_empty() && float.is_none() && crate::magic::learned() && act::menace(bot, act::HORDE)?.is_empty() {
+            // 在忙別的事，就只打順路的
+            if let Some(&foe) = act::prey(bot)?.first().filter(|f| on == Some(ROAM) || f.distance_squared_to(me) <= 16 * 16) {
                 act::halt(bot, me).await?;
                 let went = crate::go::chase(bot, &fence, foe, 4).await;
                 chase += 1;
@@ -608,7 +620,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     // 蓋房子缺的是橡木，所以指定去砍橡木
                     let calm = w.mouth.is_none() && float.is_none() && w.foes.is_empty() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty();
                     // 蓋東西缺很多石頭的話，不撿地面上的，到地底挖一整趟
-                    if t == 1 && let Some((what, n)) = ledger.rock() && n >= crate::nether::LOAD {
+                    if t == 1 && let Some((what, n)) = ledger.rock() {
                         // 隔著石頭的怪物不算。真的發生過：腳下洞裡有一隻殭屍，就一直在地面上找深板岩，大道卡了半小時
                         let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::nether::quiet(bot)?;
                         // 背包太滿就先回家放東西，不然挖沒幾格就滿了
@@ -678,6 +690,27 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         };
         let (a, last) = if ready == a { (a, last) } else { (ready, bench.is_some()) };
         if bot.health()? <= act::HURT { mood::say(bot, Mood::Hurt); }
+        // 打得贏的就主動上：看得到的普通怪，和落單、算過打得贏的精英怪。打到一半的精英怪不管餓不餓都打完
+        if step >= charge && float.is_none() && w.mouth.is_none() && (!weak && bold || crate::brawl::nerve(bot)?) && let Some((far, at)) = crate::brawl::prey(bot, if step < magic { crate::act::WARY } else { CHARGE })? {
+            println!("[{}] 第 {} 步  上去打 {far:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, bot.health()?);
+            state.0.lock().unwrap().doing = "上去打怪物".into();
+            mood::think(bot, "上去打怪物");
+            act::halt(bot, me).await?;
+            // 精英怪還沒過來，先吃一個金蘋果
+            if far > 6. && crate::brawl::nerve(bot)? && !act::golden(bot)? && let Err(e) = act::gild(bot).await { println!("        金蘋果沒吃到：{e}"); }
+            let went = if far > 5. {
+                chased += 1;
+                // 一直在跑、追不到的就算了，不然會追一整場
+                if chased > CHASE { chased = 0; Err("追不到，先不追".into()) } else { crate::go::chase(bot, &fence, at, 4).await }
+            } else {
+                (fought, chased) = (true, 0);
+                match tokio::time::timeout(Duration::from_secs(22), act::fight(bot, at)).await { Ok(did) => did, Err(_) => { bot.walk(azalea::WalkDirection::None); Err("這一回合沒打完".into()) } }
+            };
+            // 走不到或打不到，先照原本的做
+            if let Err(e) = went { println!("        {e}"); charge = step + 10; }
+            (roamed, job, no) = (true, None, 0);
+            continue;
+        }
         // 魔法放不了的時候，有弓有箭就用射的
         if aim.is_none() && step >= archery && !weak && float.is_none() && bot.health()? > act::HURT && crate::bow::armed(bot)? && act::menace(bot, act::HORDE)?.is_empty() && let Some(foe) = crate::magic::marks(bot)?.first().filter(|f| f.0 >= 7.) {
             println!("[{}] 第 {} 步  射 {:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, foe.0, bot.health()?);
@@ -700,20 +733,22 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let left = !crate::magic::marks(bot)?.is_empty();
             if shot > 0 && !left { mood::say(bot, Mood::Won); }
             // 進不了技能模式，或放了很多次還打不死，就先做別的
-            magic = step + if shot == 0 || shot >= 8 && left { 10 } else { 2 };
+            magic = step + if shot == 0 || shot >= 8 && left || crate::magic::dry() && !crate::magic::refill(bot).await.unwrap_or_else(|e| { println!("        {e}"); false }) { 10 } else { 2 };
             fought |= shot > 0;
             (prowl, chase) = (TICKS.load(Relaxed) - begin + 600, 0); // 等法力回來再找下一隻
             all = crate::bag(bot)?;
             (roamed, job, no) = (true, None, 0);
             continue;
         }
-        // 看到精英怪就逃，牠們有 65 滴血以上，打不贏。地面上往反方向衝刺；地底先堵住再往反方向挖
-        let mut bad = act::menace(bot, act::WARY)?;
+        // 打不贏的精英怪就逃，牠們有 65 滴血以上。地面上往反方向衝刺；地底先堵住再往反方向挖。
+        // 地底沒地方退，邊退邊打用不上，所以打得贏的也躲。真的發生過兩次：在隧道裡硬打，連打 4 下就從 24 滴剩 10 滴
+        let mut bad = if w.mouth.is_some() { act::menace(bot, act::WARY)? } else { crate::brawl::dread(bot, act::WARY)? };
         // 在地底，隔著石頭的也要躲，牠們的技能會穿牆。真的發生過兩次：挖通才看到，牠已經在 4 格外，逃不掉也圍不起來
         if bad.is_empty() && w.mouth.is_some() && !miner.busy(w.ticks) { bad = act::elites(bot, 12.)?; }
         if bad.is_empty() && step > ran + 40 { runs = 0; }
         if !bad.is_empty() && (float.is_none() || w.mouth.is_none()) && step >= ran {
             runs += 1;
+            if runs == 1 { crate::trace::mark(&format!("躲精英怪：血 {:.0}", bot.health()?)); }
             {
                 let mut log = state.0.lock().unwrap();
                 mood::say(bot, Mood::Scared);
@@ -807,19 +842,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 println!("[{}] 第 {} 步  打怪物  血 {:.1} 座標 {} {} {}", online(&log), step + 1, bot.health()?, me.x, me.y, me.z);
             }
             fought = true;
-            // 一回合最多 6 秒，多留一點
-            match tokio::time::timeout(Duration::from_secs(8), act::fight(bot, at)).await {
+            // 一回合最多 6 秒，精英怪 15 秒，前面還可能先喝藥水、吃金蘋果
+            match tokio::time::timeout(Duration::from_secs(22), act::fight(bot, at)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => println!("        沒打到：{e}"),
-                Err(_) => println!("        沒打到：8 秒內沒打完"),
+                Err(_) => println!("        沒打到：22 秒內沒打完"),
             }
             (job, no) = (None, 0);
             continue;
         }
-        // 夠強的時候，看得到的近戰怪物快走到面前了，就站著等牠來再打。以前會挖洞躲，躲了又要爬出來
-        let come = if float.is_none() && matches!(a, DOWN | CAP) && w.mouth.is_none() && braced < 20 && act::bold(bot)? { crate::magic::seen(bot)?.first().filter(|f| f.0 < 6. && f.3 == Kind::Melee).map(|f| f.1) } else { None };
-        if let Some(at) = come { braced += 1; act::face(bot, at).await?; bot.wait_ticks(3).await; continue; }
-        braced = 0;
         // 這幾件事前面沒做成，多半是有怪物在旁邊，先等一下
         let a = if a >= VISIT { WAIT } else { a };
         // 在水裡只能游，要做別的就先上岸再想
@@ -863,6 +894,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             denied = 0;
             let (n, real, mini) = &mut log.spent[a];
             (*n, *real, *mini) = (*n + 1, *real + TICKS.load(Relaxed) - t0, *mini + w.ticks(a));
+            crate::pace::note(&log.spent, false);
         }
         match did {
             Ok(()) if a == 7 => log.goals[3] = true,
@@ -891,6 +923,15 @@ async fn shore(bot: &Client, fence: &see::Fence) -> act::Try {
     Ok(())
 }
 
+/// 前幾步每種東西最多有幾個。真的發生過：做石鎬的材料放在工作台上，還沒退回背包就數了一次，
+/// 退回來被當成別人給的，43 個石頭就結束了一場
+fn highest(all: &BTreeMap<&'static str, i32>, held: &std::collections::VecDeque<BTreeMap<&'static str, i32>>) -> BTreeMap<&'static str, i32> {
+    let mut top = all.clone();
+    for (&k, &n) in held.iter().flatten() { let t = top.entry(k).or_default(); *t = n.max(*t); }
+    top
+}
+/// 連續追幾次還打不到就不追，一次走 4 步
+const CHASE: u32 = 12;
 /// 背包裡哪一種東西突然多了一大堆，和多了幾個
 fn gift(had: &BTreeMap<&'static str, i32>, now: &BTreeMap<&'static str, i32>) -> Option<(&'static str, i32)> {
     now.iter().map(|(&k, n)| (k, n - had.get(k).unwrap_or(&0))).filter(|g| g.1 > if g.0.ends_with("_log") { crate::fell::MOST as i32 } else { GIFT }).max_by_key(|g| g.1)
@@ -959,5 +1000,11 @@ mod tests {
         assert_eq!(gift(&had, &bag(&[("oak_log", 40)])), None);
         // 開場就帶著的不算
         assert_eq!(gift(&had, &had), None);
+        // 剛剛還有 60 個，少掉又回來的不算；前幾步都沒有的才算
+        let held = std::collections::VecDeque::from([bag(&[("cobbled_deepslate", 60)]), bag(&[("cobbled_deepslate", 17)])]);
+        let now = bag(&[("cobbled_deepslate", 17)]);
+        assert_eq!(gift(&now, &bag(&[("cobbled_deepslate", 60)])), Some(("cobbled_deepslate", 43)));
+        assert_eq!(gift(&highest(&now, &held), &bag(&[("cobbled_deepslate", 60)])), None);
+        assert_eq!(gift(&highest(&now, &held), &bag(&[("cobbled_deepslate", 60), ("diamond", 64)])), Some(("diamond", 64)));
     }
 }

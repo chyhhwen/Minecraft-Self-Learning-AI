@@ -96,7 +96,7 @@ fn parse(line: &str) -> Option<Farm> {
 fn line(f: &Farm) -> String { format!("{} {} {} {} {}", f.spot.x, f.spot.y, f.spot.z, f.east as i32, f.rows as i32) }
 pub fn save(farms: &[Farm]) {
     let text: String = farms.iter().map(|f| line(f) + "\n").collect();
-    if let Err(e) = std::fs::write(FILE, text) { println!("        田的位置存不起來：{e}"); }
+    if let Err(e) = crate::trial::save(FILE, text) { println!("        田的位置存不起來：{e}"); }
 }
 
 /// 收成、翻土、種下去，整理完一輪

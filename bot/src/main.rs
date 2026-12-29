@@ -1,13 +1,15 @@
 //! 連進伺服器，印出座標、血量、飽食、背包，還有 AI 看到的四周。加上 play 就讓 AI 玩一場。
 //! 加上 go 和座標就走過去，被埋住會自己挖出來；換成 way 就只印路線。
-//! 斷線就結束，不自動重連。
+//! play 斷線會自己連回來，見 again.rs；其他的斷線就結束。
 mod act;
+mod again;
 #[allow(dead_code)] // 還沒接上：先看過設計再動工
 mod estate;
 #[allow(dead_code)]
 mod blaze;
 mod bow;
 mod boxes;
+mod brawl;
 mod build;
 mod claim;
 mod coin;
@@ -30,6 +32,7 @@ mod manor;
 mod menu;
 mod mood;
 mod nether;
+mod pace;
 mod play;
 mod points;
 mod potion;
@@ -38,12 +41,16 @@ mod reclaim;
 #[cfg(test)]
 mod scenes;
 mod see;
+mod smith;
 mod stock;
 mod swim;
+mod talk;
 mod trace;
 mod trek;
+mod trial;
 mod web;
 mod will;
+mod words;
 
 use azalea::prelude::*;
 use azalea::protocol::{address::{ResolvedAddr, ServerAddr}, packets::game::ClientboundGamePacket};
@@ -60,6 +67,8 @@ use std::time::{Duration, Instant};
 
 /// 沒設 MC_SERVER 就連本機測試伺服器
 const LOCAL: &str = "127.0.0.1";
+/// 登入以後，這麼久還沒進到遊戲就算連不上
+const ENTER: Duration = Duration::from_secs(90);
 /// 遊戲時鐘走了幾下
 static TICKS: AtomicU32 = AtomicU32::new(0);
 /// 伺服器說的時間：幾點、那時的 TICKS、一 tick 走多少。流速 0 是時間停住了。伺服器還沒說就當成中午
@@ -88,19 +97,21 @@ struct Log {
 async fn main() {
     // 只重做真伺服器的重播網頁，不進伺服器
     if std::env::args().nth(1).as_deref() == Some("replay") { return trace::make(); }
+    if playing() { again::watch(); }
     // 自己的程式出錯就直接離線，不然角色會呆站在原地被打
     let old = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |why| {
         old(why);
         let at = why.location().map_or("", |l| l.file()).replace('\\', "/");
-        if !at.contains(".cargo") && !at.contains("rustc") && !at.ends_with("web.rs") { println!("程式出錯，先離線"); std::process::exit(101); }
+        if !at.contains(".cargo") && !at.contains("rustc") && !at.ends_with("web.rs") { println!("程式出錯，先離線"); trace::last(&format!("程式出錯 {}:{}", at.rsplit('/').next().unwrap_or(""), why.location().map_or(0, |l| l.line()))); std::process::exit(if playing() { again::AGAIN } else { 101 }); }
     }));
     // 有設 MC_ACCOUNT 就用微軟帳號，第一次會印出網址讓你登入。
     // 名字隨便取，只用來記住是哪個帳號；token 存在 .minecraft/azalea-auth.json，不在 repo 裡
     let account = match std::env::var("MC_ACCOUNT") {
         Ok(name) => Account::microsoft(&name).await.unwrap_or_else(|e| {
             eprintln!("微軟帳號登入失敗：{e}\n卡在 Minecraft profile 的話，通常是登入的帳號沒有 Java 版，換一個帳號再試");
-            std::process::exit(1)
+            // 剛斷線時網路可能還沒好，等一下再登入一次
+            std::process::exit(again::failed())
         }),
         Err(_) => Account::offline("bot"),
     };
@@ -110,6 +121,10 @@ async fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let server = std::env::var("MC_SERVER").unwrap_or_else(|_| LOCAL.into());
     let addr = resolve(&server);
+    // 真的試過：伺服器沒開的時候，Azalea 只印一行就一直等，不會說連不上。所以先敲一下門，再看有沒有進去
+    if let Err(e) = std::net::TcpStream::connect_timeout(&addr.socket, Duration::from_secs(10)) { println!("連不上 {server}：{e}"); std::process::exit(again::failed()); }
+    again::yield_to(account.username(), &addr).await;
+    std::thread::spawn(|| { std::thread::sleep(ENTER); if TICKS.load(Relaxed) == 0 { println!("{} 秒還沒進到遊戲，結束", ENTER.as_secs()); std::process::exit(again::failed()); } });
     println!("{} 連到 {server}", account.username());
     // 伺服器外掛自訂的附魔 Azalea 看不懂，每次進去會洗上百行錯誤，只關掉這一種
     let log = LogPlugin { filter: "azalea_registry::holder=off".into(), ..Default::default() };
@@ -121,6 +136,7 @@ async fn main() {
         .reconnect_after(None::<Duration>)
         .start(account, &addr)
         .await;
+    std::process::exit(again::CODE.load(Relaxed));
 }
 
 /// Azalea 只試 DNS 回的第一個位址，碰到不通的 IPv6 就連不上。這裡跟原版一樣優先用 IPv4
@@ -146,12 +162,13 @@ async fn handle(bot: Client, event: Event, state: State) {
     }
     if let Event::Packet(p) = &event && menu::asked().is_some() { menu::heard(p); }
     if let Event::Packet(p) = &event {
-        use azalea::protocol::packets::game::c_boss_event::Operation;
+        use azalea::protocol::packets::game::{c_boss_event::Operation, c_game_event::EventType};
         match &**p {
             ClientboundGamePacket::UpdateAttributes(u) if bot.minecraft_id().is_ok_and(|me| me == u.entity_id) => {
                 if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MaxHealth) { *MOST.lock().unwrap() = most(a.base, &a.modifiers) as f32; }
             }
             ClientboundGamePacket::ContainerSetData(d) if d.id < 3 => enchant::COST.lock().unwrap()[d.id as usize] = d.value,
+            ClientboundGamePacket::GameEvent(e) => match e.event { EventType::StartRaining => mood::RAIN.store(true, Relaxed), EventType::StopRaining => mood::RAIN.store(false, Relaxed), _ => {} },
             ClientboundGamePacket::TabList(t) => coin::hear(&format!("{}\n{}", t.header, t.footer)),
             ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
             ClientboundGamePacket::BossEvent(e) => match &e.operation {
@@ -163,7 +180,8 @@ async fn handle(bot: Client, event: Event, state: State) {
             _ => {}
         }
     }
-    if let Event::Chat(c) = &event { claim::hear(c.message().to_string()); }
+    // 玩家打的字不算伺服器的回答，不然有人剛好打數字，會被當成領地的價錢
+    if let Event::Chat(c) = &event && !c.sender().is_some_and(|who| talk::real(&bot, &who)) { claim::hear(c.message().to_string()); }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {
@@ -199,7 +217,7 @@ async fn handle(bot: Client, event: Event, state: State) {
         }
         // 看選單的時候，外掛的回答常常寫在聊天裡
         Event::Chat(c) if menu::asked().is_some() => println!("  聊天：{}", c.message()),
-        Event::Chat(c) => if let (Some(who), text) = c.split_sender_and_content() { mood::hear(&bot, &who, &text, &log.doing) },
+        Event::Chat(c) => if let (Some(who), text) = c.split_sender_and_content() { talk::hear(&bot, &who, &text, &log.doing, c.is_whisper()) },
         Event::Death(why) => {
             // 同一次死亡會來兩個事件，只有一個可能帶著伺服器寫的死因，所以兩個都印
             let why = why.map_or("沒有附死因".into(), |p| p.message.to_string());
@@ -207,14 +225,17 @@ async fn handle(bot: Client, event: Event, state: State) {
             println!("[{}] 死了：{why}（座標 {at}）", online(&log));
             if !log.dead { grave::note(); }
             log.dead = true;
+            brawl::rest(&bot, true);
         }
         Event::Disconnect(why) => {
-            if playing() { play::end(&mut log, "斷線"); }
-            println!("[{}] 斷線：{}", online(&log), why.map_or("沒有說明原因".into(), |w| w.to_string()));
+            let why = why.map(|w| w.to_string());
+            println!("[{}] 斷線：{}", online(&log), why.as_deref().unwrap_or("沒有說明原因"));
+            if playing() && !log.over { again::lost(why.as_deref().unwrap_or("")); play::end(&mut log, &trace::plain(why)); }
             bot.exit();
         }
         Event::ConnectionFailed(e) => {
             println!("連不上：{e}");
+            if playing() { again::lost(""); }
             bot.exit();
         }
         _ => {}
@@ -230,7 +251,8 @@ fn watch() {
         let now = Some(TICKS.load(Relaxed));
         if now == last {
             println!("程式卡住 10 秒，結束");
-            std::process::exit(1);
+            trace::last("程式卡住 10 秒");
+            std::process::exit(again::failed());
         }
         last = now;
     }

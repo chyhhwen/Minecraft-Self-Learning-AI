@@ -288,6 +288,9 @@ fn known(s: BlockState) -> Option<Block> {
         _ if tagged(s, tag::DIAMOND_ORES) => Block::Diamond,
         _ if !stand(s) => Block::Water,
         Dirt | GrassBlock | CoarseDirt | RootedDirt | Podzol | Mycelium | Mud | Clay | Gravel | Sand | RedSand | SnowBlock => Block::Dirt,
+        // 真的發生過：金礦和青金石當成拆不得的牆，自己挖的隧道旁邊看得到也不挖，所以從來沒有金子，也沒東西附魔
+        GoldOre | DeepslateGoldOre | LapisOre | DeepslateLapisOre | RedstoneOre | DeepslateRedstoneOre | CopperOre | DeepslateCopperOre | EmeraldOre | DeepslateEmeraldOre => Block::Dirt,
+        Netherrack | Basalt | SmoothBasalt | Blackstone | AncientDebris | NetherQuartzOre => Block::Dirt, // 地獄的金礦不挖，豬布林會生氣
         _ if tagged(s, tag::BASE_STONE_OVERWORLD) => Block::Dirt, // 花崗岩這些掉的東西用不到，當成土挖開就好
         _ => Block::Wall,
     })
