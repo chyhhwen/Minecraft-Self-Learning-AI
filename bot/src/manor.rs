@@ -34,7 +34,8 @@ pub async fn settle(bot: &Client) -> Try {
     // 莊園沒整過地的話，準備好了就自己開始拆掉重蓋
     match build::renew(bot).await { Ok(None) => {} Ok(Some(why)) => println!("        莊園沒整過地，先不拆：{why}"), Err(e) => println!("        沒開始拆：{e}") }
     // 拆的時候每次都要裝很多土和石頭，用不到的先放好
-    if build::razing() && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+    // 背包快滿的時候也放。真的發生過：滿著出門，木棒沒地方放，24 次都白等 8 秒
+    if (build::razing() || act::room(bot)? < 6) && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     dream(bot).await?;
     if let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
@@ -48,6 +49,8 @@ pub async fn settle(bot: &Client) -> Try {
         if !build::indoors(see::block_at(bot.position()?)) { home::warp(bot).await?; }
         dream(bot).await?; // 先想好，出門才知道要帶什麼回來
     }
+    // 蓋完還是很滿，就先放好，不然下面的工具沒地方放
+    if act::room(bot)? < 6 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     let lack = tally(&build::todo_now(bot)?, &stock::with(&stock::bag(bot)?, &boxes::all())).2;
     if let Err(e) = kiln(bot, &lack).await { println!("        熔爐：{e}"); }
     // 有要剪的東西才做剪刀，鐵的裝備都齊了才用鐵錠

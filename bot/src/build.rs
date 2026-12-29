@@ -1204,23 +1204,26 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         let own: HashSet<String> = { let mut all = HashSet::new(); for w in plan.values().map(|w| w.as_str()).chain(["dirt"]) { let k = kind(w).to_string(); if !all.contains(&k) && let Some(i) = item(w) && have(bot, i)? > 0 { all.insert(k); } } all };
         let rubble = RUBBLE.iter().any(|&i| have(bot, i).is_ok_and(|n| n > 0));
         // 拆房子和挖土的時候背包很快就滿，先丟掉用不到的，還是滿的就回去放
+        let mut stuffed = false;
         if site.flat && act::room(bot)? < 2 {
             let junk = act::tidy(bot, 0, me).await?;
             if !junk.is_empty() { println!("        背包快滿了，丟掉 {}", junk.join("、")); }
-            if act::full(bot)? { println!("        背包滿了，先放東西，做了 {did} 件"); return Ok(queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from).len()); }
+            // 滿了就先不拆，只放。真的發生過：帶滿建材回來，因為背包滿了，連續 6 趟一塊都沒放
+            stuffed = act::full(bot)?;
         }
         let (total, able, perch) = {
             let world = bot.world()?;
             let world = world.read();
             let at = |p: BlockPos| world.get_block_state(p);
             let all = queue(at, &plan, from);
-            let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear || if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
+            let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
             // 被弄壞的先修，都修好或現在修不了，才做別的
             let mut left = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
             if left.is_empty() { left = stage(able.clone()); }
             nearest(&plan, from, me, &mut left);
             (all.len(), able, if moves < 6 && left.iter().all(|a| side(a.0) != side(me)) { Err(left) } else { match next(&world.chunks, &plan, from, me, &left, reach, &bad) { Ok(p) => Ok((p, left)), Err(seen) => { left.retain(|a| seen.contains(&a.0)); Err(left) } } })
         };
+        if stuffed && able.is_empty() { println!("        背包滿了，先放東西，做了 {did} 件"); return Ok(total); }
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
         if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪，先不蓋了，做了 {did} 件"); return Ok(total); }
         // 真的發生過：在屋子裡試過一次走不到，出了門也沒有再試

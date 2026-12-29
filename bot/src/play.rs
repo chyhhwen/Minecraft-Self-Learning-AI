@@ -282,7 +282,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let done = act::lacks(bot)?.is_empty() && w.inv[INGOT] >= IRON;
         // 齊了以後什麼時候回家由 AI 選，背包全滿才自己回去
         if !done { (w.life, back) = (None, back.min(w.ticks + EVERY)); } else if back > w.ticks + 1200 { back = u32::MAX; }
-        if done && house && w.ticks >= gemmed && act::full(bot)? { back = w.ticks; }
+        if house && w.ticks >= gemmed && act::full(bot)? { back = w.ticks; }
         // 正在地底找岩漿就先不回家，除非被怪物困住
         let busy = done && miner.busy(w.ticks);
         hid = if w.sealed() && !w.foes.is_empty() { hid.or(Some(w.ticks)) } else { None };
