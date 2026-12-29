@@ -1171,6 +1171,9 @@ async fn pave(bot: &Client, base: BlockPos, p: BlockPos, k: ItemKind, want: &str
     for _ in 0..12 { bot.wait_ticks(1).await; if act::block(bot, p)?.is_collision_shape_full() { return Ok(()); } }
     Err("伺服器沒讓它放".into())
 }
+/// 人在哪一邊：屋裡嗎、外圍籬笆裡嗎。大門拆了或還沒裝，屋裡屋外就是通的。
+/// 真的發生過：主屋拆掉以後還當成有牆，站在原本的屋裡，外面 244 格全部說過不去就放棄
+fn split(walled: bool, fenced: bool, indoors: bool, enclosed: bool) -> (bool, bool) { (walled && indoors, fenced && enclosed) }
 /// 照圖蓋，最多蓋 secs 秒。回傳還剩幾件事
 pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
@@ -1186,7 +1189,6 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let (mut tried, mut drains) = (None, 0); // 做到第幾件、人在哪一邊的時候試過撈水，和撈了幾次
     // 在屋子裡面嗎，在外圍籬笆裡面嗎
     let (t, fenced) = (Taste::new(site.seed, site.east), !posterns().is_empty());
-    let side = |p: BlockPos| { let d = p - from; let d = (d.x, d.y, d.z); (estate::indoors(&t, d), fenced && estate::enclosed(d)) };
     let (mut bad, mut fails): (HashSet<(Perch, BlockPos)>, HashMap<BlockPos, i32>) = Default::default();
     let (mut did, mut open, mut moves, mut cuts) = (0, false, 0, 0);
     // 現在放不到、先跳過的。有進展以後再回頭試
@@ -1195,6 +1197,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     loop {
         crate::home::guard(bot).await?;
         let me = see::block_at(bot.position()?);
+        let walled = match door() { Some(d) => BlockKind::from(act::block(bot, d)?) == BlockKind::OakDoor, None => false };
+        let side = |p: BlockPos| { let d = p - from; let d = (d.x, d.y, d.z); split(walled, fenced, estate::indoors(&t, d), estate::enclosed(d)) };
         let reach = bot.attributes()?.block_interaction_range.calculate() - SLACK;
         // 沒有材料的先跳過，試了好幾次都不行的也跳過
         let own: HashSet<String> = { let mut all = HashSet::new(); for w in plan.values().map(|w| w.as_str()).chain(["dirt"]) { let k = kind(w).to_string(); if !all.contains(&k) && let Some(i) = item(w) && have(bot, i)? > 0 { all.insert(k); } } all };
@@ -1300,6 +1304,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             for (p, need) in queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from).into_iter().take(8).map(|a| (a.1, a.2)) { println!("          還沒做：{need:?} {} {} {} {}，試了 {} 次", p.x, p.y, p.z, want(p), fails.get(&p).unwrap_or(&0)); }
             return Ok(total);
         } };
+        // 真的發生過：墊腳的石頭用完了，換了四十幾個地方都站不上去，白花四分鐘
+        if perch.high > act::count(bot, &act::filler())? { println!("        墊腳的不夠，先回去拿，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
         let before = did;
         let went = async {
             near(bot, &fence, perch.base).await?;
@@ -1467,6 +1473,12 @@ mod tests {
         assert!([Part::Lamps, Part::Garden, Part::Portal, Part::Field, Part::Shelves].iter().all(|&p| within(&site, p, &claim)));
         assert!(!within(&site, Part::Upper, &claim) && !within(&site, Part::Avenue, &claim));
     }
+    #[test]
+    fn no_walls_means_no_inside() {
+        assert_eq!(split(false, false, true, true), split(false, false, false, false), "房子和籬笆都拆了，到處都通");
+        assert_ne!(split(true, false, true, true), split(true, false, false, true));
+        assert_ne!(split(false, true, true, true), split(false, true, false, false));
+    }
     /// 用畫面存下來的方塊看整地剩的為什麼做不到：BLOCKS=檔案 cargo test levels_the_real_estate
     #[test]
     fn levels_the_real_estate() {
@@ -1485,12 +1497,15 @@ mod tests {
         let at = |p| chunks.get_block_state(p);
         let from = to(-342, 64, -80);
         let old: Vec<Part> = std::env::var("OLD").unwrap_or_default().split_whitespace().filter_map(Part::named).collect();
-        let site = Site { from, seed: 2, east: true, flat: true, done: old.clone(), old };
+        let done: Vec<Part> = std::env::var("DONE").map_or(old.clone(), |d| d.split_whitespace().filter_map(Part::named).collect());
+        let site = Site { from, seed: 2, east: true, flat: true, done, old };
         let plan = site.draft();
         let mut me = to(-294, 64, -45);
         let all = queue(at, &plan, from);
         let walk = flood(at, me, |p| (p - me).length_squared() < 90 * 90);
         println!("要做 {} 件，從 {:?} 走得到 {} 格", all.len(), me, walk.len());
+        let soil: Vec<_> = all.iter().filter(|a| a.2 == Need::Put && wanted(&plan, from, a.1) == "dirt").map(|a| (a.1.x + x0, a.1.y, a.1.z + z0)).collect();
+        println!("還要填土 {} 格：{soil:?}", soil.len());
         for (r, p, need) in all.iter().step_by(12) {
             let by = walk.keys().filter(|b| (b.x - p.x).abs() <= 4 && (b.z - p.z).abs() <= 4).count();
             println!("  {r} {need:?} {} {} {} 現在 {:?} 要 {}　旁邊走得到 {by} 格 held {}", p.x + x0, p.y, p.z + z0, at(*p).map(BlockKind::from), wanted(&plan, from, *p), held(at, *p, wanted(&plan, from, *p)));
