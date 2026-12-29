@@ -372,8 +372,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         }
         // 現在能不能用魔法，和看得到又夠遠的怪物。太近的話來不及進技能模式，照原本的打。
         // 地底也用：真伺服器的時間停在中午，怪物幾乎都在洞裡
-        let able = step >= magic && float.is_none() && bot.health()? > act::HURT && crate::magic::learned() && act::menace(bot, act::HORDE)?.is_empty()
-            && { let bad = act::elites(bot, 24.)?; bad.is_empty() || crate::go::escape(bot, &fence, &bad, 12.)?.is_some() }; // 真的發生過：在直井裡對精英怪用魔法，退不開，4 秒就死了
+        let able = step >= magic && float.is_none() && bot.health()? > act::HURT && crate::magic::learned() && (act::menace(bot, act::HORDE)?.is_empty() || crate::magic::NINTH.load(Relaxed) && crate::brawl::nerve(bot)?)
+            && { let bad = act::elites(bot, 24.)?; bad.is_empty() || crate::magic::NINTH.load(Relaxed) && crate::brawl::nerve(bot)? || crate::go::escape(bot, &fence, &bad, 12.)?.is_some() }; // 真的發生過：在直井裡對精英怪用魔法，退不開，4 秒就死了
         let aim = if able { crate::magic::marks(bot)?.into_iter().next().filter(|f| f.0 >= crate::magic::least(f.3, w.mouth.is_some())) } else { None };
         // 近的普通怪直接用劍，兩三下就倒。用魔法打一場平均要 20 秒，打的時候又什麼都不能做
         let bold = act::bold(bot)?;
@@ -706,7 +706,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let (a, last) = if ready == a { (a, last) } else { (ready, bench.is_some()) };
         if bot.health()? <= act::HURT { mood::say(bot, Mood::Hurt); }
         // 打得贏的就主動上：看得到的普通怪，和落單、算過打得贏的精英怪。打到一半的精英怪不管餓不餓都打完
-        if step >= charge && float.is_none() && w.mouth.is_none() && (!weak && bold || crate::brawl::nerve(bot)?) && let Some((far, at)) = crate::brawl::prey(bot, if step < magic { crate::act::WARY } else { CHARGE })? {
+        if step >= charge && float.is_none() && (w.mouth.is_none() && !weak && bold || crate::brawl::nerve(bot)?) && let Some((far, at)) = crate::brawl::prey(bot, if step < magic { crate::act::WARY } else { CHARGE })? {
             println!("[{}] 第 {} 步  上去打 {far:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, bot.health()?);
             state.0.lock().unwrap().doing = "上去打怪物".into();
             mood::think(bot, "上去打怪物");
@@ -756,10 +756,11 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             continue;
         }
         // 打不贏的精英怪就逃，牠們有 65 滴血以上。地面上往反方向衝刺；地底先堵住再往反方向挖。
-        // 地底沒地方退，邊退邊打用不上，所以打得贏的也躲。真的發生過兩次：在隧道裡硬打，連打 4 下就從 24 滴剩 10 滴
-        let mut bad = if w.mouth.is_some() { act::menace(bot, act::WARY)? } else { crate::brawl::dread(bot, act::WARY)? };
+        // 地底沒地方退，會多挨幾下，所以 brawl 算的時候傷害加倍，還是贏得了才打
+        let mut bad = crate::brawl::dread(bot, act::WARY)?;
+        let low = bot.health()? <= *crate::MOST.lock().unwrap() * 0.4;
         // 在地底，隔著石頭的也要躲，牠們的技能會穿牆。真的發生過兩次：挖通才看到，牠已經在 4 格外，逃不掉也圍不起來
-        if bad.is_empty() && w.mouth.is_some() && !miner.busy(w.ticks) { bad = act::elites(bot, 12.)?; }
+        if bad.is_empty() && w.mouth.is_some() && !miner.busy(w.ticks) && !crate::brawl::nerve(bot)? { bad = act::elites(bot, 12.)?; }
         if bad.is_empty() && step > ran + 40 { runs = 0; }
         if !bad.is_empty() && (float.is_none() || w.mouth.is_none()) && step >= ran {
             runs += 1;
@@ -783,7 +784,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let far = |bot: &Client| -> azalea::Result<bool> { let at = bot.position()?; Ok(crate::build::door().is_some_and(|d| d.center().distance_to(at) > 24.)) };
             let away = w.mouth.is_none() && far(bot)?;
             if away && runs > 1 { bot.chat("/home estate"); }
-            let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad, 24.).await } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
+            let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad, 24.).await } else if !low { Err("沒地方逃，用打的".into()) } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
                 let first = (0..4).max_by_key(|&d| DIRS[d].0 * (bad[0].x - me.x) + DIRS[d].1 * (bad[0].z - me.z)).unwrap_or(0);
                 let shut = act::shell(bot, me, first).await;
                 if let Ok((put, _)) = &shut { for p in put { w.placed(p.x - me.x + w.x, p.z - me.z + w.y, p.y); } }
@@ -806,9 +807,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
             if see::block_at(bot.position()?) != me { (job, no) = (None, 0); continue; } // 走到一半的話，要重新看一次
         }
-        // 在地底遇到精英怪，或血剩一半以下，就把自己圍起來回血。硬打會輸，真的發生過
+        // 在地底血剩四成以下，又逃不掉，才把自己圍起來回血。技能會穿牆，圍起來只是最後的辦法
         let near = w.foes.iter().filter(|f| (f.z - w.z).abs() <= 3).map(|f| (f.x - w.x, f.y - w.y)).filter(|d| d.0.abs().max(d.1.abs()) <= 6).min_by_key(|d| d.0.abs() + d.1.abs());
-        if let Some((dx, dy)) = near && w.mouth.is_some() && float.is_none() && step >= walls && w.inv[DIRT] + w.inv[COBBLE] >= 9 && (bot.health()? <= 10. || act::elite(bot)?) {
+        if let Some((dx, dy)) = near && w.mouth.is_some() && float.is_none() && step >= walls && w.inv[DIRT] + w.inv[COBBLE] >= 9 && low {
             let first = (0..4).max_by_key(|&d| DIRS[d].0 * dx + DIRS[d].1 * dy).unwrap_or(0);
             {
                 let mut log = state.0.lock().unwrap();

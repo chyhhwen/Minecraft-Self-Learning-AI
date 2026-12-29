@@ -145,7 +145,7 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
     let mut moved = 0;
     for _ in 0..want * 2 + 40 {
         if logs()? >= want { return Ok(()); }
-        if !act::menace(bot, act::WARY)?.is_empty() { return Err("有精英怪，先不找了".into()); }
+        if !crate::brawl::dread(bot, act::WARY)?.is_empty() { return Err("有精英怪，先不找了".into()); }
         guard(bot).await?;
         let me = see::block_at(bot.position()?);
         let next = {

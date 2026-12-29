@@ -1088,6 +1088,14 @@ const FEW: i32 = 8;
 fn within(site: &Site, p: Part, claims: &[Area]) -> bool {
     changes(site, &[p]).into_iter().all(|(x, y, z)| claims.iter().any(|a| claim::has(a, (x + site.from.x, y + site.from.y, z + site.from.z))))
 }
+/// 蓋二樓還缺哪些原料。蓋過了就不缺。玻璃和火把這些可以之後再補，不算
+fn roofing(site: &Site, have: &crate::stock::Pile) -> crate::stock::Pile {
+    if site.done.contains(&Part::Upper) { return Default::default(); }
+    let new = estate::design(&Taste::new(site.seed, site.east), &site.done.iter().copied().chain([Part::Upper]).collect::<Vec<_>>());
+    let mut need = crate::stock::Pile::new();
+    for at in changes(site, &[Part::Upper]) { let k = kind(&new[&at]); if crate::stock::common(k) { *need.entry(k.to_string()).or_default() += 1; } }
+    crate::stock::plan(&need, have).lack
+}
 /// 加上 more 以後會動到哪幾格
 fn changes(site: &Site, more: &[Part]) -> Vec<(i32, i32, i32)> {
     let (t, old) = (Taste::new(site.seed, site.east), site.plan());
@@ -1191,7 +1199,8 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
         let soil = act::count(bot, &act::dirt())? + crate::boxes::holds("dirt");
         *LEVEL.lock().unwrap() = Some([dig, hole]);
         if dig + hole > 0 { println!("        整地還要挖 {dig} 格、填 {hole} 格"); }
-        if dig > FEW as usize || hole > FEW as usize && soil > 0 { return Ok(None); }
+        // 沒有土也等，會到外面挖。真的發生過：沒有土就不等，地還沒平就開始蓋二樓，拆了屋頂
+        if dig > FEW as usize || hole > FEW as usize && (soil > 0 || !crate::soil::DRY.load(std::sync::atomic::Ordering::Relaxed)) { return Ok(None); }
         // 自己的都平了，剩下的地先買下來再整
         let whole: Vec<_> = estate::design(&Taste::new(site.seed, site.east), &PARTS).into_keys().collect();
         let mine = claim::load();
@@ -1208,7 +1217,10 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
     let life = Life { food: act::count(bot, &act::food())?, gems: have(bot, ItemKind::Diamond)?, died: crate::grave::died() };
     // 黑曜石夠做一整個門才開始蓋
     let rock = have(bot, ItemKind::Obsidian)? + crate::boxes::holds("obsidian") >= crate::nether::FRAME;
-    let ok = |p: Part| p != Part::Portal || rock;
+    // 蓋二樓要先拆屋頂，材料齊了才開始，不然屋頂會一直空著
+    let lack = roofing(&site, &crate::stock::with(&crate::stock::bag(bot)?, &crate::boxes::all()));
+    if !lack.is_empty() { println!("        二樓的材料還沒齊，先不拆屋頂，還缺 {}", lack.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、")); }
+    let ok = |p: Part| (p != Part::Portal || rock) && (p != Part::Upper || lack.is_empty());
     let Some((want, _)) = estate::wish_from(&t, &site.done, life, ok) else { return Ok(None) };
     if !within(&site, want, &claim::load()) {
         println!("        想加{}，要先畫領地", want.name());
@@ -1771,6 +1783,14 @@ mod tests {
         assert!(usable(at, ends) && crate::go::floored(at, &[gate]) == [gate]);
     }
     /// 身上有土也要先把這裡的坡挖完，不能只想著填別的地方的洞
+    #[test]
+    fn keeps_the_roof_until_the_stuff_is_ready() {
+        let mut site = Site { from: BlockPos::new(0, 64, 0), seed: 2, east: true, done: vec![Part::House], flat: true, ..Default::default() };
+        assert!(!roofing(&site, &Default::default()).is_empty());
+        assert!(roofing(&site, &[("oak_log".to_string(), 2000), ("cobblestone".to_string(), 2000)].into()).is_empty());
+        site.done.push(Part::Upper);
+        assert!(roofing(&site, &Default::default()).is_empty());
+    }
     #[test]
     fn digs_here_with_dirt_in_the_bag() {
         assert!(turn(true, Need::Clear, false) && !turn(true, Need::Put, false));

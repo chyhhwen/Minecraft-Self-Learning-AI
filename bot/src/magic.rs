@@ -20,6 +20,8 @@ pub const FAR: f64 = 22.;
 pub fn least(kind: Kind, hole: bool) -> f64 { if kind == Kind::Archer { 3. } else if hole { 6. } else { 5. } }
 /// 比這近就先跑開
 const NEAR: f64 = 7.;
+/// 這麼近的話，就算技能好了也用武器，比火球痛
+const BLADE: f64 = 4.;
 /// 放一次要這麼多法力
 const COST: u32 = 15;
 /// 上次是因為法力用完才停的
@@ -67,13 +69,19 @@ pub async fn switch(bot: &Client, to: bool) -> azalea::Result<bool> {
 
 /// 看得到的怪物，近的排前面：多遠、身體中間在哪、站在哪格
 pub fn seen(bot: &Client) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> { look(bot, true) }
-/// 同上，但只有可以主動打的。精英怪再遠也不惹
+/// 在技能模式裡看過第 9 格真的是武器。看過才敢用魔法打精英怪，不然冷卻的時候手上什麼都沒有
+pub static NINTH: AtomicBool = AtomicBool::new(false);
+/// 同上，但只有可以主動打的。精英怪要算過打得贏，而且冷卻時手上有武器
 pub fn marks(bot: &Client) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> { look(bot, false) }
 fn look(bot: &Client, elite: bool) -> azalea::Result<Vec<(f64, Vec3, BlockPos, Kind)>> {
     let eye = bot.eye_position()?;
     let mut all = vec![];
+    let mut brave = None;
     for (e, kind) in see::foes(bot)? {
-        if !elite && see::named(&e) { continue; }
+        if !elite && see::named(&e) {
+            if brave.is_none() { brave = Some(NINTH.load(Relaxed) && crate::brawl::nerve(bot)?); }
+            if brave != Some(true) { continue; }
+        }
         let (Ok(feet), Ok(size)) = (e.position(), e.dimensions()) else { continue };
         let p = feet.up(size.height as f64 / 2.);
         let far = p.distance_to(eye);
@@ -91,11 +99,19 @@ pub fn clear(at: impl Fn(BlockPos) -> Option<BlockState>, a: Vec3, b: Vec3) -> b
     (1..n).all(|i| { let k = i as f64 / n as f64; at(BlockPos::from(Vec3::new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k))).is_some_and(|s| s.is_collision_shape_empty()) })
 }
 
+/// 現在該用手上的武器和盾牌打嗎。貼近了就打；還在冷卻的話，普通怪直接打，
+/// 精英怪先拉開（kite 是拉得開），牠們比她跑得慢，技能好了再回頭放
+fn blade(far: f64, ready: bool, kite: bool) -> bool { far < BLADE || far < NEAR && !ready && !kite }
+
 /// 用魔法打看得到的怪物，回傳放了幾次。進不了技能模式就回 0
 pub async fn duel(bot: &Client, fence: &Fence) -> Try<u32> {
     act::halt(bot, see::block_at(bot.position()?)).await?;
     *BAR.lock().unwrap() = String::new();
+    if let Err(e) = act::ninth(bot) { println!("        武器沒放到第 9 格：{e}"); }
+    bot.wait_ticks(3).await;
     if !switch(bot, true).await? { return Ok(0); }
+    let armed = act::wielding(bot)?;
+    if armed != NINTH.swap(armed, Relaxed) { println!("        技能模式裡第 9 格{}", if armed { "有武器，冷卻的時候可以用打的" } else { "沒有武器，冷卻的時候只能跑" }); }
     let shot = fire(bot, fence).await;
     bot.walk(WalkDirection::None);
     // 一定要離開才能做別的事。離不開就是還在戰鬥中，跑遠一點再試
@@ -115,9 +131,9 @@ async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
     DRY.store(false, Relaxed);
     while begin.elapsed() < LONG {
         // 打起來就不能傳送，精英怪靠過來就先收手
-        if !act::menace(bot, act::WARY)?.is_empty() { println!("        精英怪來了，不打了"); break; }
+        if !crate::brawl::dread(bot, act::WARY)?.is_empty() { println!("        打不贏的精英怪來了，不打了"); break; }
         let foes = seen(bot)?;
-        let Some(&(far, at, ..)) = marks(bot)?.first() else {
+        let Some(&(far, at, spot, kind)) = marks(bot)?.first() else {
             calm += 1;
             if calm > 40 { break; } // 兩秒都沒看到就是打完了
             bot.wait_ticks(1).await;
@@ -126,6 +142,10 @@ async fn fire(bot: &Client, fence: &Fence) -> Try<u32> {
         calm = 0;
         stuck -= (stuck > 0) as i32;
         let bar = BAR.lock().unwrap().clone();
+        if kind != Kind::Creeper && bot.health()? > act::HURT && blade(far, ready(&bar), stuck == 0 && act::elite(bot)?) && act::wielding(bot)? {
+            let hits = act::parry(bot, spot).await?;
+            if hits > 0 { println!("        冷卻的時候用武器打了 {hits} 下，血 {:.1}", bot.health()?); continue; }
+        }
         if ready(&bar) {
             shoot(bot, at).await;
             n += 1;
@@ -161,6 +181,12 @@ async fn run(bot: &Client, fence: &Fence, foes: &[(f64, Vec3, BlockPos, Kind)]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kites_elites_and_parries_up_close() {
+        assert!(blade(3., true, true) && blade(3., false, true), "貼近了就用武器");
+        assert!(!blade(6., false, true) && blade(6., false, false), "冷卻時拉得開就拉開，拉不開就打");
+        assert!(!blade(6., true, false) && !blade(9., false, false), "技能好了就放，還遠就等");
+    }
     /// 真伺服器送來的字
     #[test]
     fn knows_mana_potions() {

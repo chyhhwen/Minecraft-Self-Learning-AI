@@ -72,11 +72,20 @@ pub fn rival(bot: &Client) -> azalea::Result<Option<(EntityRef, Kind, Vec3)>> {
 const BLOW: f64 = 12.5;
 /// 退著打的時候，平均一秒還是會被打中幾下。模擬裡最多 0.05，精英怪還有技能，當成 3 倍
 const LEAK: f64 = 0.15;
+/// 在隧道裡沒地方退，會多挨幾下
+const TIGHT: f64 = 2.;
+/// 每隻普通怪一秒大約多掉幾滴
+const MOB: f64 = 0.3;
+/// 最多同時打幾隻精英怪、旁邊幾隻普通怪。地面上有 18 隻一群的，不惹
+const MANY: (usize, usize) = (3, 5);
 /// 讀不到血量就當成這麼多
 const TOUGH: f64 = 100.;
 /// 開打要幾成血，剩幾成就收手
-const BEGIN: f64 = 0.8;
-const QUIT: f64 = 0.45;
+const BEGIN: f64 = 0.6;
+/// 滿血 34 的時候是 13.6，還挨得住一下
+const QUIT: f64 = 0.4;
+/// 再打這麼幾秒就倒了的話，血少一點也打完。打起來不能傳送，逃跑不會比較安全
+const DONE: (f64, f64) = (1.5, 0.25);
 
 /// 決定敢不敢打要知道的
 #[derive(Clone, Default, Debug)]
@@ -86,21 +95,32 @@ pub struct Odds {
     /** 一秒打多少 */ dps: f64,
     /** 過得來的精英怪各有幾滴血 */ elites: Vec<f64>,
     /** 過得來的普通怪有幾隻 */ pack: usize,
+    /** 在地底，沒地方退 */ tight: bool,
 }
 /// 敢不敢打精英怪。on 是已經在打了：打起來不能傳送，所以血還夠就打完。
-/// 真的發生過：隔著 19 格打一隻，旁邊 18 隻一起追來，被打死。所以只打落單的
+/// 真的發生過：隔著 19 格打一隻，旁邊 18 隻一起追來，被打死。所以一群的不打
 pub fn dares(o: &Odds, on: bool) -> bool {
-    let [foe] = o.elites[..] else { return false };
-    if !o.geared || o.pack > 2 { return false; }
-    if on { return o.hp >= o.most * QUIT; }
-    o.hp >= o.most * BEGIN && o.food >= 12 && o.hp - foe / o.dps.max(1.) * LEAK * BLOW >= o.most * QUIT
+    let n = o.elites.len();
+    if n == 0 || n > MANY.0 || !o.geared || o.pack > MANY.1 { return false; }
+    let secs = o.elites.iter().sum::<f64>() / o.dps.max(1.);
+    if on { return o.hp >= o.most * QUIT || secs <= DONE.0 && o.hp >= o.most * DONE.1; }
+    // 一隻一隻打倒，所以平均挨 (n + 1) / 2 隻的打
+    let hurt = LEAK * BLOW * (n + 1) as f64 / 2. * if o.tight { TIGHT } else { 1. } + MOB * o.pack as f64;
+    o.hp >= o.most * BEGIN && o.food >= 8 && o.hp - secs * hurt >= o.most * QUIT
+}
+/// 頭上四格內有石頭，就當成在隧道裡
+fn hole(bot: &Client) -> azalea::Result<bool> {
+    let me = see::block_at(bot.position()?);
+    let world = bot.world()?;
+    let world = world.read();
+    Ok((2..=5).any(|n| world.get_block_state(me.up(n)).is_some_and(|s| see::solid(s) == Some(mc_self_learn::world::Block::Stone))))
 }
 /// 最近一次敢打是第幾 tick。隔 10 秒沒再看到就算打完了，下一隻重新想
 static ON: AtomicU32 = AtomicU32::new(0);
 /// 附近有精英怪，而且敢打
 pub fn nerve(bot: &Client) -> azalea::Result<bool> {
     let me = see::block_at(bot.position()?);
-    let mut o = Odds { hp: bot.health()? as f64, most: *crate::MOST.lock().unwrap() as f64, food: bot.hunger()?.food, geared: act::armored(bot)?, dps: act::might(bot)?, ..Default::default() };
+    let mut o = Odds { hp: bot.health()? as f64, most: *crate::MOST.lock().unwrap() as f64, food: bot.hunger()?.food, geared: act::armored(bot)?, dps: act::might(bot)?, tight: hole(bot)?, ..Default::default() };
     {
         let world = bot.world()?;
         for (e, _) in see::foes(bot)? {
@@ -116,7 +136,7 @@ pub fn nerve(bot: &Client) -> azalea::Result<bool> {
     let was = last > 0 && tick.saturating_sub(last) < 200;
     let now = dares(&o, was);
     ON.store(if now { tick } else { 0 }, Relaxed);
-    if now != was { if now { println!("        敢打：精英怪血 {:.0}，我 {:.1}，一秒打 {:.0}", o.elites[0], o.hp, o.dps); } else if !o.elites.is_empty() { println!("        不打了：精英怪 {} 隻，普通怪 {} 隻，血 {:.1}", o.elites.len(), o.pack, o.hp); } }
+    if now != was { if now { println!("        敢打：精英怪 {} 隻，血一共 {:.0}，普通怪 {} 隻，我 {:.1}，一秒打 {:.0}", o.elites.len(), o.elites.iter().sum::<f64>(), o.pack, o.hp, o.dps); } else if !o.elites.is_empty() { println!("        不打了：精英怪 {} 隻，普通怪 {} 隻，血 {:.1}", o.elites.len(), o.pack, o.hp); } }
     Ok(now)
 }
 /// far 格內要躲的精英怪，近的在前。敢打的話就沒有要躲的
@@ -279,16 +299,17 @@ mod tests {
         for (x, z) in [(55, 56), (57, 56), (56, 55), (56, 57), (55, 55), (55, 57), (57, 55), (57, 57)] { chunks.set_block_state(BlockPos::new(x, 70, z), BlockKind::Stone.into()); }
         assert_eq!(keys(at, me, -90., Step::Back), None, "四面都是牆就站著打");
     }
-    /// 落單、血夠、裝備齊才打；打到一半多一隻或血不夠就收手
+    /// 血夠、裝備齊、不是一大群才打；打到一半血不夠就收手
     #[test]
     fn picks_fights_it_can_win() {
-        let o = Odds { hp: 34., most: 34., food: 20, geared: true, dps: 11.2, elites: vec![65.], pack: 0 };
+        let o = Odds { hp: 34., most: 34., food: 20, geared: true, dps: 44., elites: vec![115.], pack: 0, tight: false };
         assert!(dares(&o, false));
-        assert!(!dares(&Odds { hp: 25., ..o.clone() }, false) && dares(&Odds { hp: 25., ..o.clone() }, true), "開打要八成血，打起來就打完");
-        assert!(!dares(&Odds { hp: 15., ..o.clone() }, true), "剩不到四成五就逃");
-        assert!(!dares(&Odds { elites: vec![65., 65.], ..o.clone() }, true) && !dares(&Odds { pack: 3, ..o.clone() }, true), "被圍了就逃");
-        assert!(!dares(&Odds { geared: false, ..o.clone() }, false) && !dares(&Odds { food: 8, ..o.clone() }, false));
-        assert!(!dares(&Odds { elites: vec![400.], ..o.clone() }, false), "血太多的打不完");
+        assert!(!dares(&Odds { hp: 18., ..o.clone() }, false) && dares(&Odds { hp: 18., ..o.clone() }, true), "開打要六成血，打起來就打完");
+        assert!(!dares(&Odds { hp: 12., ..o.clone() }, true) && dares(&Odds { hp: 12., elites: vec![40.], ..o.clone() }, true), "剩不到四成就逃，快打倒了就打完");
+        assert!(dares(&Odds { elites: vec![115., 115.], ..o.clone() }, false) && dares(&Odds { pack: 3, ..o.clone() }, false) && dares(&Odds { tight: true, ..o.clone() }, false), "兩隻、旁邊有普通怪、在隧道裡也打");
+        assert!(!dares(&Odds { elites: vec![65.; 4], ..o.clone() }, true) && !dares(&Odds { pack: 6, ..o.clone() }, true), "一大群就逃");
+        assert!(!dares(&Odds { geared: false, ..o.clone() }, false) && !dares(&Odds { food: 7, ..o.clone() }, false));
+        assert!(!dares(&Odds { elites: vec![1000.], ..o.clone() }, false), "世界王打不完");
         assert!(!dares(&Odds { elites: vec![], ..o }, false));
     }
     /// 血、食物、裝備、武器、精英怪幾隻多少血、普通怪幾隻的每一種組合：圍攻和沒裝備一定不打，
@@ -296,16 +317,16 @@ mod tests {
     #[test]
     fn nerve_makes_sense_for_every_mix() {
         let (mut n, mut yes) = (0, 0);
-        let foes: Vec<Vec<f64>> = (0..3).flat_map(|k| [20., 65., 100., 200., 400.].map(|h| vec![h; k])).collect();
-        for hp in 1..=40 { for food in 0..=20 { for geared in [false, true] { for dps in [2., 6., 9.6, 11.2, 14.] { for elites in &foes { for pack in 0..5 { for on in [false, true] {
-            let o = Odds { hp: hp as f64, most: 40., food, geared, dps, elites: elites.clone(), pack };
+        let foes: Vec<Vec<f64>> = (0..5).flat_map(|k| [20., 65., 100., 200., 400.].map(|h| vec![h; k])).collect();
+        for hp in 1..=40 { for food in [0, 7, 8, 12, 20] { for geared in [false, true] { for dps in [2., 6., 11.2, 44.] { for elites in &foes { for pack in 0..7 { for tight in [false, true] { for on in [false, true] {
+            let o = Odds { hp: hp as f64, most: 40., food, geared, dps, elites: elites.clone(), pack, tight };
             let d = dares(&o, on);
             (n, yes) = (n + 1, yes + d as i32);
             if !d { continue; }
-            assert!(geared && elites.len() == 1 && pack <= 2 && o.hp >= o.most * QUIT, "{o:?}");
-            assert!(dares(&Odds { hp: (o.hp + 1.).min(40.), ..o.clone() }, on) && dares(&Odds { dps: dps + 1., ..o.clone() }, on) && dares(&Odds { elites: vec![elites[0] / 2.], ..o.clone() }, on), "{o:?}");
+            assert!(geared && (1..=MANY.0).contains(&elites.len()) && pack <= MANY.1 && o.hp >= o.most * DONE.1, "{o:?}");
+            assert!(dares(&Odds { hp: (o.hp + 1.).min(40.), ..o.clone() }, on) && dares(&Odds { dps: dps + 1., ..o.clone() }, on) && dares(&Odds { elites: elites.iter().map(|h| h / 2.).collect(), ..o.clone() }, on), "{o:?}");
             assert!(on || dares(&o, true), "{o:?}");
-        } } } } } } }
+        } } } } } } } }
         println!("{n} 種情況，敢打 {yes} 種");
         assert!(yes > 0);
     }

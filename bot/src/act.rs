@@ -87,6 +87,24 @@ pub fn wield(bot: &Client) -> Try<bool> {
     grab(bot, slot, hotbar)?;
     Ok(false)
 }
+/// 進技能模式以前，把最好的武器放在第 9 格拿著。技能只佔前 8 格，放完手會回到第 9 格，
+/// 所以冷卻的時候還有武器和盾牌可以用
+pub fn ninth(bot: &Client) -> Try {
+    let Some((slot, _)) = weapon(bot)? else { return Ok(()) };
+    let last = *bot.menu()?.hotbar_slots_range().end();
+    if slot != last { bot.open_inventory()?.hotbar_swap(slot, 8); }
+    bot.set_selected_hotbar_slot(8);
+    Ok(())
+}
+/// 現在手上拿的是像樣的武器
+pub fn wielding(bot: &Client) -> azalea::Result<bool> { Ok(power(&bot.get_held_item()?) >= GOOD) }
+/// 技能冷卻的時候，用手上的武器和盾牌打。不喝藥、不換東西，因為背包是鎖住的
+pub async fn parry(bot: &Client, at: BlockPos) -> Try<u32> {
+    let mut up = false;
+    let did = bout(bot, at, &mut up).await;
+    if up { lower(bot); }
+    did
+}
 /// 把背包第 slot 格拿到手上
 fn grab(bot: &Client, slot: usize, hotbar: usize) -> Try {
     if slot >= hotbar { bot.set_selected_hotbar_slot((slot - hotbar) as u8); }

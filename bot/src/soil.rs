@@ -3,7 +3,7 @@ use crate::{act::{self, Try}, go, home, see::{self, Fence}};
 use azalea::{BlockPos, WalkDirection, block::{BlockState, fluid_state::{FluidKind, FluidState}}, prelude::*};
 use azalea::physics::collision::BlockWithShape;
 use azalea::registry::builtin::{BlockKind, ItemKind};
-use std::time::Duration;
+use std::{sync::atomic::{AtomicBool, Ordering::Relaxed}, time::Duration};
 
 /// 一趟最多挖幾秒
 const TIME: u64 = 900;
@@ -17,6 +17,8 @@ const MARGIN: i32 = 8;
 const MOVES: u32 = 10;
 /// 往哪個方向找（度），下一趟接著用
 const WAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/soil.txt");
+/// 走了很遠都沒有土，這場蓋新的就不再等填洞
+pub static DRY: AtomicBool = AtomicBool::new(false);
 fn way() -> f64 { std::fs::read_to_string(WAY).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0.) }
 
 /// 這一趟要挖幾個：洞有幾格，背包放得下幾個。留 4 格空位撿別的
@@ -63,7 +65,7 @@ async fn dig(bot: &Client, want: i32) -> Try {
     while have()? < want {
         crate::mood::topic("挖土", (want - have()?).max(0) as usize);
         if act::room(bot)? < 2 { return Err("背包滿了".into()); }
-        if !act::menace(bot, act::WARY)?.is_empty() { return Err("有精英怪，先回家".into()); }
+        if !crate::brawl::dread(bot, act::WARY)?.is_empty() { crate::trial::save(WAY, ((way() + 50.) % 360.).to_string())?; return Err("有精英怪，先回家".into()); }
         home::guard(bot).await?;
         if bot.health()? <= act::HURT { return Err("血不夠，先回家".into()); }
         let me = see::block_at(bot.position()?);
@@ -91,7 +93,7 @@ async fn dig(bot: &Client, want: i32) -> Try {
         let Some((at, by)) = next else {
             moved += 1;
             missed = 0;
-            if moved > MOVES { crate::trial::save(WAY, ((way() + 130.) % 360.).to_string())?; return Err("走了很遠還是沒有土".into()); }
+            if moved > MOVES { crate::trial::save(WAY, ((way() + 130.) % 360.).to_string())?; DRY.store(true, Relaxed); return Err("走了很遠還是沒有土".into()); }
             println!("        這附近沒有能挖的土，再走遠一點");
             if let Err(e) = go::detour(bot, &fence, way(), 40.).await {
                 println!("        {e}");

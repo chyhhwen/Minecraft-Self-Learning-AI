@@ -45,19 +45,21 @@ pub async fn settle(bot: &Client) -> Try {
     if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
     let digs = build::digs(bot)?;
     if digs >= 32 && let Err(e) = craft(bot, &[("stone_shovel".to_string(), 2)].into()).await { println!("        石鏟沒做成：{e}"); }
-    // 高的地方都挖完了還有洞，就到外面挖土回來填
-    // 真的發生過：舊屋頂要拆的也算成要挖的，就一直不出去
     let (high, holes) = build::grades(bot)?;
-    if holes > 8 && high < 32 && act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64 {
-        if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
-        if let Err(e) = craft(bot, &[("stone_shovel".to_string(), 3)].into()).await { println!("        石鏟沒做成：{e}"); }
-        crate::soil::haul(bot, holes).await?;
-    }
     if build::ready(bot)? {
         let done = build::work(bot, if digs as usize + holes >= 100 { RAZE } else if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
         build::remember(bot)?;
         build::progress(bot)?;
         if let Err(e) = done { println!("        蓋到一半：{e}"); }
+        // 高的地方都挖完了還有洞，就到外面挖土回來填。真的發生過：排在蓋房子前面，
+        // 出門清背包把備好的樓梯和木板放回箱子，屋頂拆了蓋不回去；舊屋頂要拆的也不能算成整地要挖的
+        if holes > 8 && high < 32 && act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64 && home::warp(bot).await? {
+            if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+            if let Err(e) = craft(bot, &[("stone_shovel".to_string(), 3)].into()).await { println!("        石鏟沒做成：{e}"); }
+            crate::soil::haul(bot, holes).await?;
+            if act::count(bot, &act::dirt())? >= 16 && let Err(e) = build::work(bot, RAZE).await { println!("        填到一半：{e}"); }
+            build::remember(bot)?;
+        }
         // 在城裡蓋完，人在外面，傳送回來比較快
         if !build::indoors(see::block_at(bot.position()?)) { home::warp(bot).await?; }
         dream(bot, false).await?; // 先想好，出門才知道要帶什麼回來
