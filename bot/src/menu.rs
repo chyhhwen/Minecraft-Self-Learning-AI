@@ -123,6 +123,8 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             crate::claim::aim(bot, &n.try_into().map_err(|_| "要六個數字")?).await?;
             continue;
         }
+        // merge:2 是把 estate2 併進 estate，會刪掉再加回來，只退一半的錢
+        if let Some(n) = what.strip_prefix("merge:") { println!("  {:?}", crate::claim::merge(bot, n.parse()?).await.map_err(|e| e.to_string())); continue; }
         if let Some(m) = what.strip_prefix("hunt:") {
             let exp = || crate::menu::RPG.lock().unwrap().lines.join("　");
             read(bot).await?;

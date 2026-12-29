@@ -135,13 +135,56 @@ pub async fn aim(bot: &Client, a: &Area) -> Try {
     println!("  要選 {a:?}：座標{}，價錢{}", if described(&said, a) { "對" } else { "不對" }, if priced(&said, size(a)) { "對" } else { "不對" });
     Ok(())
 }
+/// 帝國只有一個領地，每一塊都是它底下的一個區域（2026-12-29 使用者要合併）。
+/// 伺服器一個人最多 10 個領地，舊家佔一個，一塊一個領地的話最後會差一個名額
+const MAIN: &str = "estate";
+/// 伺服器說區域加好了嗎
+fn joined(said: &[String], id: &str) -> bool { said.iter().any(|l| l.split_once("已建立領地區域").is_some_and(|r| r.1.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == id))) }
+/// 帝國底下已經有這個區域了嗎
+async fn listed(bot: &Client, id: &str) -> bool { ask(bot, &format!("/res area list {MAIN}")).await.iter().any(|l| l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == id)) }
+/// 照現在選的範圍加一個區域
+async fn join(bot: &Client, id: &str) -> bool { joined(&ask(bot, &format!("/res area add {MAIN} {id}")).await, id) || listed(bot, id).await }
+/// 選好 a，座標和價錢都要對，錢也要夠
+async fn ready(bot: &Client, a: &Area) -> Try {
+    let said = select(bot, a).await?;
+    if !described(&said, a) { return Err("選到的不是要的那塊".into()); }
+    let cost = size(a) as f64 * PRICE;
+    if !priced(&said, size(a)) { return Err(format!("看不到價錢是 {cost:.2} 金幣").into()); }
+    if crate::coin::have().is_none_or(|n| n < cost + 1.) { return Err(format!("金幣不夠 {cost:.2}").into()); }
+    Ok(())
+}
+/// 把已經畫好的第 n 塊（從 1 數，第 1 塊就是 MAIN）併進帝國的領地。刪掉只退一半的錢。
+/// 不能先加再刪，會疊在一起。所以刪以前先真的加一格試試，確定加得進去、錢也夠，選好範圍才刪，刪完馬上加；加不回去就用原本的名字畫回來
+pub async fn merge(bot: &Client, n: usize) -> Try {
+    let name = format!("{MAIN}{n}");
+    let a = *load().get(n.wrapping_sub(1)).filter(|_| n >= 2).ok_or("沒有這一塊")?;
+    if listed(bot, &name).await { println!("        {name} 已經併進來了"); return Ok(()); }
+    if !known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { return Err(format!("{name} 的大小跟紀錄不一樣，不動").into()); }
+    // 比哪一塊領地都高。真的試過：選取一次最多移 100 格，太高選不到
+    let one = [a[0], 120, a[2], a[0], 120, a[2]];
+    ready(bot, &one).await?;
+    if !join(bot, "probe").await { return Err("伺服器不給再加區域，一塊都不刪".into()); }
+    ask(bot, &format!("/res area remove {MAIN} probe")).await;
+    if listed(bot, "probe").await { return Err("試加的那一格刪不掉，先停".into()); }
+    ready(bot, &a).await?;
+    ask(bot, &format!("/res remove {name}")).await;
+    if known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { ask(bot, "/res confirm").await; }
+    for _ in 0..3 {
+        if join(bot, &name).await { println!("        {name} 併進 {MAIN} 了，剩 {:?} 金幣", crate::coin::have()); return Ok(()); }
+        if known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { return Err(format!("{name} 沒刪成，還在原本的地方").into()); }
+        if let Err(e) = ready(bot, &a).await { println!("        {e}"); }
+    }
+    ask(bot, &format!("/res create {name}")).await;
+    if known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { Err(format!("加不進去，{name} 照原樣畫回來了").into()) } else { Err(format!("{name} 刪掉了但加不回來，現在沒有保護：{a:?}").into()) }
+}
 /// 畫一塊。先看是不是以前就畫好了；座標和價錢都對了才付錢；伺服器說建立好了才算
 async fn draw(bot: &Client, a: &Area, name: &str) -> Try {
-    if !known(&ask(bot, &format!("/res info {name}")).await, a, name) {
+    if !listed(bot, name).await && !known(&ask(bot, &format!("/res info {name}")).await, a, name) {
         let said = select(bot, a).await?;
         if !described(&said, a) { return Err("選到的不是要的那塊，先不付錢".into()); }
         if !priced(&said, size(a)) { return Err(format!("看不到價錢是 {:.2} 金幣，先不付錢", size(a) as f64 * PRICE).into()); }
-        let said = ask(bot, &format!("/res create {name}")).await;
+        // 併進帝國的領地；伺服器不給加的話，才自己畫成一個
+        let said = if join(bot, name).await { vec![format!("已建立領地 {name}")] } else { ask(bot, &format!("/res create {name}")).await };
         // 真的發生過：畫好也付錢了，但 /res info 不寫座標，以為沒畫成
         if !said.iter().any(|l| l.contains(&format!("已建立領地 {name}"))) && !known(&ask(bot, &format!("/res info {name}")).await, a, name) { return Err("沒畫成，可能是金幣不夠，或跟別人的重疊".into()); }
     }
@@ -224,6 +267,12 @@ mod tests {
         for (i, p) in all.iter().enumerate() { assert!(!meet(p, &b) && all[..i].iter().all(|q| !meet(p, q))); }
         assert_eq!(cut_by(a, &[20, 0, 0, 30, 9, 9], [2, 0, 1]), [a]);
         assert!(cut_by(b, &[-5, -5, -5, 20, 20, 20], [2, 0, 1]).is_empty());
+    }
+    #[test]
+    fn knows_when_an_area_joined() {
+        let say = |s: &str| vec!["別的話".to_string(), s.to_string()];
+        assert!(joined(&say("已建立領地區域，ID estate2"), "estate2") && joined(&say("已建立領地區域，ID probe。"), "probe"));
+        assert!(!joined(&say("已建立領地區域，ID estate23"), "estate2") && !joined(&say("用法：/res area add [領地名稱] [區域 ID]"), "ID") && !joined(&[], "main"));
     }
     /// 價錢或座標對不上就不付錢。各種寫法的數字都看得懂
     #[test]

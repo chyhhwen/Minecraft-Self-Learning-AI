@@ -343,7 +343,8 @@ fn pen(t: &Taste, b: &mut Build) {
     let (x, z) = (t.side(false, w), 26);
     let mid = x + w / 2;
     let gates = [(mid - 3, z), (mid + 3, z)];
-    for (a, c) in gates { b.insert((a, 0, c), "oak_fence_gate facing=north,in_wall=false,open=false,powered=false".into()); }
+    // 門要站在柵欄外面放，不然放完人就關在裡面
+    for (a, c) in gates { b.insert((a, 0, c), "oak_fence_gate facing=south,in_wall=false,open=false,powered=false".into()); }
     let cells = rim(x, z, w, d).chain((z + 1..z + d - 1).map(|c| (mid, c))).filter(|c| !gates.contains(c)).map(|(a, c)| (a, 0, c)).collect();
     connect(b, cells, "oak_fence", false);
     for a in [x, mid, x + w - 1] { for c in [z, z + d - 1] { for h in 0..2 { b.insert((a, h, c), log(t.post, 'y')); } b.insert((a, 2, c), "torch ".into()); } }
@@ -389,7 +390,7 @@ fn garden(t: &Taste, b: &mut Build) {
 }
 fn outside(t: &Taste, b: &mut Build) {
     let gates: Vec<At> = (t.mid() - 1..=t.mid() + 1).map(|a| (a, 0, SIZE - 1)).collect();
-    for &g in &gates { b.insert(g, "oak_fence_gate facing=north,in_wall=false,open=false,powered=false".into()); }
+    for &g in &gates { b.insert(g, "oak_fence_gate facing=south,in_wall=false,open=false,powered=false".into()); }
     let cells = rim(0, 0, SIZE, SIZE).map(|(a, c)| (a, 0, c)).filter(|c| !gates.contains(c)).collect();
     connect(b, cells, "oak_fence", false);
     for (a, c) in rim(0, 0, SIZE, SIZE) { if a % 13 == 0 && c % 13 == 0 { b.insert((a, 0, c), log(t.post, 'y')); b.insert((a, 1, c), "torch ".into()); } }
@@ -415,7 +416,7 @@ pub fn rails(t: &Taste, ground: impl Fn(i32, i32) -> Option<(i32, i32)>) -> Opti
     let mut cells = vec![];
     for (a, c) in rim(0, 0, SIZE, SIZE) {
         let low = ground(a, c)?.0 + 1;
-        if gates.contains(&(a, c)) { b.insert((a, low, c), format!("oak_fence_gate facing={},in_wall=false,open=false,powered=false", if c == 0 || c == n { "north" } else { "west" })); continue; }
+        if gates.contains(&(a, c)) { b.insert((a, low, c), format!("oak_fence_gate facing={},in_wall=false,open=false,powered=false", outward(a, c))); continue; }
         let top = around(a, c).map(|(i, j)| ground(i, j).map(|g| g.0.max(g.1) + 1)).collect::<Option<Vec<_>>>()?.into_iter().max()?.clamp(low, low + 4);
         let post = a % 13 == 0 && c % 13 == 0;
         // 原木只有一格高，跳得過去，要比柵欄多疊一格
@@ -426,6 +427,8 @@ pub fn rails(t: &Taste, ground: impl Fn(i32, i32) -> Option<(i32, i32)>) -> Opti
     connect(&mut b, cells, "oak_fence", false);
     Some(b.into_iter().map(|((x, y, z), s)| ((x + w.0, y, z + w.1), s)).collect())
 }
+/// 籬笆門朝外：站在莊園裡面放，並排的才會開向同一邊
+fn outward(a: i32, c: i32) -> &'static str { if c == 0 { "north" } else if c == SIZE - 1 { "south" } else if a == 0 { "west" } else { "east" } }
 /// 圍在籬笆裡面嗎
 pub fn enclosed((x, _, z): At) -> bool { (1..SIZE - 1).contains(&(x - CORE.0)) && (1..SIZE - 1).contains(&(z - CORE.1)) }
 
