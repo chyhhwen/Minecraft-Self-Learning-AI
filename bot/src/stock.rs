@@ -9,7 +9,7 @@ pub type Pile = BTreeMap<String, i32>;
 /// 做什麼、一次做出幾個、怎麼排（一列一列，用 / 隔開）、每個字母是什麼
 type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
 /// 排在後面的只用得到前面的，所以照這個順序做就對了
-const RECIPES: [Recipe; 35] = [
+const RECIPES: [Recipe; 49] = [
     ("oak_planks", 4, "L", &[('L', "oak_log")]),
     ("stick", 4, "P/P", &[('P', "oak_planks")]),
     ("torch", 4, "C/S", &[('C', "coal"), ('S', "stick")]),
@@ -26,6 +26,7 @@ const RECIPES: [Recipe; 35] = [
     ("cobblestone_slab", 6, "CCC", &[('C', "cobblestone")]),
     ("cobblestone_stairs", 4, "C  /CC /CCC", &[('C', "cobblestone")]),
     ("stone_pickaxe", 1, "CCC/ S / S ", &[('C', "cobblestone"), ('S', "stick")]),
+    ("stone_shovel", 1, "C/S/S", &[('C', "cobblestone"), ('S', "stick")]),
     ("cobbled_deepslate_slab", 6, "DDD", &[('D', "cobbled_deepslate")]),
     ("cobbled_deepslate_stairs", 4, "D  /DD /DDD", &[('D', "cobbled_deepslate")]),
     ("polished_deepslate", 4, "DD/DD", &[('D', "cobbled_deepslate")]),
@@ -38,14 +39,29 @@ const RECIPES: [Recipe; 35] = [
     ("bookshelf", 1, "PPP/BBB/PPP", &[('P', "oak_planks"), ('B', "book")]),
     ("enchanting_table", 1, " B /DOD/OOO", &[('B', "book"), ('D', "diamond"), ('O', "obsidian")]),
     ("gold_block", 1, "GGG/GGG/GGG", &[('G', "gold_ingot")]),
+    ("stone_bricks", 4, "SS/SS", &[('S', "stone")]),
+    ("polished_andesite", 4, "AA/AA", &[('A', "andesite")]),
+    ("bow", 1, " SX/S X/ SX", &[('S', "stick"), ('X', "string")]),
+    ("arrow", 4, "F/S/E", &[('F', "flint"), ('S', "stick"), ('E', "feather")]),
+    ("glass_bottle", 3, "G G/ G ", &[('G', "glass")]),
+    ("golden_helmet", 1, "GGG/G G", &[('G', "gold_ingot")]),
+    ("golden_boots", 1, "G G/G G", &[('G', "gold_ingot")]),
     ("shears", 1, " I/I ", &[('I', "iron_ingot")]),
+    ("blue_dye", 1, "F", &[('F', "cornflower")]),
+    ("red_dye", 1, "F", &[('F', "poppy")]),
+    ("yellow_dye", 1, "F", &[('F', "dandelion")]),
+    ("pink_dye", 1, "F", &[('F', "pink_tulip")]),
     ("blue_wool", 1, "WF", &[('W', "white_wool"), ('F', "blue_dye")]),
     ("red_wool", 1, "WF", &[('W', "white_wool"), ('F', "red_dye")]),
     ("yellow_wool", 1, "WF", &[('W', "white_wool"), ('F', "yellow_dye")]),
     ("pink_wool", 1, "WF", &[('W', "white_wool"), ('F', "pink_dye")]),
     ("blaze_powder", 2, "R", &[('R', "blaze_rod")]),
+    ("brewing_stand", 1, " R /CCC", &[('R', "blaze_rod"), ('C', "cobblestone")]),
+    ("magma_cream", 1, "PS", &[('P', "blaze_powder"), ('S', "slime_ball")]),
     ("ender_eye", 1, "PE", &[('P', "blaze_powder"), ('E', "ender_pearl")]),
 ];
+/// 要用熔爐燒的：燒出什麼、拿什麼燒
+pub const SMELT: [(&str, &str); 3] = [("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold")];
 /// 自己知道去哪裡拿的原料。做得出來、又只要這些的才會等材料；其他的缺了也算蓋好，有了再補
 const FOUND: [&str; 3] = ["oak_log", "cobblestone", "cobbled_deepslate"];
 
@@ -69,7 +85,7 @@ pub fn known(what: &str) -> bool { recipe(what).is_some() }
 /// 做一次要用哪些、各幾個
 fn uses(r: &Recipe) -> Vec<(&'static str, i32)> { r.3.iter().map(|&(c, k)| (k, r.2.chars().filter(|&x| x == c).count() as i32)).collect() }
 /// 只要 FOUND 裡的原料就做得出來
-pub fn common(what: &str) -> bool { FOUND.contains(&what) || recipe(what).is_some_and(|r| r.3.iter().all(|a| common(a.1))) }
+pub fn common(what: &str) -> bool { FOUND.contains(&what) || SMELT.iter().any(|s| s.0 == what && common(s.1)) || recipe(what).is_some_and(|r| r.3.iter().all(|a| common(a.1))) }
 
 /// 要拿出來用的、要做的（做幾個，照順序）、還缺的原料
 #[derive(Default, Debug, PartialEq)]
@@ -251,7 +267,7 @@ mod tests {
     }
     #[test]
     fn waits_only_for_what_it_can_find() {
-        for k in ["oak_door", "deepslate_bricks", "furnace", "ladder", "barrel"] { assert!(common(k), "{k}"); }
+        for k in ["oak_door", "stone_bricks", "deepslate_bricks", "furnace", "ladder", "barrel"] { assert!(common(k), "{k}"); }
         for k in ["glass_pane", "torch", "bookshelf", "blue_wool", "oak_leaves"] { assert!(!common(k), "{k}"); }
     }
 }

@@ -53,6 +53,8 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         if what == "build" { crate::home::build(bot).await?; continue; }
         // 蓋莊園：estate 是選下一樣並列出缺什麼，raise:秒數 是照圖蓋，make:東西=幾個 是合成，
         // log:幾個、sand:幾個 是去砍樹、挖沙，stone:幾個、slate:幾個 是到地底挖石頭和深板岩，glass:幾個 是燒玻璃，to:x,y,z 是走過去，up:幾格 是墊高，down:幾格 是往下挖
+        // 莊園以前沒整過地：拆掉、整平，再一樣一樣蓋回來。後面接 visit 就馬上開始
+        if what == "raze" { crate::build::raze(bot)?; continue; }
         if what == "estate" { crate::build::choose(bot).await?; continue; }
         if let Some((cmd, arg)) = what.split_once(':') {
             use azalea::registry::builtin::{BlockKind, ItemKind};
@@ -105,8 +107,9 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // 把捨不得的放在家裡，走進傳送門看一眼，馬上走回來。先 visit 才會補滿血
         if what == "peek" { crate::hell::trip(bot, None).await?; println!("  看完回來了，血 {:.1}", bot.health()?); continue; }
         // 進地獄找要塞、打烈焰人拿烈焰棒，最多待幾分鐘
-        // pearls 是去找終界使者拿珍珠，end 是丟終界之眼找要塞、補滿傳送門、進終界看一眼
-        if let Some((goal, m)) = [("rods:", crate::blaze::Goal::Rods), ("pearls:", crate::blaze::Goal::Pearls), ("end:", crate::blaze::Goal::Gate)].iter().find_map(|(k, g)| Some((*g, what.strip_prefix(k)?))) {
+        // pearls 是去找終界使者拿珍珠，end 是丟終界之眼找要塞、補滿傳送門、進終界看一眼；dragon 是一樣的路，進去以後打龍
+        if let Some((goal, m)) = [("rods:", crate::blaze::Goal::Rods), ("pearls:", crate::blaze::Goal::Pearls), ("end:", crate::blaze::Goal::Gate), ("dragon:", crate::blaze::Goal::Gate)].iter().find_map(|(k, g)| Some((*g, what.strip_prefix(k)?))) {
+            crate::end::FIGHT.store(what.starts_with("dragon:"), std::sync::atomic::Ordering::Relaxed);
             crate::hell::trip(bot, Some((goal, m.parse()?))).await?;
             println!("  回來了，血 {:.1}", bot.health()?);
             continue;
@@ -257,11 +260,15 @@ async fn opened(bot: &Client, title: &str) -> Try {
     }
     Err(format!("「{title}」沒有打開").into())
 }
+/// 墓碑列表是空的
+pub const EMPTY: &str = "沒有墓碑";
 /// 快速拿回第 n 個墓碑的東西：傳過去，旁邊有精英怪或苦力怕就馬上回家，沒有就兩三秒拿完回家。
 /// 真的發生過：站著慢慢拿，拿到一半又被打死
-async fn loot(bot: &Client, n: usize) -> Try {
+pub async fn loot(bot: &Client, n: usize) -> Try {
     bot.chat("/graves");
     opened(bot, "墓碑列表").await?;
+    // 空的格子，或拿來當底的玻璃，就是沒有墓碑
+    if bot.get_container()?.menu()?.slot(n).is_none_or(|s| s.is_empty() || s.kind().to_str().contains("glass")) { return Err(EMPTY.into()); }
     bot.get_container()?.left_click(n);
     opened(bot, "Grave").await?;
     let from = bot.position()?;
@@ -279,9 +286,9 @@ async fn loot(bot: &Client, n: usize) -> Try {
         if head.is_some() { break; }
     }
     bot.wait_ticks(3).await; // 等旁邊的怪物送來
-    let me = bot.position()?;
-    let near = crate::act::elites(bot, 10.)?.len() + crate::see::foes(bot)?.iter().filter(|(e, k)| *k == mc_self_learn::world::Kind::Creeper && e.position().is_ok_and(|p| p.distance_to(me) < 8.)).count();
-    if near > 0 { bot.chat("/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {near} 隻精英怪或苦力怕，先回家").into()); }
+    let (me, hell) = (bot.position()?, crate::hell::inside(bot)?); // 在地獄的話，什麼怪物都危險
+    let near = crate::act::elites(bot, 10.)?.len() + crate::see::foes(bot)?.iter().filter(|(e, k)| (hell || *k == mc_self_learn::world::Kind::Creeper) && e.position().is_ok_and(|p| p.distance_to(me) < 8.)).count();
+    if near > 0 { bot.chat("/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {near} 隻危險的怪物，先回家").into()); }
     let head = head.ok_or("身邊沒有墓碑")?;
     let d = azalea::bot::direction_looking_at(bot.eye_position()?, head.center());
     bot.set_direction(d.y_rot(), d.x_rot());

@@ -135,6 +135,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut back = EVERY; // 玩到第幾 tick 要回家一趟
     let (mut runs, mut ran) = (0, 0); // 連續逃了幾次，和到第幾步以前先不要再逃
     let mut magic = 0; // 到第幾步以前先不要再試著用魔法
+    let mut archery = 0; // 到第幾步以前先不要再試著射箭
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut boxed = 0; // 探險連續幾次四面都走不出去
     let mut limp = 0; // 到第幾 tick 以前先不要再試血少傳送回家
@@ -152,11 +153,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut sandy = 0; // 附近找不到沙子的話，過一個小時再找
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
     let mut nap = [0; 4]; // 回家、顧田、挖岩漿、探險：剛剛做不了的，到第幾 tick 以前先不要選
+    let mut denied = 0; // 沒有家的時候，連續幾次伺服器不讓挖：重生點受保護，要先走開
+    let mut alarm = 0; // 到第幾 tick 以前先不要再為了修房子趕回家
     let begin = TICKS.load(Relaxed);
     for step in 0.. {
         // 家旁邊有點著的傳送門，被怪物撞進去就會到地獄
-        if crate::hell::inside(bot)? {
-            println!("[{}] 第 {} 步  跑到地獄了，傳送回家", online(&state.0.lock().unwrap()), step + 1);
+        if crate::hell::inside(bot)? || crate::end::inside(bot)? {
+            println!("[{}] 第 {} 步  跑到別的世界了，傳送回家", online(&state.0.lock().unwrap()), step + 1);
             crate::hell::recall(bot).await?;
             (roamed, job, no, w.mouth) = (true, None, 0, None);
         }
@@ -212,6 +215,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             w.mouth = see::buried(|p| world.get_block_state(p), me);
         }
         scout.look(bot)?;
+        if crate::nether::burning(bot) && let Err(e) = crate::potion::sip(bot, crate::potion::Plight { hot: true, ..Default::default() }).await { println!("        {e}"); }
         match crate::nether::douse(bot).await { Ok(false) => {} Ok(true) => continue, Err(e) => println!("        {e}") }
         if w.inv != had {
             had = w.inv;
@@ -260,6 +264,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 tidied = step + 20;
                 continue;
             }
+        }
+        // 還沒有家，伺服器又一直不讓挖，就是還在受保護的重生點裡：先走遠一點再開始
+        if denied >= 2 && w.foes.is_empty() && float.is_none() {
+            println!("[{}] 第 {} 步  這裡受保護不能挖，先離開重生點", online(&state.0.lock().unwrap()), step + 1);
+            state.0.lock().unwrap().doing = "離開重生點".into();
+            mood::think(bot, "離開重生點");
+            if let Err(e) = crate::go::depart(bot, &fence, rng.below(8) as f64 * 45.).await { println!("        {e}"); }
+            (roamed, no, job, denied) = (true, 0, None, 0);
+            continue;
         }
         // 每隔一陣子回家一趟，東西放箱子，死了才不會全掉
         let house = crate::home::load().is_some() || crate::build::door().is_some();
@@ -513,6 +526,27 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // AI 選了探險：往沒看過的地方走一段，看得到可以打的就停下來先打。
         // 白天的蜘蛛不算在 w.foes 裡，不看 aim 的話會一直出發又停下來
         if on == Some(ROAM) && !weak && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && aim.is_none() && act::menace(bot, act::CLOSE)?.is_empty() {
+            // 該去地獄或終界了嗎？她選了探險，就去那裡探險
+            if healthy && let Some(trip) = crate::will::pick(bot, (most().saturating_sub(w.ticks) / 1200) as u64)? {
+                println!("[{}] 第 {} 步  她決定{}  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, trip.label(), bot.health()?);
+                state.0.lock().unwrap().doing = trip.label().into();
+                mood::think(bot, trip.label());
+                if let Err(e) = crate::will::go(bot, trip).await { println!("        {e}"); }
+                (roamed, job, no, all) = (true, None, 0, crate::bag(bot)?);
+                continue;
+            }
+            // 路上有蓋東西缺的花、甘蔗、羊毛這些，就先過去拿
+            match crate::forage::step(bot, &fence, &ledger.lack).await {
+                Ok(false) => {}
+                did => {
+                    if let Err(e) = did { println!("        找材料：{e}"); }
+                    state.0.lock().unwrap().doing = "找材料".into();
+                    mood::think(bot, "找材料");
+                    (roamed, no, all) = (true, 0, crate::bag(bot)?);
+                    job = job.map(|(t, n)| (t, n - 1)).filter(|j| j.1 > 0);
+                    continue;
+                }
+            }
             let turn = course.next(me, crate::build::door().unwrap_or(me), &scout.seen);
             state.0.lock().unwrap().doing = "探險".into();
             println!("[{}] 第 {} 步  探險  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
@@ -548,6 +582,14 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             _ => {
                 let near = Near::new(&w);
                 w.life = if done { Some(ledger.life(bot, &farmer, &miner, course.fresh(me, crate::build::door().unwrap_or(me), &scout.seen), w.ticks)?) } else { None };
+                // 看到家被弄壞就馬上回去修，五分鐘內不再為了這個跑
+                if done && ledger.hurt > 0 && w.ticks >= alarm && !stuck_out(float.is_some(), w.foes.is_empty()) {
+                    println!("        看到家被弄壞 {} 格，回去修", ledger.hurt);
+                    mood::say(bot, Mood::Broken);
+                    (alarm, back, job) = (w.ticks + 6000, w.ticks, None);
+                    bot.wait_ticks(1).await;
+                    continue;
+                }
                 let can = (0..4).fold(can & !(0b1111 << VISIT) | w.legal() & 0b1111 << VISIT, |c, k| if w.ticks < nap[k] { c & !(1 << (VISIT + k)) } else { c });
                 let mut legal = task::legal(&w, &near, can);
                 // 田在長的時候不用去找動物，看得到的才打
@@ -636,6 +678,17 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         };
         let (a, last) = if ready == a { (a, last) } else { (ready, bench.is_some()) };
         if bot.health()? <= act::HURT { mood::say(bot, Mood::Hurt); }
+        // 魔法放不了的時候，有弓有箭就用射的
+        if aim.is_none() && step >= archery && !weak && float.is_none() && bot.health()? > act::HURT && crate::bow::armed(bot)? && act::menace(bot, act::HORDE)?.is_empty() && let Some(foe) = crate::magic::marks(bot)?.first().filter(|f| f.0 >= 7.) {
+            println!("[{}] 第 {} 步  射 {:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, foe.0, bot.health()?);
+            state.0.lock().unwrap().doing = "射箭".into();
+            mood::think(bot, "射箭");
+            let shot = crate::bow::duel(bot, 5.).await.unwrap_or_else(|e| { println!("        {e}"); 0 });
+            archery = step + if shot == 0 { 20 } else { 2 };
+            fought |= shot > 0;
+            (roamed, job, no, all) = (true, None, 0, crate::bag(bot)?);
+            continue;
+        }
         // 怪物還有一段距離就用魔法打
         if let Some(foe) = aim {
             println!("[{}] 第 {} 步  用魔法打 {:.1} 格外的怪物  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, foe.0, bot.health()?);
@@ -788,6 +841,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         if t == task::COW || why == "先找食物" { w.seek(TICKS.load(Relaxed) - t0); }
         no = 0;
         if did.is_ok() {
+            denied = 0;
             let (n, real, mini) = &mut log.spent[a];
             (*n, *real, *mini) = (*n + 1, *real + TICKS.load(Relaxed) - t0, *mini + w.ticks(a));
         }
@@ -800,6 +854,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             Err(f) => {
                 if a == CAP { uncapped = step + 6; } // 多半是怪物卡在那裡，先打再說
                 println!("        沒做成（{:.1} 秒）：{}", start.elapsed().as_secs_f32(), f.why);
+                denied = if f.why == act::DENIED && crate::home::load().is_none() && crate::build::door().is_none() { denied + 1 } else { denied };
                 (no, job) = (1 << a, None);
                 if let Some(p) = f.shut { log.fence.shut.insert((p.x, p.z), SHUT); }
             }

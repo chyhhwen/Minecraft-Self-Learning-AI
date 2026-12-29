@@ -295,9 +295,17 @@ pub async fn visit(bot: &Client) -> Try<bool> {
     if load().is_none() && crate::build::door().is_none() || !warp(bot).await? { return Ok(false); }
     println!("        回到家了");
     if crate::build::indoors(see::block_at(bot.position()?)) {
+        // 背包還空的時候先去拿墓碑，護甲拿回來才有得穿
+        if let Err(e) = crate::grave::collect(bot).await { println!("        墓碑：{e}"); }
+        if !warp(bot).await? { return Ok(false); }
         if let Err(e) = crate::manor::settle(bot).await { println!("        {e}"); }
         if let Err(e) = crate::grove::pack(bot).await { println!("        樹苗沒拿到：{e}"); }
+        // 附魔和釀藥水要的，在家裡先帶上
+        let gear = crate::enchant::pack(bot).await.unwrap_or_else(|e| { println!("        青金石沒拿到：{e}"); false });
+        let potion = crate::potion::pack(bot).await.unwrap_or_else(|e| { println!("        藥水的材料沒拿到：{e}"); None });
         leave(bot).await?;
+        { let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+          if let Err(e) = crate::potion::visit(bot, &fence, gear, potion).await { println!("        附魔區：{e}"); } }
         if let Err(e) = crate::farm::plough(bot, 240).await { println!("        大田：{e}"); }
         let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
         if let Err(e) = crate::grove::tend(bot, &fence, 180).await { println!("        橡樹園：{e}"); }
@@ -459,7 +467,7 @@ pub fn keep(k: ItemKind) -> bool {
     use ItemKind::*;
     let s = k.to_str();
     act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS)
-        || matches!(k, Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | WheatSeeds | Wheat | CraftingTable | Furnace)
+        || matches!(k, Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | WheatSeeds | Wheat | CraftingTable | Furnace)
         || ["_log", "_planks", "_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e))
 }
 /// 站在家裡，把用不到的放進箱子
@@ -712,7 +720,7 @@ mod tests {
     #[test]
     fn keeps_what_it_needs() {
         use ItemKind::*;
-        assert!([Mace, IronSword, IronPickaxe, Cobblestone, Bread, Torch, IronChestplate].into_iter().all(keep));
-        assert!([Granite, LeafLitter, WrittenBook, Potion, Diorite].into_iter().all(|k| !keep(k)));
+        assert!([Mace, IronSword, IronPickaxe, Cobblestone, Bread, Torch, IronChestplate, Potion, Bow, Shears].into_iter().all(keep));
+        assert!([Granite, LeafLitter, WrittenBook, Diorite].into_iter().all(|k| !keep(k)));
     }
 }

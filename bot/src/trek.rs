@@ -189,8 +189,8 @@ async fn span(bot: &Client, to: BlockPos) -> Try {
     Err("橋搭不上去".into())
 }
 /// 往 way 走到半個身體在外面。離邊緣多遠要看得到腳下那塊的側面
-const EDGE: f64 = 0.62;
-async fn lean(bot: &Client, me: BlockPos, way: BlockPos) -> Try {
+pub const EDGE: f64 = 0.62;
+pub async fn lean(bot: &Client, me: BlockPos, way: BlockPos) -> Try {
     let mid = me.center_bottom();
     let yaw = azalea::bot::direction_looking_at(mid, (me + way).center_bottom()).y_rot();
     for _ in 0..40 {
@@ -229,7 +229,7 @@ pub mod tests {
 
     /// 照路一步一步做，每一步都檢查：不挖到岩漿、不碰岩漿。路上挖掉了自己後來要踩的地，就停在那裡，跟真的走一樣。
     /// now 是改過的方塊。回傳走到哪裡、有沒有走完
-    fn act_out(at: impl Fn(BlockPos) -> Option<BlockState>, now: &mut HashMap<BlockPos, BlockState>, from: BlockPos, path: &[Step]) -> (BlockPos, bool) {
+    pub fn act_out(at: impl Fn(BlockPos) -> Option<BlockState>, now: &mut HashMap<BlockPos, BlockState>, from: BlockPos, path: &[Step]) -> (BlockPos, bool) {
         let mut me = from;
         for s in path {
             for &p in &s.dig {

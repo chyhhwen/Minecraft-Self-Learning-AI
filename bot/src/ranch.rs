@@ -50,14 +50,19 @@ impl Pen {
 enum Job {
     /// 拿第幾格的一隻來吃
     Cull(usize),
+    /// 剪第幾格的羊毛
+    Shear(usize),
     /// 餵第幾格的兩隻
     Breed(usize),
     /// 引一隻這種的進第幾格
     Lead(usize, EntityKind),
 }
-/// 接下來做什麼。pens 是每一格裡大的是什麼，ready 是可以再餵了沒，wild 是外面的，近的在前
-fn decide(pens: &[Vec<EntityKind>], ready: &[bool], wild: &[EntityKind], feeds: impl Fn(EntityKind) -> i32, hungry: bool) -> Option<Job> {
+/// 接下來做什麼。wool 是哪一格的羊可以剪，hides 是缺皮革。pens 是每一格裡大的是什麼，ready 是可以再餵了沒，wild 是外面的，近的在前
+fn decide(pens: &[Vec<EntityKind>], ready: &[bool], wild: &[EntityKind], feeds: impl Fn(EntityKind) -> i32, hungry: bool, hides: bool, wool: Option<usize>) -> Option<Job> {
     if hungry && let Some(i) = pens.iter().position(|p| p.len() >= SPARE) { return Some(Job::Cull(i)); }
+    // 牛養滿了又缺皮革，才拿一隻，剩下的會再生
+    if hides && let Some(i) = pens.iter().position(|p| p.len() >= FULL && p[0] == EntityKind::Cow) { return Some(Job::Cull(i)); }
+    if let Some(i) = wool { return Some(Job::Shear(i)); }
     let pair = |p: &Vec<EntityKind>| p.len() >= 2 && p.len() < FULL && p.iter().filter(|&&k| k == p[0]).count() >= 2 && feeds(p[0]) >= 2;
     if let Some(i) = (0..pens.len()).find(|&i| ready[i] && pair(&pens[i])) { return Some(Job::Breed(i)); }
     (0..pens.len()).filter(|&i| pens[i].len() < 2).find_map(|i| {
@@ -108,15 +113,20 @@ impl Rancher {
         let wild: Vec<&(EntityRef, EntityKind, BlockPos)> = all.iter().filter(|a| !pens.iter().any(|p| p.holds(a.2)) && far(a.2, pens[0].0) <= REACH && (a.2.y - pens[0].0.y).abs() <= 12 && !see::close(a.2, &built)).collect();
         let ready: Vec<bool> = (0..pens.len()).map(|i| now >= self.fed[i]).collect();
         let feeds = |k| feed(k).and_then(|f| act::count(bot, &f.into()).ok()).unwrap_or(0);
-        let Some(job) = decide(&inside, &ready, &wild.iter().map(|a| a.1).collect::<Vec<_>>(), feeds, !act::has_food(bot)) else { return Ok(false) };
+        let short = |k: &str| k.parse::<ItemKind>().is_ok_and(|k| crate::stock::WANT.lock().unwrap().contains(&k));
+        let fleece: Vec<EntityRef> = if short("white_wool") && act::count(bot, &ItemKind::Shears.into())? > 0 { crate::forage::woolly(bot)? } else { vec![] };
+        let shaggy = |i: usize| -> Vec<&EntityRef> { fleece.iter().filter(|e| e.position().is_ok_and(|p| pens[i].holds(see::block_at(p)))).collect() };
+        let wool = (0..pens.len()).find(|&i| !shaggy(i).is_empty());
+        let Some(job) = decide(&inside, &ready, &wild.iter().map(|a| a.1).collect::<Vec<_>>(), feeds, !act::has_food(bot), short("leather"), wool) else { return Ok(false) };
         let begin = crate::TICKS.load(Relaxed);
         act::halt(bot, me).await?;
-        let (i, what) = match &job { Job::Cull(i) => (*i, "拿一隻來吃"), Job::Breed(i) => (*i, "餵牠們生小的"), Job::Lead(i, _) => (*i, "引進柵欄") };
+        let (i, what) = match &job { Job::Cull(i) => (*i, "拿一隻來吃"), Job::Shear(i) => (*i, "剪羊毛"), Job::Breed(i) => (*i, "餵牠們生小的"), Job::Lead(i, _) => (*i, "引進柵欄") };
         println!("        養動物：{what}，第 {} 格現在有 {} 隻", i + 1, inside[i].len());
         let pen = pens[i];
         let work = async {
             match &job {
                 Job::Lead(_, k) => { let a = wild.iter().find(|a| a.1 == *k).ok_or("動物走了")?; go::HOLD.store(true, Relaxed); lead(bot, fence, pen, &a.0, feed(*k).ok_or("不知道牠吃什麼")?).await }
+                Job::Shear(i) => { enter(bot, fence, pen).await?; for s in shaggy(*i) { crate::forage::shear(bot, fence, s).await?; } Ok(()) }
                 Job::Breed(_) => {
                     let two: Vec<_> = all.iter().filter(|a| pen.holds(a.2) && a.1 == inside[i][0]).take(2).collect();
                     enter(bot, fence, pen).await?;
@@ -205,7 +215,7 @@ async fn leave(bot: &Client, fence: &Fence, pen: Pen) -> Try {
     Ok(())
 }
 /// 走到動物旁邊
-async fn near(bot: &Client, fence: &Fence, a: &EntityRef) -> Try {
+pub async fn near(bot: &Client, fence: &Fence, a: &EntityRef) -> Try {
     for _ in 0..80 {
         let at = a.position().map_err(|_| "動物不見了")?;
         if at.distance_to(bot.position()?) < 2.6 { return Ok(()); }
@@ -271,15 +281,18 @@ mod tests {
     #[test]
     fn decides_in_order() {
         let some = |_| 5;
-        assert_eq!(decide(&[vec![], vec![]], &[true; 2], &[Chicken, Cow], some, false), Some(Job::Lead(0, Chicken)));
-        assert_eq!(decide(&[vec![Chicken], vec![]], &[true; 2], &[Cow, Chicken], some, false), Some(Job::Lead(0, Chicken)), "先湊一對");
-        assert_eq!(decide(&[vec![Chicken; 2], vec![]], &[true; 2], &[Chicken, Cow], some, false), Some(Job::Breed(0)));
-        assert_eq!(decide(&[vec![Chicken; 2], vec![]], &[false; 2], &[Chicken, Cow], some, false), Some(Job::Lead(1, Cow)), "另一格養別種");
-        assert_eq!(decide(&[vec![Chicken; 4], vec![]], &[true; 2], &[], some, true), Some(Job::Cull(0)));
-        assert_eq!(decide(&[vec![Chicken; 3], vec![]], &[false; 2], &[], some, true), None, "太少不吃");
-        assert_eq!(decide(&[vec![Chicken; FULL], vec![]], &[true; 2], &[], some, false), None, "滿了不再生");
-        assert_eq!(decide(&[vec![], vec![]], &[true; 2], &[Chicken, Cow], |_| 0, false), None);
-        assert_eq!(decide(&[vec![], vec![]], &[true; 2], &[Cow, Chicken], |k| (k == Chicken) as i32, false), Some(Job::Lead(0, Chicken)), "只有種子就引雞");
+        assert_eq!(decide(&[vec![], vec![]], &[true; 2], &[Chicken, Cow], some, false, false, None), Some(Job::Lead(0, Chicken)));
+        assert_eq!(decide(&[vec![Chicken], vec![]], &[true; 2], &[Cow, Chicken], some, false, false, None), Some(Job::Lead(0, Chicken)), "先湊一對");
+        assert_eq!(decide(&[vec![Chicken; 2], vec![]], &[true; 2], &[Chicken, Cow], some, false, false, None), Some(Job::Breed(0)));
+        assert_eq!(decide(&[vec![Chicken; 2], vec![]], &[false; 2], &[Chicken, Cow], some, false, false, None), Some(Job::Lead(1, Cow)), "另一格養別種");
+        assert_eq!(decide(&[vec![Chicken; 4], vec![]], &[true; 2], &[], some, true, false, None), Some(Job::Cull(0)));
+        assert_eq!(decide(&[vec![Chicken; 3], vec![]], &[false; 2], &[], some, true, false, None), None, "太少不吃");
+        assert_eq!(decide(&[vec![Chicken; FULL], vec![]], &[true; 2], &[], some, false, false, None), None, "滿了不再生");
+        assert_eq!(decide(&[vec![], vec![]], &[true; 2], &[Chicken, Cow], |_| 0, false, false, None), None);
+        assert_eq!(decide(&[vec![], vec![]], &[true; 2], &[Cow, Chicken], |k| (k == Chicken) as i32, false, false, None), Some(Job::Lead(0, Chicken)), "只有種子就引雞");
+        assert_eq!(decide(&[vec![Cow; FULL], vec![]], &[true; 2], &[], some, false, true, None), Some(Job::Cull(0)), "缺皮革");
+        assert_eq!(decide(&[vec![Cow; FULL - 1], vec![]], &[true; 2], &[], some, false, true, None), Some(Job::Breed(0)), "沒養滿就先生小的");
+        assert_eq!(decide(&[vec![Sheep; 2], vec![]], &[true; 2], &[], some, false, false, Some(0)), Some(Job::Shear(0)));
     }
     #[test]
     fn knows_the_inside() {

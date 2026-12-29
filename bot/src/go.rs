@@ -77,7 +77,7 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
     let path = {
         let world = bot.world()?;
         let world = world.read();
-        let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors) };
+        let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors) };
         (0..8).find_map(|n| {
             let mid = leg(me, me + BlockPos::new(100, 0, 0), turn + n as f64 * 45., far);
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
@@ -100,6 +100,22 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
     did
 }
 
+/// 離開受保護的重生點：往同一個方向走，走到離這裡 FAR 格外。走不通就偏一點
+pub async fn depart(bot: &Client, fence: &Fence, turn: f64) -> act::Try {
+    const FAR: f64 = 120.;
+    let from = bot.position()?;
+    let (mut turn, mut fails) = (turn, 0);
+    for _ in 0..24 {
+        if bot.position()?.distance_to(from) >= FAR { println!("        離開了 {FAR} 格"); return Ok(()); }
+        if let Err(e) = detour(bot, fence, turn, 24.).await {
+            if e.to_string() == SPOTTED { return Err(e); } // 有怪物，先處理
+            fails += 1;
+            if fails > 6 { return Err(e); }
+            turn += 50.;
+        }
+    }
+    Err("走不到夠遠的地方".into())
+}
 /// 還沒被打到的話，用指令傳送回家，比跑的安全。戰鬥中伺服器不給傳，不到一秒就知道
 pub async fn retreat(bot: &Client) -> azalea::Result<bool> {
     let from = bot.position()?;
@@ -135,7 +151,7 @@ pub fn escape(bot: &Client, fence: &Fence, foes: &[BlockPos], far: f64) -> azale
         let world = world.read();
         // 已經貼在身邊的話，自己站的地方也算在附近，所以小一點
         let near = 3.min((foe.x - me.x).abs().max((foe.z - me.z).abs()) - 1).max(0);
-        let get = |p| if fence.out(p) || shun(p, foes, near) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
+        let get = |p| if fence.out(p) || shun(p, foes, near) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { world.get_block_state(p) };
         [0., 40., -40., 80., -80.].iter().find_map(|turn| {
             let mid = leg(me, me + BlockPos::new(100, 0, 0), away(me, foe) + turn, far);
             plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 4)
@@ -222,7 +238,7 @@ pub fn route(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: 
 }
 /// 同上，走到 done 說可以的地方。to 只用來決定找多遠
 pub fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> {
-    let get = |p| if fence.out(p) || fence.farms.iter().any(|f| f.plots().contains(&p)) { Some(BlockKind::Cactus.into()) } else { ajar(at(p), p, doors).map(railing) };
+    let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(at(p), p, doors).map(railing) };
     // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
     plan(get, me + BlockPos::new(1000, 0, 1000), me, to, done)
 }

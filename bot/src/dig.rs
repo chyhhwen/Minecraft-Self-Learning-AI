@@ -33,6 +33,13 @@ const FAILS: u32 = 6;
 const LAYERS: [(ItemKind, i32); 2] = [(ItemKind::CobbledDeepslate, -20), (ItemKind::Cobblestone, 24)];
 /// 正在挖蓋東西的石頭：只用石鎬和鐵鎬，鑽石鎬留著挖黑曜石
 pub static PLAIN: AtomicBool = AtomicBool::new(false);
+/// 身上有鐵鎬或鑽石鎬。沒有的話，鑽石和金礦挖了什麼都不會掉，先留著
+static FINE: AtomicBool = AtomicBool::new(false);
+/// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬
+fn gem(k: BlockKind) -> bool {
+    use BlockKind::*;
+    matches!(k, LapisOre | DeepslateLapisOre) || FINE.load(Relaxed) && matches!(k, DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre)
+}
 
 /// 聽得到的岩漿裡最近的一池，和聽到幾格。bad 是去過不行的
 fn hear(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, bad: &[BlockPos]) -> Option<(BlockPos, i32)> {
@@ -77,9 +84,9 @@ impl Trip {
         // 找好的路走完才找下一條。每走一段就重找的話，繞路繞到一半又會繞回來，模擬裡 96 趟有 15 趟這樣打轉到時間到
         let (from, rest) = std::mem::replace(&mut self.rest, (me, vec![]));
         let known = self.pool.is_some();
-        // 缺錢的話，隧道牆上露出來的花崗岩和閃長岩先挖，再往前。同一格只去一次
-        if self.rock.is_some() && self.coins {
-            let vein = vein(at, me, &self.dug, &self.went);
+        // 隧道牆上露出來的青金石、鑽石和金礦先挖，再往前；缺錢的話花崗岩和閃長岩也挖。同一格只去一次
+        if self.rock.is_some() {
+            let vein = vein(at, me, &self.dug, &self.went, self.coins);
             if let Some((q, path)) = vein.into_iter().take(8).find_map(|q| Some((q, seek(q, WIDE, &|p| p == q || p.up(1) == q)?))) { self.went.insert(q); return Next::Go(path); }
         }
         if self.pool.is_none() && self.rock.is_none() { self.pool = hear(at, me, &self.bad).map(|a| a.0); }
@@ -171,6 +178,7 @@ impl Trip {
                 let to = leg.last().map_or(me, |m| m.to);
                 println!("        在 {} {} {}，挖到 {} {} {}", me.x, me.y, me.z, to.x, to.y, to.z);
                 PLAIN.store(self.rock.is_some(), Relaxed);
+                FINE.store(act::count(bot, &vec![ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].into())? > 0, Relaxed);
                 let wide = self.rock.map(|_| &mut self.dug);
                 let did = tokio::select! { d = bore(bot, &path, wide) => d, d = alarm(bot) => d };
                 PLAIN.store(false, Relaxed);
@@ -231,10 +239,10 @@ fn leaks(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, path: &[Mo
     all.retain(|&q| !lava(q) && !rest.iter().any(|n| q == n.to || q == n.to.up(1)));
     all
 }
-/// 自己挖的隧道看得到的花崗岩和閃長岩，近的在前面。went 是去過的
-fn vein(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, dug: &HashSet<BlockPos>, went: &HashSet<BlockPos>) -> Vec<BlockPos> {
+/// 自己挖的隧道看得到的礦，缺錢（coins）的話花崗岩和閃長岩也算，近的在前面。went 是去過的
+fn vein(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, dug: &HashSet<BlockPos>, went: &HashSet<BlockPos>, coins: bool) -> Vec<BlockPos> {
     let all: HashSet<BlockPos> = dug.iter().filter(|p| p.distance_squared_to(me) <= WIDE * WIDE).flat_map(|p| [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)])
-        .filter(|q| !dug.contains(q) && !went.contains(q) && at(*q).is_some_and(|s| matches!(BlockKind::from(s), BlockKind::Granite | BlockKind::Diorite))).collect();
+        .filter(|q| !dug.contains(q) && !went.contains(q) && at(*q).is_some_and(|s| { let k = BlockKind::from(s); gem(k) || coins && matches!(k, BlockKind::Granite | BlockKind::Diorite) })).collect();
     let mut all: Vec<BlockPos> = all.into_iter().collect();
     all.sort_by_key(|q| (q.distance_squared_to(me), q.x, q.y, q.z));
     all
@@ -244,7 +252,7 @@ fn vein(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, dug: &HashSet
 fn sides(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, from: BlockPos, to: BlockPos, rest: &[Move], dug: &HashSet<BlockPos>) -> Vec<BlockPos> {
     let d = to - from;
     if d.y != 0 { return vec![]; }
-    let ore = |s: BlockState| { let k = BlockKind::from(s); matches!(k, BlockKind::Stone | BlockKind::Deepslate | BlockKind::Andesite | BlockKind::Tuff) || k.to_str().ends_with("_ore") || crate::coin::prey(k) };
+    let ore = |s: BlockState| { let k = BlockKind::from(s); matches!(k, BlockKind::Stone | BlockKind::Deepslate | BlockKind::Andesite | BlockKind::Tuff) || gem(k) || k.to_str().ends_with("_ore") && !k.to_str().contains("diamond") && !k.to_str().contains("gold") || crate::coin::prey(k) };
     [(d.z, 1, d.x), (-d.z, 1, -d.x), (d.z, 0, d.x), (-d.z, 0, -d.x), (0, 2, 0)].map(|(x, y, z)| to + BlockPos::new(x, y, z)).into_iter().filter(|&p| {
         at(p).is_some_and(ore) && !rest.iter().any(|m| m.to.down(1) == p) && go::clear(at, from_ref(&p), |_| false).is_some() && !nether::beside(at, p)
             && [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)].iter().all(|q| dug.contains(q) || at(*q).is_some_and(|s| see::solid(s).is_some()))

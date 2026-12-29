@@ -28,6 +28,8 @@ use Part::*;
 pub const PARTS: [Part; 34] = [House, Field, Path, Pen, Lamps, Porch, Upper, Chimney, Enchant, Garden, Fence, Field2,
     Avenue, Plaza, Huts, Market, Smithy, Granary, Farms, WallNorth, WallEast, WallSouth, WallWest, Towers, Gate, Yard,
     Palace, Spires, Mage, Park, Statue, Flags, Portal, Shelves];
+/// 莊園裡的每一樣
+pub fn manor() -> Vec<Part> { PARTS.into_iter().filter(|p| p.era() == 0).collect() }
 /// 四個時代。一個時代的東西都有了，才進到下一個
 pub const ERAS: [&str; 4] = ["莊園", "城鎮", "城堡", "帝國"];
 impl Part {
@@ -142,6 +144,12 @@ pub fn wish_from(t: &Taste, done: &[Part], life: Life, ok: impl Fn(Part) -> bool
     PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().iter().all(|n| done.contains(n)) && ok(*p)).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
 }
 
+/// 城堡和宮殿用石磚，還是深板岩磚。石磚要燒：改成 true 的話，熔爐會自己開始燒
+const BRICKS: bool = false;
+/// 換成石磚的話，這兩種換成淺色的
+fn lighter(b: &mut Build) {
+    for w in b.values_mut() { for (from, to) in [("deepslate_bricks", "stone_bricks"), ("polished_deepslate", "polished_andesite")] { if w == from { *w = to.into(); } } }
+}
 /// 有這些東西的時候，整塊地該長什麼樣子。改造就是跟現在的樣子比，差哪裡就補哪裡
 pub fn design(t: &Taste, done: &[Part]) -> Build {
     let has = |p| done.contains(&p);
@@ -177,6 +185,7 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     if has(Mage) { mage(t, b); }
     if has(Park) { park(t, b); }
     if has(Flags) { flags(t, b, done); }
+    if BRICKS { lighter(b); }
     std::mem::take(b)
 }
 
@@ -311,20 +320,20 @@ fn library(t: &Taste, b: &mut Build) {
     // 5×5 的一圈，南邊中間留門，剛好 15 個
     for (a, c) in rim(mx - 2, mz - 2, 5, 5) { if (a, c) != (mx, mz + 2) { set(b, (a, 0, c), "bookshelf"); } }
     for (a, c) in [(x + 1, z + 1), (x + w - 2, z + 1), (x + 1, z + w - 2), (x + w - 2, z + w - 2)] { b.insert((a, 0, c), "torch ".into()); }
+    // 門進來左邊放釀造台，站在門口就用得到
+    b.insert((mx - 2, 0, z + w - 2), "brewing_stand ".into());
     let rail = rim(x, z, w, w).map(|(a, c)| (a, TALL + 1, c)).collect();
     connect(b, rail, "oak_fence", false);
     for (a, c) in [(x, z), (x + w - 1, z), (x, z + w - 1), (x + w - 1, z + w - 1)] { b.insert((a, TALL + 2, c), "torch ".into()); }
 }
 /// 11×11 的田：外圈原木，中間一格水，剛好澆得到裡面 9×9 全部。
-/// 種的排法跟 farm.rs 的小田一樣，中間那塊以外的八塊各種 6 株，留三條走道，共 48 株
+/// 水以外的 80 格全部種滿，走道和腳下的也是。種法在 farm.rs
 fn field(b: &mut Build, x: i32, z: i32, post: &str) {
     for (a, c) in rim(x, z, 11, 11) { b.insert((a, -1, c), log(post, if c == z || c == z + 10 { 'x' } else { 'z' })); }
     for a in x + 1..x + 10 { for c in z + 1..z + 10 {
         if (a, c) == (x + 5, z + 5) { b.insert((a, -1, c), "water level=0".into()); continue; }
-        let (i, j) = (a - x - 5, c - z - 5);
-        if i.abs() <= 1 && j.abs() <= 1 { set(b, (a, -1, c), "dirt"); continue; }
         b.insert((a, -1, c), "farmland moisture=7".into());
-        if j % 3 != 0 { b.insert((a, 0, c), "wheat age=7".into()); }
+        b.insert((a, 0, c), "wheat age=7".into());
     } }
 }
 /// 養動物的地方：一圈籬笆，中間隔開，牛和羊分兩邊，都有門
@@ -724,6 +733,17 @@ mod tests {
         for s in b.values() { assert!(state(s).is_some(), "沒有這種方塊：{s}"); }
         assert!(rails(&t, |x, z| if (x, z) == CORE { None } else { land(x, z) }).is_none(), "沒看清楚就先不蓋");
         assert!(enclosed((CORE.0 + 1, 0, CORE.1 + 1)) && !enclosed((CORE.0, 0, CORE.1 + 5)));
+    }
+    /// 換成石磚以後，每一塊都是真的方塊，都做得出來。順便印要燒幾塊
+    #[test]
+    fn lighter_castle_is_real() {
+        let mut b = design(&Taste::new(2, true), &PARTS);
+        let dark = b.values().filter(|w| *w == "deepslate_bricks").count();
+        lighter(&mut b);
+        for w in b.values() { assert!(state(w).is_some(), "沒有這種方塊：{w}"); }
+        let n = b.values().filter(|w| *w == "stone_bricks").count();
+        println!("石磚 {n} 塊，要燒 {n} 個鵝卵石，要 {} 個煤，一爐 64 個燒 640 秒，5 個熔爐一起燒要 {:.1} 小時", n.div_ceil(8), n as f64 * 10. / 5. / 3600.);
+        assert!(n == dark && n > 0 && !b.values().any(|w| w == "deepslate_bricks") && crate::stock::common("stone_bricks"));
     }
     /// 附魔台旁邊剛好 15 個書櫃，中間是空的才有用
     #[test]

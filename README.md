@@ -51,7 +51,9 @@ cargo run --release -- go 10 64 -20
 - 平坦世界的地底只有兩層土，沒有石頭可以挖，要自己擺，或換成一般生成的世界。
 - bot 開著時，用瀏覽器開 <http://127.0.0.1:8264> 就能即時看它的畫面：身上穿的裝備、手上拿的東西、背包每一格、最近做的動作、牠的 OS 和心情、家在哪個方向，還有附近的精英怪、找到地獄堡壘了沒、有幾根烈焰棒、還有幾個工作台和熔爐沒收回來。在技能模式時也看得到法力。只有這台電腦連得到，也只能看。方塊、生物、物品的樣子從你裝的 Minecraft 讀，沒裝的話方塊只有單色、生物只有名字。玩家的皮膚由瀏覽器跟 Mojang 的網站拿。
 - 蓋帝國：`play` 時她自己會做。不想等的話用 `cargo run --release -- menu visit stone:200 visit`：回家整理、選下一樣（會自己畫領地花金幣）、蓋 5 分鐘，再去地底挖 200 個鵝卵石，回來接著蓋。`stone:` 換成 `slate:` 是挖深板岩。
-- `cargo run --release -- menu visit rods:15`、`pearls:15`、`end:90`：去拿烈焰棒、去拿終界珍珠、去找終界傳送門，數字是最多幾分鐘（都未驗，規則在 [rules.md](rules.md)）。
+- `cargo run --release -- menu raze visit`：馬上開始把莊園拆掉、整平、重蓋。不下也會自己判斷什麼時候開始（未驗，規則在 [rules.md](rules.md) 的「帝國」），`play` 和 `menu visit` 都會。**拆了就回不去。**
+- `cargo run --release -- menu visit rods:15`、`pearls:15`、`end:90`：去拿烈焰棒、去拿終界珍珠、去找終界傳送門，數字是最多幾分鐘。`play` 的時候她會自己決定去不去，這是不想等的時候用的（都未驗，規則在 [rules.md](rules.md)）。
+- `cargo run --release -- menu visit dragon:120`：找到終界傳送門、進去打終界龍（未驗）。要先有弓、48 支箭和 64 塊方塊，少一樣就不去。
 - `cargo run --release -- menu visit hunt:10`：回家整理後，到地底狩獵點打怪練等級 10 分鐘，做完回家。`play` 時她自己每 30 分鐘也會去一次（未驗，規則在 [rules.md](rules.md)）。
 - 真伺服器的重播：用瀏覽器開 `docs/index.html`，或看 GitHub Pages（<https://chyhhwen.github.io/Minecraft-Self-Learning-AI/>，要先在 repo 的 Settings → Pages 選 `main` 和 `/docs`）。選哪一場，看她走過的路線、血量、高度、在做什麼和 OS，點「發生的事」可以跳過去。沒有記地形，所以只有路線。`play` 時每 2 秒記一筆，一場一個檔存在 `docs/games/`；清單 `docs/list.js` 在開場、每 5 分鐘和結束時更新。commit 並推上去，網站才會更新。`cargo run --release -- replay` 只重做清單，不進伺服器。2026-12-28 以前的場次是從文字紀錄轉來的，一步才一筆，比較粗。
 - 要連別台伺服器，先設環境變數 `MC_SERVER`。伺服器要正版帳號的話，再設 `MC_ACCOUNT`（名字隨便取），第一次會印出微軟的登入連結。
@@ -73,9 +75,11 @@ cargo run --release -- go 10 64 -20
 - `bot/src/play.rs`：讓 AI 玩一場，每一步印「任務：動作」
 - `bot/src/nether.rs`：進地獄的準備，找岩漿、做工具、做黑曜石、點傳送門、著火自救
 - `bot/src/hell.rs`：進出地獄，看一眼就回來，去之前收好東西
+- `bot/src/will.rs`：自己決定要不要去地獄和終界，記下去過的結果
 - `bot/src/trek.rs`：在地獄走路，避開岩漿、挖路、搭橋
 - `bot/src/blaze.rs`：找地獄要塞、躲怪物、蓋掩體打烈焰人、拿烈焰棒，也用來找終界珍珠和逛終界要塞
-- `bot/src/end.rs`：丟終界之眼找要塞，補滿傳送門，進終界看一眼
+- `bot/src/end.rs`：丟終界之眼找要塞，補滿傳送門，進終界看一眼或打龍
+- `bot/src/dragon.rs`：打終界龍，射水晶、拆鐵欄杆、停下來的時候近身砍
 - `bot/src/dig.rs`：從家旁邊往地底挖，找岩漿池，或挖蓋東西的石頭
 - `bot/src/points.rs`：升級拿到的屬性點和技能點，自己點
 - `bot/src/hunt.rs`：地底狩獵點，躲在石頭裡開一格窗用火球打怪
@@ -96,6 +100,11 @@ cargo run --release -- go 10 64 -20
 - `bot/src/coin.rs`：買地的金幣不夠時，自己挖花崗岩和閃長岩來賣
 - `bot/src/build.rs`：量地、照設計圖蓋。用 `mc-bot menu` 的 `estate`（選下一樣，會自己畫領地花金幣）、`raise:秒數`（照圖蓋）、`make:東西=幾個`、`stone:幾個`、`slate:幾個`（到地底挖）這些指令
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，跟玩家聊天
+- `bot/src/bow.rs`：射箭，算要抬多高、先瞄前面多少、會不會撞到東西
+- `bot/src/potion.rs`：喝藥水、釀藥水
+- `bot/src/enchant.rs`：附魔，走進走出附魔區
+- `bot/src/forage.rs`：順路找花、甘蔗、羊毛這些材料
+- `bot/src/grave.rs`：記下死過幾次，回家先拿墓碑
 - `bot/src/light.rs`：地底太黑就插火把
 - `bot/src/go.rs`：走到指定的座標、游泳、掉進水裡游上岸
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景

@@ -1,5 +1,5 @@
 //! 去終界：丟終界之眼看牠往哪邊飛，走過去再丟，兩條線交叉的地方就是要塞。挖下去找到傳送門，補滿 12 顆進去。
-//! 只有人下 menu end 才會去。終界裡只看一眼就回來，還不會打龍
+//! 什麼時候去見 will.rs，也可以用 menu end 或 dragon 叫。end 在終界只看一眼就回來，dragon 會打龍，見 dragon.rs
 use crate::{act::{self, Try}, blaze, boxes, dig, go::{self, Rules}, hell, mood, nether, see::{self, Fence}, stock, trek};
 use azalea::block::properties::Eye;
 use azalea::ecs::query::Without;
@@ -87,8 +87,11 @@ fn save(all: &[Throw]) {
     if let Err(e) = std::fs::write(FILE, text) { println!("        記不下來：{e}"); }
 }
 
+/// 這趟進去以後要打龍，不只看一眼
+pub static FIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 從家出發，最多 minutes 分鐘。東西已經放好了才叫，不管怎樣結束，外面都會傳送回家
 pub async fn trip(bot: &Client, all: &[Option<BlockPos>], minutes: u64) -> Try {
+    let fight = FIGHT.load(std::sync::atomic::Ordering::Relaxed);
     let until = Instant::now() + Duration::from_secs(minutes * 60);
     let eye = ItemKind::EnderEye;
     // 箱子裡的眼睛都帶著，不夠 12 顆就用烈焰棒和珍珠做，多做幾顆找路用
@@ -102,13 +105,15 @@ pub async fn trip(bot: &Client, all: &[Option<BlockPos>], minutes: u64) -> Try {
     if n < 3 { return Err("終界之眼不到 3 顆，先用 rods 和 pearls 去拿材料".into()); }
     if !act::strong(bot)? { return Err("沒有好的劍，不去".into()); }
     if trek::blocks(bot)? < 100 || act::count(bot, &act::food())? < 16 { return Err("要帶 100 塊土或石頭，和 16 份食物".into()); }
+    if fight { crate::dragon::ready(bot)?; }
     crate::build::leave(bot).await?;
     let fence = Fence { farms: crate::farm::load(), ..Default::default() };
     crate::build::go_out(bot, &fence).await?;
     find(bot, &fence, until).await?;
     let frames = blaze::gate(bot, until).await?;
     open(bot, &frames, until).await?;
-    peek(bot).await
+    crate::will::mark("end");
+    if fight { crate::dragon::slay(bot, until).await } else { peek(bot).await }
 }
 
 /// 走到要塞上面，再挖到看得見石磚
@@ -288,7 +293,7 @@ async fn peek(bot: &Client) -> Try {
         if k == EntityKind::EndCrystal { println!("        水晶在 {:.0} {:.0} {:.0}", p.x, p.y, p.z); }
     }
     println!("        站在 {} {} {}，血 {:.1}，看得到：{}", me.x, me.y, me.z, bot.health()?, if all.is_empty() { "沒有".into() } else { all.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、") });
-    println!("        還不會打龍，先回家");
+    println!("        看完了，先回家");
     Ok(())
 }
 

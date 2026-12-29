@@ -1,5 +1,5 @@
 //! 進出地獄：走進傳送門，看看四周，再走回來。走不回來就用指令傳送回家。
-//! 只有人下 menu peek、rods 或 pearls 才會去，玩的時候不會自己進去
+//! 什麼時候去見 will.rs，也可以用 menu peek、rods 或 pearls 叫
 use crate::{act::{self, Try}, blaze::{self, Goal}, boxes, build, go, mood, see};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::query::Without;
@@ -34,6 +34,8 @@ pub async fn redeem(bot: &Client) -> Try {
     if lost.is_empty() { std::fs::remove_file(STASH)?; } else { std::fs::write(STASH, lost.concat())?; }
     Ok(())
 }
+/// 還有東西寄放在家裡沒拿回來
+pub fn owed() -> bool { !stashed(&std::fs::read_to_string(STASH).unwrap_or_default()).is_empty() }
 /// 死在地獄很難撿回來，這些先放在家裡
 const DEAR: [ItemKind; 5] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::DiamondPickaxe, ItemKind::DiamondSword, ItemKind::Mace];
 /// 怪物來到幾格內就不看了
@@ -54,6 +56,8 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
     // 石鎬不夠就先做滿。真的發生過：箱子裡沒有石鎬，以為會自己做，結果第一趟只帶了 3 把，後來剩 1 把就去不成
     if find.is_some_and(|f| f.0 != Goal::Gate) && let Err(e) = crate::manor::craft(bot, &[("stone_pickaxe".to_string(), blaze::PICKS)].into()).await { println!("        石鎬沒做成：{e}"); }
+    // 穿一件金的，豬布林就不會打人。放在記清單以前，換下來的靴子才會收進箱子
+    if find.is_none_or(|f| f.0 != Goal::Gate) && let Err(e) = gild(bot, &all).await { println!("        沒有金裝可以穿：{e}"); }
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
     let mut kinds: Vec<ItemKind> = DEAR.into();
@@ -67,7 +71,7 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     if act::count(bot, &DEAR.to_vec().into())? == 0 {
         did = match find {
             None => peek(bot, None).await,
-            Some((Goal::Gate, m)) => async { pack(bot, &all).await?; crate::end::trip(bot, &all, m).await }.await,
+            Some((Goal::Gate, m)) => async { pack(bot, &all).await?; quiver(bot, &all).await?; crate::end::trip(bot, &all, m).await }.await,
             Some(_) => async { pack(bot, &all).await?; blaze::ready(bot)?; peek(bot, find).await }.await,
         };
     }
@@ -85,13 +89,40 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
         // 拿到的先收進箱子
         if let Some((what, _)) = find.and_then(|f| f.0.prize()) && let n = act::count(bot, &what.into())? && n > 0 { println!("        帶回 {n} 個{}", find.map_or("", |f| f.0.name())); boxes::stow(bot, &all, &[what]).await?; }
         redeem(bot).await?;
+        // 金的換回本來的
+        act::wear(bot, see::block_at(bot.position()?)).await?;
         build::leave(bot).await?;
     }
     did
 }
 
+/// 穿上一件金的。最不擋傷害的是靴子，所以先換靴子：身上或箱子裡有就穿，不然用 4 個金錠做
+async fn gild(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    if act::gilded(bot)? { return Ok(()); }
+    let kinds = [ItemKind::GoldenBoots, ItemKind::GoldenHelmet];
+    let mine = |k: ItemKind| act::count(bot, &vec![k].into()).is_ok_and(|n| n > 0);
+    let k = match kinds.into_iter().find(|&k| mine(k) || boxes::holds(&boxes::name(k)) > 0) {
+        Some(k) => { if !mine(k) { boxes::some(bot, all, &boxes::name(k), 1).await?; } k }
+        None => {
+            if act::count(bot, &vec![ItemKind::GoldIngot].into())? + boxes::holds("gold_ingot") < 4 { return Err("金錠不到 4 個".into()); }
+            crate::manor::craft(bot, &[("golden_boots".to_string(), 1)].into()).await?;
+            kinds[0]
+        }
+    };
+    act::don(bot, k).await?;
+    println!("        穿上 {}", k.to_str());
+    Ok(())
+}
 /// 搭橋圍牆的要帶幾塊
 const FILL: i32 = 192;
+/// 去終界要帶弓和兩組箭，箱子裡有就拿
+async fn quiver(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    for (k, want) in [("bow", 1), ("arrow", 128)] {
+        let lack = (want - act::count(bot, &vec![k.parse::<ItemKind>().map_err(|_| "沒有這種東西")?].into())?).min(boxes::holds(k));
+        if lack > 0 { boxes::some(bot, all, k, (lack as usize).div_ceil(64)).await?; }
+    }
+    Ok(())
+}
 /// 從箱子補滿搭橋的、吃的和鎬
 async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 64, 64), (ItemKind::StonePickaxe, blaze::PICKS, 1), (ItemKind::Bread, 32, 64)] {
@@ -219,6 +250,7 @@ pub async fn call(bot: &Client, n: usize) -> Try {
 
 /// 旁邊有野豬人。沒穿金裝牠們就會打人，在主世界才不用理
 fn piglins(bot: &Client) -> azalea::Result<bool> {
+    if act::gilded(bot)? { return Ok(false); }
     let me = bot.position()?;
     Ok(see::near::<Without<LocalEntity>>(bot)?.iter().any(|e| e.kind().is_ok_and(|k| k == EntityKind::Piglin) && e.position().is_ok_and(|p| p.distance_to(me) < 16.)))
 }

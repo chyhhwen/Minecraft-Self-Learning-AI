@@ -6,15 +6,20 @@ mod act;
 mod estate;
 #[allow(dead_code)]
 mod blaze;
+mod bow;
 mod boxes;
 mod build;
 mod claim;
 mod coin;
 mod dig;
+mod dragon;
+mod enchant;
 mod end;
 mod farm;
 mod fell;
+mod forage;
 mod go;
+mod grave;
 mod grove;
 mod hell;
 mod home;
@@ -27,6 +32,7 @@ mod mood;
 mod nether;
 mod play;
 mod points;
+mod potion;
 mod ranch;
 mod reclaim;
 #[cfg(test)]
@@ -37,6 +43,7 @@ mod swim;
 mod trace;
 mod trek;
 mod web;
+mod will;
 
 use azalea::prelude::*;
 use azalea::protocol::{address::{ResolvedAddr, ServerAddr}, packets::game::ClientboundGamePacket};
@@ -144,6 +151,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             ClientboundGamePacket::UpdateAttributes(u) if bot.minecraft_id().is_ok_and(|me| me == u.entity_id) => {
                 if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MaxHealth) { *MOST.lock().unwrap() = most(a.base, &a.modifiers) as f32; }
             }
+            ClientboundGamePacket::ContainerSetData(d) if d.id < 3 => enchant::COST.lock().unwrap()[d.id as usize] = d.value,
             ClientboundGamePacket::TabList(t) => coin::hear(&format!("{}\n{}", t.header, t.footer)),
             ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
             ClientboundGamePacket::BossEvent(e) => match &e.operation {
@@ -164,7 +172,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.doing = "站著".into();
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
-                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
+                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("dragon:", "去打終界龍"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
                 if playing() || trip.is_some() { tokio::spawn(trace::record(bot.clone(), state.clone(), trip)); }
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
                 else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }
@@ -197,6 +205,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             let why = why.map_or("沒有附死因".into(), |p| p.message.to_string());
             let at = bot.position().map_or("讀不到".into(), |p| format!("{:.1} {:.1} {:.1}", p.x, p.y, p.z));
             println!("[{}] 死了：{why}（座標 {at}）", online(&log));
+            if !log.dead { grave::note(); }
             log.dead = true;
         }
         Event::Disconnect(why) => {

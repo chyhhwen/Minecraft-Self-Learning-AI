@@ -32,6 +32,10 @@ impl Fence {
     pub fn out(&self, p: BlockPos) -> bool {
         self.shut.contains_key(&(p.x, p.z))
     }
+    /// 自己種的小麥，走路繞開。人已經站在大田裡的話，大田就不擋路，不然會走不出來
+    pub fn crop(&self, p: BlockPos, me: BlockPos) -> bool {
+        self.farms.iter().any(|f| f.grows(p)) && !self.farms.iter().any(|f| f.big() && f.has(me) && self.farms.iter().any(|o| o.big() && o.grows(p)))
+    }
 }
 
 /// bot 周圍現在的樣子。上是北，右是東。里程碑和步數要玩的時候才知道，這裡不填
@@ -133,7 +137,7 @@ pub fn buildings(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, eyes
 }
 /// 自己田裡腳的高度那層，AI 會看成過不去。人已經在田裡的話，走道要留給它走出來
 fn crop(p: BlockPos, me: BlockPos, farms: &[Farm]) -> bool {
-    farms.iter().any(|f| p.y == f.spot.y && f.has(p) && (!f.has(me) || f.plots().contains(&p)))
+    { let within = farms.iter().any(|f| f.big() && f.has(me)); farms.iter().any(|f| p.y == f.spot.y && f.has(p) && !(within && f.big()) && (!f.has(me) || f.grows(p))) }
 }
 pub fn close(p: BlockPos, built: &[BlockPos]) -> bool { built.iter().any(|b| (b.x - p.x).abs().max((b.y - p.y).abs()).max((b.z - p.z).abs()) <= HOME) }
 /// 別人家旁邊的方塊當成牆：站得上去，但不要挖

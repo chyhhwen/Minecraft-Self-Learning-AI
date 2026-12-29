@@ -26,7 +26,7 @@ pub fn sort(k: ItemKind) -> usize {
 
 /// 身上留幾格，多的放箱子
 fn carry(k: ItemKind) -> usize {
-    if !home::keep(k) { 0 } else if k == ItemKind::StonePickaxe { crate::manor::PICKS } else if k == ItemKind::Cobblestone || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
+    if !home::keep(k) { 0 } else if matches!(k, ItemKind::Potion | ItemKind::SplashPotion) { 6 } else if k == ItemKind::StonePickaxe { crate::manor::PICKS } else if k == ItemKind::Cobblestone || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
 }
 
 /// 往上疊幾層。第 n 層的箱子編號要加 n × 6
@@ -63,11 +63,12 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     put(bot, all, |k| if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) }).await
 }
 /// 去地底挖石頭要帶的，每種留幾格。鐵錠和鑽石少了會以為裝備沒做齊，所以也帶著
+/// 水桶也算裝備。真的發生過：清背包把空水桶收走，接著說裝備沒齊，莊園又拆不了
 fn needed(k: ItemKind) -> usize {
     let s = name(k);
     if k == ItemKind::StonePickaxe { return crate::manor::PICKS; }
-    let tool = ["_sword", "_axe", "_pickaxe", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e));
-    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "water_bucket", "flint_and_steel", "crafting_table", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
+    let tool = ["_sword", "_axe", "_pickaxe", "_shovel", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e));
+    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
 }
 /// 只留去地底挖石頭要用的，其他全部分類放好。真的發生過：36 格每種留一格就滿了，挖到 y 42 就回來
 pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed).await }
@@ -180,6 +181,7 @@ mod tests {
         let kept: Vec<ItemKind> = bag.into_iter().filter(|&k| { let n = seen.entry(k).or_insert(0); *n += 1; *n <= needed(k) }).collect();
         assert!(36 - kept.len() >= 18, "{kept:?}");
         for k in [StonePickaxe, DiamondSword, Mace, Bread, IronIngot, Diamond, Cobblestone, WaterBucket] { assert!(kept.contains(&k), "{k:?}"); }
+        for k in [Bucket, Shield, IronHelmet, DiamondChestplate, IronLeggings, IronBoots, StoneShovel] { assert_eq!(needed(k), 1, "裝備和鏟子不能收走：{k:?}"); }
         assert_eq!(kept.iter().filter(|k| **k == StonePickaxe).count(), 4);
     }
     #[test]

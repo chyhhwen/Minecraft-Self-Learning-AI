@@ -1,7 +1,7 @@
 //! 去地獄拿烈焰棒：在地獄岩裡挖路找要塞，看到怪物就圍起來躲，遇到烈焰人先蓋好掩體再打，拿到就傳送回家。
 //! 找終界珍珠、逛有終界傳送門的要塞也是同一套，差在要找什麼（Goal）。
-//! 只有人下 menu rods、pearls、end 才會去。要塞只算親眼看得到的，伺服器先送來、被牆擋住的不看
-use crate::{act::{self, Try}, hell, magic, mood, see, trek::{self, Rules}};
+//! 什麼時候去見 will.rs，也可以用 menu rods、pearls、end 叫。要塞只算親眼看得到的，伺服器先送來、被牆擋住的不看
+use crate::{act::{self, Try}, hell, magic, mood, potion::{self, Plight}, see, trek::{self, Rules}};
 use azalea::block::BlockState;
 use azalea::core::position::{ChunkBlockPos, ChunkPos};
 use azalea::ecs::query::{With, Without};
@@ -38,7 +38,7 @@ const BLOCKS: usize = 40;
 /// 出事了，馬上回家
 const HOME: &str = "太危險，先回家";
 /// 看到怪物，停下來躲
-const SPOTTED: &str = "看到怪物";
+pub const SPOTTED: &str = "看到怪物";
 /// 看得到幾塊地獄磚才算是要塞
 const BRICKS: usize = 8;
 /// 看多遠的東西，單位是格
@@ -129,8 +129,9 @@ fn mobs(bot: &Client, reach: f64) -> azalea::Result<Vec<Mob>> {
     }).collect())
 }
 /// 看得到我們就會來打的，多近要躲。烈焰人另外處理。終界要塞在主世界，普通怪打得贏，只躲苦力怕
-fn wary(k: EntityKind, goal: Goal) -> f64 {
+fn wary(k: EntityKind, goal: Goal, gilt: bool) -> f64 {
     use EntityKind::*;
+    if gilt && k == Piglin { return 0.; } // 穿著金的，牠們不會打人
     if goal == Goal::Gate { return if k == Creeper { 7. } else { 0. }; }
     match k { Ghast => 48., PiglinBrute | Hoglin | Zoglin | Piglin | WitherSkeleton | Skeleton => 14., MagmaCube => 8., _ => 0. }
 }
@@ -138,7 +139,8 @@ fn wary(k: EntityKind, goal: Goal) -> f64 {
 fn foes(bot: &Client, goal: Goal) -> Try<Vec<BlockPos>> {
     if bot.health()? <= 0. { return Err("死了".into()); }
     if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪"); return Err(HOME.into()); }
-    Ok(mobs(bot, 48.)?.into_iter().filter(|m| m.clear && m.far < wary(m.kind, goal)).map(|m| m.at).collect())
+    let gilt = act::gilded(bot)?;
+    Ok(mobs(bot, 48.)?.into_iter().filter(|m| m.clear && m.far < wary(m.kind, goal, gilt)).map(|m| m.at).collect())
 }
 /// 靠過來、手打得到的普通怪站在哪裡
 pub fn biter(bot: &Client) -> azalea::Result<Option<BlockPos>> {
@@ -202,6 +204,8 @@ impl<'a> Quest<'a> {
     /// 做一件事：先保命，再撿棒子、打烈焰人、逛要塞、找要塞
     async fn turn(&mut self) -> Try {
         let bot = self.bot;
+        // 掉進岩漿或著火，有抗火藥水就先喝
+        if (bot.physics()?.is_in_lava() || crate::nether::burning(bot)) && let Err(e) = potion::sip(bot, Plight { hot: true, ..Default::default() }).await { println!("        {e}"); }
         if bot.physics()?.is_in_lava() { return climb(bot).await; }
         let near = foes(bot, self.goal)?;
         if !near.is_empty() || bot.health()? < most() * 0.6 { return self.hide(&near).await; }
@@ -220,6 +224,13 @@ impl<'a> Quest<'a> {
         if let Some(b) = blazes(bot, 24.)?.into_iter().find(|b| b.clear) { return self.slay(b.at).await; }
         // 16 格內聽得到聲音
         if self.goal == Goal::Rods && let Some(b) = blazes(bot, 16.)?.first() { let at = b.at; println!("        聽到烈焰人在附近"); return self.go(at, 6).await; }
+        // 要塞裡的地獄疙瘩，釀藥水要用
+        if self.goal == Goal::Rods && act::count(bot, &ItemKind::NetherWart.into())? < 8 && let Some(p) = { let c = chunks(bot)?; spy(&c, bot.eye_position()?, self.goal.deep(), |k| k == BlockKind::NetherWart) }.into_iter().find(|p| apart(*p, here(bot).unwrap_or(*p)) <= 12 && !self.skip.contains(p)) {
+            println!("        去摘 {} {} {} 的地獄疙瘩", p.x, p.y, p.z);
+            let went = async { self.go(p, 1).await?; act::break_block(bot, p).await?; self.go(p, 0).await }.await;
+            if !went.as_ref().is_err_and(|e| e.to_string() == SPOTTED) { self.skip.push(p); }
+            return went;
+        }
         self.look()?;
         if let Some(t) = self.notes.next(here(bot)?) {
             let went = self.go(t, 2).await;
@@ -298,7 +309,8 @@ impl<'a> Quest<'a> {
             // 別人蓋的東西旁邊不挖。要塞的地獄磚是天然的，不算
             let mut built = if self.goal == Goal::Gate { vec![] } else { see::buildings(at, me, 40, &[]) };
             built.retain(|&p| at(p).is_some_and(|s| !BlockKind::from(s).to_str().contains("nether_brick")));
-            let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal) > 0. && m.kind != EntityKind::Ghast).map(|m| m.at).collect();
+            let gilt = act::gilded(bot)?;
+            let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0. && m.kind != EntityKind::Ghast).map(|m| m.at).collect();
             let shun = |p: BlockPos| p != me && (foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3) || self.bad.iter().any(|b| apart(*b, p) < 20));
             trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), soft: if self.goal == Goal::Gate { trek::brick } else { trek::soft } }).ok_or("這邊沒有路")?
         };
@@ -571,6 +583,8 @@ fn choose(hp: f32, most: f32, healing: bool, close: bool, seen: bool, spell: boo
 }
 /// 在掩體裡打，最多 5 分鐘。旁邊有生怪磚就多等一下，會一直生
 async fn battle(bot: &Client, n: &Nook, camp: bool) -> Try {
+    // 烈焰人的火球會點火，有抗火藥水就先喝；有力量藥水也喝
+    if let Err(e) = potion::sip(bot, Plight { hot: true, tough: true, ..Default::default() }).await { println!("        {e}"); }
     let begin = Instant::now();
     let (mut last, mut healing, mut peek) = (Instant::now(), false, Instant::now());
     // 火球打不打得動烈焰人還不知道：3 次都沒掉血就改用劍
@@ -647,7 +661,8 @@ async fn battle(bot: &Client, n: &Nook, camp: bool) -> Try {
 /// 出遠門要帶的，其他的都先放家裡
 pub fn kit(k: ItemKind, goal: Goal) -> bool {
     use ItemKind::*;
-    if k == EnderEye { return goal == Goal::Gate; }
+    if matches!(k, EnderEye | Bow | Arrow | SpectralArrow) { return goal == Goal::Gate; }
+    if matches!(k, GoldenBoots | GoldenHelmet) { return goal != Goal::Gate; }
     matches!(k, Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | Bread | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
 }
 /// 帶的東西夠不夠
