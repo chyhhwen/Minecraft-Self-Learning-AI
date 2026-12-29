@@ -109,9 +109,10 @@ pub async fn duel(bot: &Client, fence: &Fence) -> Try<u32> {
     *BAR.lock().unwrap() = String::new();
     if let Err(e) = act::ninth(bot) { println!("        武器沒放到第 9 格：{e}"); }
     bot.wait_ticks(3).await;
-    if !switch(bot, true).await? { return Ok(0); }
+    if !switch(bot, true).await? { println!("        進不了技能模式"); return Ok(0); }
     let armed = act::wielding(bot)?;
-    if armed != NINTH.swap(armed, Relaxed) { println!("        技能模式裡第 9 格{}", if armed { "有武器，冷卻的時候可以用打的" } else { "沒有武器，冷卻的時候只能跑" }); }
+    // 沒有武器時也要講，不然看不出是沒武器還是沒進去
+    if armed != NINTH.swap(armed, Relaxed) || !armed { println!("        技能模式裡第 9 格是 {}，{}", bot.get_held_item()?.kind().to_str(), if armed { "有武器，冷卻的時候可以用打的" } else { "沒有武器，冷卻的時候只能跑" }); }
     let shot = fire(bot, fence).await;
     bot.walk(WalkDirection::None);
     // 一定要離開才能做別的事。離不開就是還在戰鬥中，跑遠一點再試
