@@ -361,9 +361,10 @@ async fn drain(bot: &Client, fence: &Fence, w: BlockPos) -> Try<bool> {
 fn springs_at(bot: &Client, w: BlockPos) -> azalea::Result<bool> { Ok(BlockKind::from(act::block(bot, w)?) == BlockKind::Water && act::block(bot, w)?.to_trait().property_map().get("level").is_some_and(|l| *l == "0")) }
 /// 拿掉已經蓋了房子的田
 pub fn unbury(farms: &mut Vec<crate::farm::Farm>) { if let Some(site) = Site::load() { let plan = site.draft(); farms.retain(|f| !buried(&plan, site.from, f)); } }
-/// 這塊田被設計圖上的東西壓住了嗎
+/// 這塊田被設計圖上的東西壓住了嗎。大田的耕地在圖上寫的是泥土。
+/// 真的發生過：泥土也算壓住，每次讀檔都把兩塊大田刪掉，不認得是自己的田
 fn buried(plan: &Draft, from: BlockPos, f: &crate::farm::Farm) -> bool {
-    f.plots().into_iter().flat_map(|p| [p, p.down(1)]).any(|p| { let c = p - from; plan.get(&(c.x, c.y, c.z)).is_some_and(|w| !matches!(kind(w), "wheat" | "farmland" | "water")) })
+    f.plots().into_iter().flat_map(|p| [p, p.down(1)]).any(|p| { let c = p - from; plan.get(&(c.x, c.y, c.z)).is_some_and(|w| !matches!(kind(w), "wheat" | "farmland" | "water") && !(f.big() && kind(w) == "dirt")) })
 }
 /// 走不到的地方。記成墊了 -1 格，next 就不會再選
 fn lost(base: BlockPos) -> (Perch, BlockPos) { (Perch { base, high: -1 }, base) }
@@ -1594,6 +1595,18 @@ mod tests {
         for (x, z) in [(-307, -68), (-325, -51)] { assert!(!land.close(BlockPos::new(x, 64, z)), "{x} {z}"); }
         // 正下方很深的地底可以放
         assert!(land.close(BlockPos::new(-300, 52, -40)) && !land.close(BlockPos::new(-300, 34, -40)));
+    }
+    /// 圖上的大田要認得是自己的；同一個地方改蓋房子就不算
+    #[test]
+    fn remembers_the_big_fields() {
+        let site = Site { from: BlockPos::new(-342, 64, -80), seed: 2, east: true, done: vec![Part::House, Part::Field, Part::Field2], ..Default::default() };
+        let plan: Draft = site.plan().into();
+        let waters: Vec<BlockPos> = plan.iter().filter(|(_, w)| kind(w) == "water").map(|(&(x, y, z), _)| site.from + BlockPos::new(x, y, z)).collect();
+        let farms: Vec<_> = waters.iter().flat_map(|&w| crate::farm::big(w)).collect();
+        assert_eq!(farms.len(), 18);
+        assert!(farms.iter().all(|f| !buried(&plan, site.from, f)));
+        let house = Draft::from(plan.iter().map(|(&at, w)| (at, if kind(w) == "wheat" { "oak_planks".into() } else { w.clone() })).collect::<Plan>());
+        assert!(farms.iter().all(|f| buried(&house, site.from, f)));
     }
     #[test]
     fn stays_in_the_claim() {

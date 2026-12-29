@@ -419,7 +419,7 @@ async fn scoop(bot: &Client, at: BlockPos) -> Try {
 /// 大田總共種幾株：9×9 只有正中間那格是水
 pub const BIG: i32 = 80;
 /// 大田分成九塊 3×3 記著
-fn big(water: BlockPos) -> Vec<Farm> {
+pub fn big(water: BlockPos) -> Vec<Farm> {
     (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))).map(|(x, z)| Farm { spot: water.up(1) + BlockPos::new(x * 3, 0, z * 3), east: true, rows: if (x, z) == (0, 0) { Rows::Ring } else { Rows::Full } }).collect()
 }
 /// 整理大田時站的四個地方，照這個順序走一圈。站在一個地方，那一角的都點得到
