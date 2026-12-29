@@ -957,13 +957,13 @@ pub fn digs(bot: &Client) -> azalea::Result<u32> {
     let world = world.read();
     Ok(queue(|p| world.get_block_state(p), &site.draft(), site.from).into_iter().filter(|a| a.2 == Need::Clear && !given(a.1)).count() as u32)
 }
-/// 整地還要填幾格
-pub fn holes(bot: &Client) -> azalea::Result<usize> {
-    let Some(site) = Site::load().filter(|s| s.flat) else { return Ok(0) };
+/// 整地還要挖幾格、填幾格。不算拆舊屋頂那些，那是 digs
+pub fn grades(bot: &Client) -> azalea::Result<(usize, usize)> {
+    let Some(site) = Site::load().filter(|s| s.flat) else { return Ok((0, 0)) };
     let plan = site.draft();
     let world = bot.world()?;
     let world = world.read();
-    Ok(grading(&queue(|p| world.get_block_state(p), &plan, site.from), &plan, site.from).1)
+    Ok(grading(&queue(|p| world.get_block_state(p), &plan, site.from), &plan, site.from))
 }
 /// 這一格在帝國裡面，或離帝國不到 by 格嗎。連還沒蓋的地方也算
 pub fn empire(p: BlockPos, by: i32) -> bool {

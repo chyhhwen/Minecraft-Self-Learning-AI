@@ -36,7 +36,7 @@ pub async fn settle(bot: &Client) -> Try {
     // 拆的時候每次都要裝很多土和石頭，用不到的先放好
     // 背包快滿的時候也放。真的發生過：滿著出門，木棒沒地方放，24 次都白等 8 秒
     // 整地要挖很多土，背包也要空
-    let wide = build::digs(bot)? >= 100;
+    let wide = build::grades(bot)?.0 >= 100;
     if (build::razing() || wide || act::room(bot)? < 6) && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     dream(bot, true).await?;
     // 先整完地才蓋，建材不用帶；只有被弄壞的要修才帶
@@ -46,8 +46,9 @@ pub async fn settle(bot: &Client) -> Try {
     let digs = build::digs(bot)?;
     if digs >= 32 && let Err(e) = craft(bot, &[("stone_shovel".to_string(), 2)].into()).await { println!("        石鏟沒做成：{e}"); }
     // 高的地方都挖完了還有洞，就到外面挖土回來填
-    let holes = build::holes(bot)?;
-    if holes > 8 && digs < 32 && act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64 {
+    // 真的發生過：舊屋頂要拆的也算成要挖的，就一直不出去
+    let (high, holes) = build::grades(bot)?;
+    if holes > 8 && high < 32 && act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64 {
         if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
         if let Err(e) = craft(bot, &[("stone_shovel".to_string(), 3)].into()).await { println!("        石鏟沒做成：{e}"); }
         crate::soil::haul(bot, holes).await?;

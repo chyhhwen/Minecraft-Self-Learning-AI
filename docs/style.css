@@ -1,0 +1,82 @@
+/* 地圖是主角，其他都浮在上面。藍色只給路線和能按的東西，紅色只給危險 */
+:root{color-scheme:light dark;
+ --land:#e6ebe0;--seen:#d3dec8;--grid:#d3dacb;--ink:#1c1f1a;--dim:#565c50;--soon:#a9b19f;
+ --blue:#0a60c9;--on:#fff;--red:#c4221f;--panel:#fffffff0;--solid:#fff;--fill:#7878801f;--press:#78788038;--line:#3c3c4326;
+ --shade:0 1px 2px #0000001a,0 8px 28px #00000024}
+@media(prefers-color-scheme:dark){:root{
+ --land:#1d231b;--seen:#2b3726;--grid:#2c3429;--ink:#f1f3ee;--dim:#a9b0a1;--soon:#5d6656;
+ --blue:#5aa9ff;--on:#06213f;--red:#ff7a70;--panel:#23262beb;--solid:#23262b;--fill:#7878803d;--press:#78788066;--line:#ffffff1f;
+ --shade:0 1px 2px #0006,0 8px 28px #0008}}
+@media(prefers-contrast:more){:root{--panel:var(--solid);--dim:var(--ink);--line:currentColor}}
+@media(prefers-reduced-transparency:reduce){:root{--panel:var(--solid)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--land);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC","Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,p,ul,dl,dd{margin:0;padding:0}ul{list-style:none}
+.wait{padding:40vh 0 0;text-align:center;color:var(--dim)}
+.num{font-variant-numeric:tabular-nums}
+.app{position:relative;height:100dvh;overflow:hidden}
+.map{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}.map:active{cursor:grabbing}
+.card{background:var(--panel);border-radius:20px;box-shadow:var(--shade);-webkit-backdrop-filter:blur(24px) saturate(1.6);backdrop-filter:blur(24px) saturate(1.6)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}.map:focus-visible{outline-offset:-4px}
+
+/* 左邊：選哪一場、她在做什麼、發生的事 */
+.side{position:absolute;top:16px;left:16px;bottom:16px;width:340px;display:flex;flex-direction:column;overflow:hidden}
+.top{padding:14px 16px 12px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+button,select{font:inherit;color:inherit;border:0;background:none;cursor:pointer;min-height:32px;border-radius:10px;padding:0 12px;touch-action:manipulation}
+button:disabled{opacity:.35;cursor:default}
+.seg{display:flex;background:var(--fill);border-radius:10px;padding:2px}.seg button{flex:1;border-radius:8px;padding:0 10px;min-height:30px;white-space:nowrap}
+.seg [aria-pressed=true]{background:var(--solid);box-shadow:0 1px 3px #0003;font-weight:600}
+@media(prefers-color-scheme:dark){.seg [aria-pressed=true]{background:#636870}}
+.pick{display:flex;gap:4px;align-items:center}.pick select{flex:1;min-width:0;background:var(--fill);height:36px;text-overflow:ellipsis}.pick select option{background:var(--solid);color:var(--ink)}
+.icon{width:36px;height:36px;padding:0;display:grid;place-items:center;border-radius:50%;flex:none;color:var(--blue)}
+.icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.icon[aria-pressed=true]{background:var(--blue);color:var(--on)}
+.now{padding:4px 16px 14px;border-bottom:1px solid var(--line)}
+.now h1{font-size:26px;line-height:1.2;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
+.now .mind{color:var(--dim);margin-top:4px;min-height:1.45em}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin-top:12px}.facts dt{color:var(--dim)}.facts dd{text-align:right}
+.scroll{overflow:auto;flex:1;min-height:0;padding:12px 8px calc(12px + env(safe-area-inset-bottom));scrollbar-width:thin}
+.scroll h2{font-size:15px;font-weight:600;padding:0 8px 6px}
+.row{display:flex;gap:12px;width:100%;text-align:left;padding:7px 8px;border-radius:10px;align-items:baseline}
+.row time{color:var(--dim);flex:none;min-width:44px}.row .sub{display:block;color:var(--dim);font-size:13px}.row.at{background:var(--fill)}.row.bad span:last-child{color:var(--red)}
+.empty{color:var(--dim);padding:8px}
+
+/* 右上：地圖的按鈕 */
+.tools{position:absolute;top:16px;right:16px;display:grid;padding:4px;gap:2px;border-radius:24px}
+.where{position:absolute;top:22px;left:376px;right:76px;color:var(--dim);font-size:13px;pointer-events:none;display:flex;flex-wrap:wrap;gap:4px 16px}
+.where i{display:inline-block;width:18px;height:0;border-top:3px solid var(--blue);vertical-align:middle;margin-right:6px}.where .later{border-color:var(--soon)}.where .jump{border-top:2px dashed var(--blue)}
+
+/* 下面：播放器。兩張圖就是時間軸，拖哪裡就跳到哪裡 */
+.play{position:absolute;left:372px;right:16px;bottom:16px;padding:10px 16px 12px}
+.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.bar .go{background:var(--blue);color:var(--on);width:40px;height:40px}.bar .go svg{fill:currentColor;stroke-width:1.5}
+.bar .clock{font-size:17px;font-weight:600}.bar .clock small{font-size:13px;font-weight:400;color:var(--dim)}.bar .space{flex:1}
+.text{color:var(--blue)}
+.time{position:relative;margin-top:6px;display:grid;grid-template-columns:52px minmax(0,1fr);font-size:12px;color:var(--dim)}
+.time .names{display:grid;grid-template-rows:46px 46px 18px}.time .names span{align-self:center;line-height:1.3}.time .names b{display:block;color:var(--ink);font-size:15px;font-weight:600}
+.lines{position:relative}.lines svg{display:block;width:100%;height:46px;overflow:visible}.lines path{fill:none;stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}.lines .base{stroke:var(--line);stroke-width:1}
+.ticks{position:relative;height:18px}.ticks i{position:absolute;top:6px;width:6px;height:6px;margin-left:-3px;border-radius:50%;background:var(--red)}
+.head{position:absolute;top:0;bottom:14px;width:2px;margin-left:-1px;background:var(--ink);border-radius:1px;pointer-events:none}.head::after{content:"";position:absolute;bottom:-5px;left:-5px;width:12px;height:12px;border-radius:50%;background:var(--ink)}
+.lines input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;touch-action:pan-y}.lines input::-webkit-slider-thumb{width:2px}.lines input::-moz-range-thumb{width:2px;border:0}
+.lines:focus-within{outline:3px solid var(--blue);outline-offset:4px;border-radius:4px}.lines:has(input:not(:focus-visible)):focus-within{outline:0}
+.tip{position:absolute;bottom:100%;background:var(--ink);color:var(--solid);padding:3px 9px;border-radius:8px;white-space:nowrap;pointer-events:none;transform:translateX(-50%);font-size:13px}
+.hair{position:absolute;top:0;bottom:18px;width:1px;background:var(--dim);pointer-events:none}
+
+dialog{border:0;padding:0;border-radius:20px;background:var(--solid);color:var(--ink);width:min(760px,calc(100vw - 32px));max-height:80dvh;box-shadow:var(--shade);overflow:hidden}dialog::backdrop{background:#0006}
+dialog[open]{display:flex;flex-direction:column}dialog header{display:flex;align-items:center;justify-content:space-between;padding:12px 12px 12px 20px;border-bottom:1px solid var(--line)}dialog header h2{font-size:17px}
+dialog div{overflow:auto;padding:0 20px 16px}table{border-collapse:collapse;width:100%;font-size:14px}th{position:sticky;top:0;background:var(--solid);color:var(--dim);font-weight:500}th,td{text-align:left;padding:7px 12px 7px 0;border-bottom:1px solid var(--line);white-space:nowrap}
+
+@media(hover:hover){button:not(:disabled):hover{background:var(--fill)}.seg button:hover{background:none}.seg [aria-pressed=true]:hover{background:var(--solid)}.bar .go:hover,.icon[aria-pressed=true]:hover{background:var(--blue);opacity:.9}}
+button:active{background:var(--press)}
+@media(prefers-color-scheme:dark)and (hover:hover){.seg [aria-pressed=true]:hover{background:#636870}}
+
+/* 窄的畫面：地圖在上面，其他往下排，整頁可以捲 */
+@media(max-width:900px){
+ body{background:var(--solid)}
+ .app{height:auto;overflow:visible;display:grid;grid-template-columns:minmax(0,1fr)}
+ .map{position:relative;inset:auto;height:46dvh;min-height:280px;grid-row:1;background:var(--land)}
+ .card{box-shadow:none;border-radius:0;background:var(--solid);-webkit-backdrop-filter:none;backdrop-filter:none}
+ .play{position:static;grid-row:2;padding:12px 16px;border-bottom:1px solid var(--line)}
+ .side{position:static;width:auto;grid-row:3;overflow:visible}.scroll{overflow:visible}
+ .tools{top:12px;right:12px;border-radius:26px;background:var(--panel);box-shadow:var(--shade)}.where{top:14px;left:16px}
+ button,.pick select{min-height:44px}.seg button{min-height:40px}.icon,.bar .go{width:44px;height:44px}.bar .space{display:none}.bar .seg{flex:1}
+}

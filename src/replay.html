@@ -2,22 +2,27 @@
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI 生存重播</title>
 <style>
-:root{color-scheme:dark}
+:root{color-scheme:light dark;--ink:#1c1f1a;--dim:#565c50;--blue:#0a60c9;--on:#fff;--red:#c4221f;--panel:#ffffffeb;--solid:#fff;--back:#eef1ea;--fill:#7878801f;--press:#78788038;--line:#3c3c4326;--pill:#fff;--good:#1f7a34;--shade:0 1px 2px #0000001a,0 8px 28px #00000024}
+@media(prefers-color-scheme:dark){:root{--ink:#f1f3ee;--dim:#a9b0a1;--blue:#5aa9ff;--on:#06213f;--red:#ff7a70;--panel:#23262be6;--solid:#23262b;--back:#1d231b;--fill:#7878803d;--press:#78788066;--line:#ffffff1f;--pill:#636870;--good:#6fd48a;--shade:0 1px 2px #0006,0 8px 28px #0008}}
+@media(prefers-contrast:more){:root{--panel:var(--solid);--dim:var(--ink);--line:currentColor}}
+@media(prefers-reduced-transparency:reduce){:root{--panel:var(--solid)}}
 *{box-sizing:border-box}
-body{margin:0;background:#1b1f1a;color:#e8eadf;font:15px/1.5 system-ui,"Noto Sans TC","Microsoft JhengHei",sans-serif}
-main{max-width:1320px;margin:auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px) 230px;gap:20px;align-items:start}
-figure{margin:0}figcaption{color:#b4bba6;font-size:14px;margin-bottom:6px;min-height:1.5em}
-canvas{width:100%;display:block;border-radius:4px;image-rendering:pixelated}
-.bar{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
-input[type=range]{flex:1;min-width:140px;accent-color:#8fc46a}
-button,select{font:inherit;color:inherit;background:#33392f;border:1px solid #525a4b;border-radius:4px;padding:6px 14px}
-h1{font-size:18px;margin:0 0 8px}h2{font-size:14px;margin:18px 0 6px;color:#b4bba6}
-ol,ul{list-style:none;margin:0;padding:0}li{display:flex;justify-content:space-between}
-#goals li{color:#7d8474}#goals li.ok{color:#b5e08f}
-.key{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:10px;font-size:13px;color:#b4bba6}
-.key i{display:inline-block;width:12px;height:12px;margin-right:5px;vertical-align:-1px}
-button:disabled{opacity:.5}
-@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}#side{max-width:300px}}
+body{margin:0;background:var(--back);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang TC","Segoe UI","Noto Sans TC","Microsoft JhengHei",sans-serif;-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+main{max-width:1360px;margin:auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,280px) 260px;gap:16px;align-items:start}
+section,main>figure,aside{background:var(--solid);border-radius:20px;padding:16px;box-shadow:var(--shade)}
+figure{margin:0}figcaption{color:var(--dim);font-size:13px;margin-bottom:8px;min-height:1.45em}
+canvas{width:100%;display:block;border-radius:12px;image-rendering:pixelated}
+.bar{display:flex;gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap}
+input[type=range]{flex:1;min-width:140px;height:32px;accent-color:var(--blue)}
+h1{font-size:26px;line-height:1.2;letter-spacing:-.01em;margin:0 0 8px}h2{font-size:15px;font-weight:600;margin:16px 0 6px;padding-top:12px;border-top:1px solid var(--line)}
+ol,ul{list-style:none;margin:0;padding:0}li{display:flex;justify-content:space-between;padding:1px 0}
+#goals li{color:var(--dim)}#goals li.ok{color:var(--ink)}#goals li.ok::before{content:"✓";color:var(--good);font-weight:700;margin-right:8px}#goals li.ok span:first-child{margin-right:auto}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:12px;font-size:13px;color:var(--dim)}
+.key i{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:3px}
+button,select{font:inherit;color:inherit;border:0;background:var(--fill);border-radius:10px;min-height:32px;padding:0 12px;cursor:pointer;touch-action:manipulation}select option{background:var(--solid);color:var(--ink)}
+button:active{background:var(--press)}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+#play{background:var(--blue);color:var(--on);font-weight:600;min-width:72px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr);padding:12px}#side{max-width:300px}button,select{min-height:44px}}
 </style></head><body><main>
 <section><figure><figcaption id="cap"></figcaption><canvas id="c" width="768" height="768" role="img" aria-label="從上往下看"></canvas></figure>
 <div class="bar"><label for="h">看哪一層</label><input id="h" type="range"><output id="hn"></output><button id="follow">跟著 AI</button></div>

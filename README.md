@@ -120,7 +120,8 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/view.html`：看畫面的網頁
 - `bot/src/trace.rs`：記錄真伺服器的場次，做成重播
 - `gpu/`：把訓練搬到顯示卡，還沒做完，見 [gpu/README.md](gpu/README.md)
-- `docs/`：真伺服器重播和地獄追蹤的網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址
+- `docs/index.html`、`app.js`、`style.css`：真伺服器重播和地獄追蹤的網頁，用 React 寫，不用編譯；`docs/vendor/` 是 React 和 htm
+- `docs/`：網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址
 - `bot/server.ps1`：開本機測試伺服器
 
 ## 迷你世界的規則
