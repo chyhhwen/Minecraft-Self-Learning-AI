@@ -184,11 +184,13 @@ fn stage(all: Vec<(i32, BlockPos, Need)>) -> Vec<(BlockPos, Need)> {
     let Some(first) = all.first().map(|a| a.0) else { return vec![] };
     all.into_iter().take_while(|a| together(first, a.0)).map(|a| (a.1, a.2)).collect()
 }
+/// 屋頂一次看幾排。只看一排的話，柱子旁邊搆得到的也不放
+const ROWS: i32 = 3;
 /// 排在 first 後面的這一件，是不是同一個階段的
 fn together(first: i32, rank: i32) -> bool {
     if (first >= TOWN / 2) != (rank >= TOWN / 2) { return false; }
     let (first, rank) = if first >= TOWN / 2 { (first - TOWN, rank - TOWN) } else { (first, rank) };
-    if first < -1 { rank < -1 } else if first == -1 { rank == -1 } else { rank <= first + 1 }
+    if first < -1 { rank < -1 } else if first == -1 { rank == -1 } else { rank <= first + if (400..700).contains(&first) { ROWS } else { 1 } }
 }
 /// 莊園外面的排在莊園全部做完以後。真的發生過：拆完重蓋，照座標排，鎮上的小屋在主屋前面，66 分鐘有一半站在小屋那裡
 const TOWN: i32 = 20_000;
@@ -530,8 +532,13 @@ fn next(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me: BlockPos, left:
             }
         } } }
         all.sort_by_key(|a| (a.0, a.1.base.x, a.1.base.z));
-        let good: Vec<(i32, Perch)> = all.into_iter().filter(|(_, p)| can(chunks, *p, reach, target, need, want(target)).is_some()).take(12).collect();
-        let gain = |p: Perch| left.iter().filter(|(t, n)| !bad.contains(&(p, *t)) && can(chunks, p, reach, *t, *n, want(*t)).is_some()).count() as f32;
+        let good: Vec<(i32, Perch)> = all.into_iter().filter(|(_, p)| can(chunks, *p, reach, target, need, want(target)).is_some()).take(if roof(want(target), target.y - from.y) { 60 } else { 12 }).collect();
+        // 蓋屋頂時一根柱子會用到底，所以上面幾格和下來時經過的也算
+        let gain = |p: Perch| {
+            if !roof(want(target), target.y - from.y) { return left.iter().filter(|(t, n)| !bad.contains(&(p, *t)) && can(chunks, p, reach, *t, *n, want(*t)).is_some()).count() as f32; }
+            let tall = (0..=p.high + TALLER).map(|high| Perch { high, ..p }).take_while(|q| q.high <= p.high || empty(q.base.up(q.high - 1)) && empty(q.base.up(q.high + 1))).collect::<Vec<_>>();
+            left.iter().filter(|(t, n)| tall.iter().any(|q| !bad.contains(&(*q, *t)) && (t.y - q.feet().y).abs() <= 6 && can(chunks, *q, reach, *t, *n, want(*t)).is_some())).count() as f32
+        };
         if let Some(best) = good.into_iter().map(|(c, p)| (gain(p) / (c as f32 + 15.), p)).max_by(|a, b| a.0.total_cmp(&b.0)) { return Ok(best.1); }
         tried += 1;
         if tried >= LOOKS { break; }
@@ -546,6 +553,20 @@ fn job(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, all: &[(i32, BlockPo
     let first = all.peek()?.0;
     all.take_while(|a| together(first, a.0)).find_map(|&(_, p, need)| can(chunks, perch, reach, p, need, want(p)).map(|(wall, point)| (p, need, wall, point)))
 }
+
+/// 這根柱子再墊高一點，還有沒有東西可以做。有的話回傳要墊到多高。
+/// 真的發生過：墊了八格只放一兩個樓梯，就整根拆掉換地方，蓋屋頂十分鐘才放五十塊
+fn taller(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, all: &[(i32, BlockPos, Need)], perch: Perch, reach: f64, ok: impl Fn(Perch, BlockPos, Need, &str) -> bool) -> Option<i32> {
+    let at = |p| chunks.get_block_state(p);
+    for high in perch.high + 1..=perch.high + TALLER {
+        if !(at(perch.base.up(high - 1)).is_some_and(covers) && at(perch.base.up(high + 1)).is_some_and(|s| see::solid(s).is_none())) { return None; }
+        let up = Perch { high, ..perch };
+        if job(chunks, plan, from, all, up, reach, |p, need, w| ok(up, p, need, w)).is_some() { return Some(high); }
+    }
+    None
+}
+/// 站在柱子上，最多再往上看幾格
+const TALLER: i32 = 3;
 
 /// 差幾個什麼東西
 fn short(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Draft, from: BlockPos) -> BTreeMap<String, i32> {
@@ -1587,13 +1608,33 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         }.await;
         if let Err(e) = &went { println!("        站不到 {:?}：{e}", perch.feet()); bad.insert(lost(perch.base)); }
         let mut all = queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from);
-        // 站在同一個地方，做得到的一直做
+        // 站在同一根柱子上，做得到的一直做：先往上，做完再一格一格下來，經過的也順手做
+        let (first, mut perch, mut rising) = (perch, perch, true);
         while went.is_ok() && see::block_at(bot.position()?) == perch.feet() {
             if act::close(bot)?.is_some() { break; }
             let own: HashSet<String> = own.iter().filter(|k| item(k).is_some_and(|i| have(bot, i).is_ok_and(|n| n > 0))).cloned().collect();
             let rubble = RUBBLE.iter().any(|&i| have(bot, i).is_ok_and(|n| n > 0));
-            let job = job(&bot.world()?.read().chunks, &plan, from, &all, perch, reach, |p, need, w| turn(land(p), need, filling) && !later.contains(&p) && !given(p) && !bad.contains(&(perch, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) }));
-            let Some((p, need, wall, point)) = job else { break };
+            let ok = |q: Perch, p: BlockPos, need: Need, w: &str| turn(land(p), need, filling) && !later.contains(&p) && !given(p) && !bad.contains(&(q, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) });
+            // 再墊高要用的石頭，和下來要用的鎬
+            let spare = act::count(bot, &act::filler())?.min(act::picks_left(bot)? as i32 - perch.high - 4);
+            let (job, more) = {
+                let world = bot.world()?;
+                let world = world.read();
+                let job = job(&world.chunks, &plan, from, &all, perch, reach, |p, need, w| ok(perch, p, need, w));
+                let more = if job.is_none() && rising && perch.high > 0 { taller(&world.chunks, &plan, from, &all, perch, reach, ok) } else { None };
+                (job, more)
+            };
+            let Some((p, need, wall, point)) = job else {
+                if perch.high == 0 { break; }
+                let went = match more.filter(|h| h - perch.high <= spare) {
+                    Some(high) => async { for _ in perch.high..high { act::up(bot).await?; } Try::Ok(()) }.await,
+                    None => { rising = false; act::sink(bot).await }
+                };
+                if let Err(e) = went { println!("        柱子上：{e}"); break; }
+                perch.high = (see::block_at(bot.position()?).y - perch.base.y).max(0);
+                if !rising && perch.high == 0 { bot.wait_ticks(10).await; } // 石頭跟著掉到底，一起撿
+                continue;
+            };
             let what = want(p);
             // 沒有鎬就先下來去補，補不到就跳過，不用手挖
             if need == Need::Clear && act::bare(bot, p)? { later.insert(p); if forged < 3 { blunt = true; break; } continue; }
@@ -1626,7 +1667,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             match crate::manor::picks(bot).await { Ok(()) => { later.clear(); continue; } Err(e) => println!("        石鎬沒補好：{e}") }
         }
         if (site.razing() || site.flat && !filling) && did > before { salvage(bot, &fence, !site.razing()).await?; }
-        if did == before { for (p, _) in left { bad.insert((perch, p)); } }
+        if did == before { for (p, _) in left { bad.insert((first, p)); } }
         else if did / 50 > before / 50 { println!("        蓋了 {did} 件，還剩 {total} 件，{} 秒", begin.elapsed().as_secs()); }
     }
 }
@@ -1743,10 +1784,22 @@ mod tests {
             climbed += perch.high;
             // 墊腳的方塊真的放上去，才知道會不會擋到或被當成要清的
             for n in 0..perch.high { chunks.set_block_state(perch.base.up(n), BlockKind::Dirt.into()); }
-            let mut any = false;
-            // 站在同一個地方，做得到的一直做
+            let (mut any, mut perch, mut rising) = (false, perch, true);
+            // 站在同一根柱子上，做得到的一直做：先往上，再一格一格下來
             loop {
-                let Some((p, need, wall, point)) = job(chunks, plan, from, &all, perch, 4.5 - SLACK, |p, _, _| !later.contains(&p)) else { break };
+                let Some((p, need, wall, point)) = job(chunks, plan, from, &all, perch, 4.5 - SLACK, |p, _, _| !later.contains(&p)) else {
+                    if perch.high == 0 { break; }
+                    if rising && let Some(high) = taller(chunks, plan, from, &all, perch, 4.5 - SLACK, |_, p, _, _| !later.contains(&p)) {
+                        for n in perch.high..high { chunks.set_block_state(perch.base.up(n), BlockKind::Dirt.into()); }
+                        climbed += high - perch.high;
+                        perch.high = high;
+                        continue;
+                    }
+                    rising = false;
+                    perch.high -= 1;
+                    chunks.set_block_state(perch.base.up(perch.high), BlockKind::Air.into());
+                    continue;
+                };
                 let want = wanted(plan, from, p);
                 if need == Need::Put {
                     assert!(lands(want, p, wall, point, perch.eye()), "{want} 會放歪");
@@ -1764,7 +1817,6 @@ mod tests {
                 did += 1;
                 any = true;
             }
-            for n in 0..perch.high { chunks.set_block_state(perch.base.up(n), BlockKind::Air.into()); }
             assert!(any, "選了 {perch:?} 卻什麼都做不了");
         }
         panic!("蓋不完");
@@ -2256,6 +2308,33 @@ mod tests {
             assert!(rest.is_sorted() && rest.iter().all(|r| r.abs() < TOWN / 2));
         }
         assert_eq!([together(-1000, -1), together(-1, -1), together(5, 6), together(5, 7), together(5, TOWN), together(TOWN - 1000, TOWN - 5), together(TOWN - 1000, TOWN), together(TOWN + 5, TOWN + 6)], [false, true, true, false, false, true, false, true]);
+    }
+    /// 二樓的牆好了，把整個屋頂蓋上去要墊幾格。墊一格要放一塊再挖一塊，是蓋屋頂最花時間、最耗鎬的
+    #[test]
+    fn roofs_with_few_climbs() {
+        let all = act::tests::share(8, |n| {
+            let t = Taste::new(n as u32 / 2, n % 2 == 0);
+            let (_near, chunks) = meadow();
+            let from = BlockPos::new(4, 70, 4);
+            let plan = Draft::from(estate::design(&t, &estate::manor()));
+            for (&(x, y, z), w) in &plan.plan { if let Some(s) = estate::state(w) { chunks.set_block_state(from + BlockPos::new(x, y, z), s); } }
+            let mut n = 0;
+            for (&(x, y, z), w) in &plan.plan {
+                if roof(w, y) { n += 1; } else if !(inner(&plan, (x, y, z)) || y > 0 && ["torch", "ladder"].contains(&kind(w))) { continue; }
+                chunks.set_block_state(from + BlockPos::new(x, y, z), BlockKind::Air.into());
+            }
+            let mut me = from + BlockPos::new(48, 0, 80);
+            let (did, climbed, _) = erect(&chunks, &plan, from, &mut me);
+            // 跟真的一樣，蓋完再看一次，差的再補
+            let (more, high, left) = erect(&chunks, &plan, from, &mut me);
+            for (p, need) in &left { let d = *p - from; println!("   沒做：{need:?} {d:?} {}", wanted(&plan, from, *p)); }
+            let bare = left.iter().filter(|a| roof(wanted(&plan, from, a.0), a.0.y - from.y)).count();
+            (n, did + more, climbed + high, bare)
+        });
+        for (n, did, climbed, left) in &all { println!("屋頂 {n} 塊，一共做 {did} 件，墊 {climbed} 格，剩 {left} 件"); }
+        let each = all.iter().map(|a| a.2).sum::<i32>() as f64 / all.iter().map(|a| a.0).sum::<i32>() as f64;
+        println!("平均放一塊屋頂墊 {each:.2} 格");
+        assert!(all.iter().all(|a| a.3 == 0) && each < 2.5, "以前是 3.56 格");
     }
     /// 屋頂破了大洞也補得回來，屋脊中間也是
     #[test]

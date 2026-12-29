@@ -31,6 +31,14 @@ fn paces(walked: &[(i32, i32)]) -> bool {
 /// 走了幾步、踩過的不到幾格算打轉：兩三格間來回，或繞著一棵樹轉圈
 const LOOPS: [(usize, usize); 2] = [(12, 3), (40, 12)];
 
+/// 在 me 這附近打轉過嗎，順便記下來。走開 12 格又走回同一個坑的話，再走開也沒用。
+/// 真的發生過：地底一個走不出去的小坑，脫困又走回去，四分鐘繞了 11 次
+fn again(spun: &mut Vec<BlockPos>, me: BlockPos) -> bool {
+    let old = spun.iter().any(|&p| crate::nether::apart(p, me) <= 6 && (p.y - me.y).abs() <= 4);
+    if old { spun.clear(); } else { spun.push(me); }
+    old
+}
+
 /// 一小時幾 tick，也是記成績的時候
 const HOUR: u32 = 72000;
 /// 挖一趟石頭最多挖幾段。一段 8 格，時間到或背包滿了會先停
@@ -144,6 +152,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut archery = 0; // 到第幾步以前先不要再試著射箭
     let mut walls = 0; // 到第幾步以前先不要再把自己圍起來
     let mut boxed = 0; // 探險連續幾次四面都走不出去
+    let mut spun: Vec<BlockPos> = vec![]; // 在哪些地方打轉過
     let mut limp = 0; // 到第幾 tick 以前先不要再試血少傳送回家
     let mut pent = 0; // 到第幾步以前先不要再試著從外圍的門出去
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
@@ -889,7 +898,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let went = if foes.is_empty() { crate::go::detour(bot, &fence, rng.below(360) as f64, far as f64).await } else { crate::go::flee(bot, &fence, &foes, 24.).await };
             boxed = if went.as_ref().is_err_and(|e| e.to_string() == crate::go::BOXED) { boxed + 1 } else { 0 };
             if let Err(e) = went { println!("        {e}"); }
-            if boxed >= 3 && house { println!("        一直在原地打轉，先回家"); (boxed, back) = (0, w.ticks); }
+            if (again(&mut spun, me) || boxed >= 3) && house { println!("        一直在原地打轉，先回家"); (boxed, back) = (0, w.ticks); }
             (job, no) = (None, 0);
             continue;
         }
@@ -971,6 +980,13 @@ mod tests {
         let at = |food: i32, far: Option<i32>| { let mut w = World::blank(); w.food = food; w.foes = far.map(|d| Foe { kind: Kind::Archer, x: w.x + d, y: w.y, z: w.z }).into_iter().collect(); w };
         assert!(may_eat(&at(20, None)) && may_eat(&at(9, Some(15))));
         assert!(!may_eat(&at(9, Some(4))) && !may_eat(&at(15, Some(15))));
+    }
+    /// 同一個坑第二次打轉就回家，別的地方不算
+    #[test]
+    fn goes_home_when_it_spins_twice() {
+        let (pit, mut spun) = (BlockPos::new(-290, 50, -94), vec![]);
+        assert!(!again(&mut spun, pit) && !again(&mut spun, pit.east(20)) && !again(&mut spun, pit.up(14)));
+        assert!(again(&mut spun, BlockPos::new(-291, 49, -94)) && spun.is_empty());
     }
     /// 2026-12-28 淹死的那次：在水裡選了回家，要先上岸，不能一直重選；氣少了一定先浮上來
     #[test]
