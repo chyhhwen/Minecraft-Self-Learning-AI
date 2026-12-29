@@ -98,6 +98,9 @@ async fn dig(bot: &Client, want: i32) -> Try {
             if let Err(e) = go::detour(bot, &fence, way(), 40.).await {
                 println!("        {e}");
                 crate::trial::save(WAY, ((way() + 50.) % 360.).to_string())?;
+                // 走進出不來的凹地，換方向也沒用，傳送回家重新出門。
+                // 真的發生過：在同一個凹地換了九次方向，只帶兩個土回家
+                if e.to_string() == go::BOXED && home::warp(bot).await.unwrap_or(false) { println!("        換個方向重新出門"); home::leave(bot).await?; }
             }
             continue;
         };
