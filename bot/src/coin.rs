@@ -111,6 +111,8 @@ pub async fn sell(bot: &Client) -> Try {
 fn extra(all: i32, keep: i32, lot: i32) -> i32 { Some(all - keep).filter(|&n| n >= lot).unwrap_or(0) }
 /// 站在家裡：多的小麥和乾草塊分批賣掉。一種沒賣成，另一種還是照賣
 pub async fn reap(bot: &Client) -> Try {
+    // 伺服器剛開的時候，管錢的插件可能還沒好，點了也賣不掉。看得到餘額再說
+    if have().is_none() { return Ok(()); }
     let mut did = Ok(());
     for n in 0..CROPS.len() { did = did.and(crop(bot, n).await); }
     did
@@ -169,11 +171,16 @@ async fn trade(bot: &Client, hall: &str, goods: &[ItemKind], cap: i32, more: imp
         let many = lot(had, want, cap);
         bot.get_container()?.left_click(at);
         let n = slot(bot, |i| i.kind() == k && i.count() == many && says(i, "販售背包內全部") && !says(i, "購買")).await?;
+        crate::claim::listen();
         bot.get_container()?.left_click(n);
         // 賣掉了才往下，沒少就是沒賣成，不要一直點
         for _ in 0..60 { bot.wait_ticks(1).await; if count(k)? < had { break; } }
         let sold = had - count(k)?;
-        if sold <= 0 { return Err("點了販售，東西沒有少".into()); }
+        let said = crate::claim::heard();
+        if sold <= 0 {
+            for l in said { println!("          伺服器：{l}"); } 
+            return Err("點了販售，東西沒有少".into());
+        }
         println!("        賣掉 {sold} 個 {}，標價一個 {price:.2}", boxes::name(k));
         // 開著的選單第一格就寫著新的餘額，玩家名單晚一點才會更新
         bot.wait_ticks(10).await;

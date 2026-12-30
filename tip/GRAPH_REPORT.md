@@ -3,7 +3,7 @@
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
 - 60 個程式檔、1547 個函式、95 個型別、66 節文件。測試不算。
-- 4,642 條找到的關係（程式或文件裡真的寫著），434 條推測的（用名字或用字猜的，可能錯）。
+- 4,645 條找到的關係（程式或文件裡真的寫著），434 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -42,10 +42,10 @@
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
 - **act、home、brawl**：`act`、`home`、`brawl`、`soil`、`enchant`、`fell`、`light`、`grove`、`grave`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`dragon`、`potion`、`will`、`bow`
-- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`coin`、`smith`、`talk`、`words`
 - **nether、go、dig**：`nether`、`go`、`dig`、`magic`、`hunt`、`reclaim`、`swim`
+- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`talk`、`words`
+- **build、coin、trace**：`build`、`coin`、`trace`、`claim`、`estate`
 - **see、farm、ranch**：`see`、`farm`、`ranch`、`forage`
-- **build、trace、claim**：`build`、`trace`、`claim`、`estate`
 - **web、main、again**：`web`、`main`、`again`、`pack`
 - **menu、points**：`menu`、`points`
 - **單獨的檔案**：`lib`、`scenes`
@@ -65,7 +65,7 @@
 
 ## 互相呼叫的檔案
 
-兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 58 對。
+兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 59 對。
 
 - `act` 和 `see`：64 條
 - `act` 和 `build`：52 條
