@@ -458,7 +458,7 @@ fn print(bot: &Client) -> Try {
 pub fn title(i: &ItemStack) -> Option<String> { i.get_component::<CustomName>().map(|n| n.name.to_string()) }
 pub fn lore(i: &ItemStack) -> Vec<String> { i.get_component::<Lore>().map_or(vec![], |l| l.lines.iter().map(|t| t.to_string()).filter(|t| !t.trim().is_empty()).collect()) }
 /// 東西的名字和說明
-fn words(i: &ItemStack) -> String {
+pub fn words(i: &ItemStack) -> String {
     let name = title(i).or_else(|| i.get_component::<ItemName>().map(|n| n.name.to_string()));
     let lore = lore(i);
     format!("{}×{} {}{}", i.kind().to_str().trim_start_matches("minecraft:"), i.count(), name.unwrap_or_default(), if lore.is_empty() { String::new() } else { format!("｜{}", lore.join("｜")) })

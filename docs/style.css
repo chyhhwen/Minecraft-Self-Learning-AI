@@ -80,3 +80,11 @@ button:active{background:var(--press)}
  .tools{top:12px;right:12px;border-radius:26px;background:var(--panel);box-shadow:var(--shade)}.where{top:14px;left:16px}
  button,.pick select{min-height:44px}.seg button{min-height:40px}.icon,.bar .go{width:44px;height:44px}.bar .space{display:none}.bar .seg{flex:1}
 }
+
+/* 程式關聯圖 */
+.find{width:100%;font:inherit;color:inherit;background:var(--fill);border:0;border-radius:10px;height:36px;padding:0 12px}.find::placeholder{color:var(--dim)}
+.now code{font:13px/1.4 ui-monospace,Consolas,monospace;color:var(--dim);overflow-wrap:anywhere}.now h1{overflow-wrap:anywhere}.now a{color:var(--blue)}
+.row>i{flex:none;width:12px;height:12px;border-radius:50%;align-self:center}.row>i.doc{border-radius:3px}.row>span{min-width:0;overflow-wrap:anywhere}.row em{font-style:normal;color:var(--dim);font-size:13px;margin-left:auto;flex:none}
+.scroll h2:not(:first-child){padding-top:14px}
+@media(max-width:900px){.find{height:44px}}
+.where.on span{background:color-mix(in srgb,var(--land) 82%,transparent);border-radius:6px;box-shadow:0 0 0 4px color-mix(in srgb,var(--land) 82%,transparent)}

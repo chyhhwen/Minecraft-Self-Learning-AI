@@ -2,9 +2,9 @@
 
 AI 在迷你版 Minecraft 裡從零自己學生存，再進真的伺服器玩。訓練的部分是純 Rust，沒有外部套件。
 
-- bot 會做什麼、不會做什麼：[rules.md](rules.md)
-- 進度和計畫：[plan.md](plan.md)
-- 伺服器的職業、技能、商店：[classes.md](classes.md)
+- bot 會做什麼、不會做什麼：[rules.md](tip/rules.md)
+- 進度和計畫：[plan.md](tip/plan.md)
+- 伺服器的職業、技能、商店：[classes.md](tip/classes.md)
 
 ## 訓練
 
@@ -50,13 +50,14 @@ cargo test --release                   # 不用連伺服器
 | `merge:2` | 把 `estate2` 併進 `estate`，不退錢 |
 | `rods:60`、`pearls:60`、`debris:20`、`loot:60` | 去地獄拿烈焰棒、珍珠、遠古遺骸、模板（未驗） |
 | `end:90`、`dragon:120` | 找終界傳送門、打終界龍（未驗） |
-| `/指令 數字` | 開伺服器的選單再點第幾格，**可能會花錢**，見 [classes.md](classes.md) |
+| `/指令 數字` | 開伺服器的選單再點第幾格，**可能會花錢**，見 [classes.md](tip/classes.md) |
 | `trial`、`trial:5`、`trial:long` | 只在本機測試伺服器：自己試各項功能，結果在 `runs/trial.txt` |
 
 ## 看畫面
 
 - **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、整地和驗收的進度。只有這台電腦連得到，只能看。
 - **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。
+- **程式關聯圖**：開 `tip/graph.html`，或重播網頁的「程式關聯圖」。重點在 [GRAPH_REPORT.md](tip/GRAPH_REPORT.md)，程式改了用 `node tip/graph.js` 更新。
 - **迷你世界重播**：`runs/replay.html`。
 
 ## 檔案
@@ -90,7 +91,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/ranch.rs`：養動物，引進柵欄、餵食、養多了才吃
 - `bot/src/farm.rs`：種小麥、收成、做麵包
 - `bot/src/swim.rs`：趴平快泳
-- `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](classes.md)
+- `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](tip/classes.md)
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
 - `bot/src/grove.rs`：自己的橡樹園，種樹苗、長大了砍、砍完補種
 - `bot/src/fell.rs`：砍完整棵樹，高的墊上去砍
@@ -123,6 +124,7 @@ cargo test --release                   # 不用連伺服器
 - `gpu/`：把訓練搬到顯示卡，還沒做完，見 [gpu/README.md](gpu/README.md)
 - `docs/index.html`、`app.js`、`style.css`：真伺服器重播和地獄追蹤的網頁，用 React 寫，不用編譯；`docs/vendor/` 是 React 和 htm
 - `docs/`：網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址
+- `docs/graph.js`、`docs/graph-data.js`：程式關聯圖的畫面和資料，資料由 `tip/graph.js` 產生
 - `bot/server.ps1`：開本機測試伺服器
 
 ## 迷你世界的規則

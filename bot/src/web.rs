@@ -39,7 +39,7 @@ async fn answer(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
         "/live" => return live(tab, bot, log).await,
         "/blocks" => ("application/octet-stream", blocks(&bot).unwrap_or_default()),
         "/game.jar" => ("application/octet-stream", game().unwrap_or_default()),
-        "/pack.zip" => ("application/octet-stream", crate::pack::newest().unwrap_or_default()),
+        p if p.starts_with("/pack/") => ("application/octet-stream", p[6..].parse().ok().and_then(crate::pack::layer).unwrap_or_default()),
         "/lang" => ("application/json", lang().unwrap_or(b"{}".to_vec())),
         _ => ("text/plain", vec![]),
     };

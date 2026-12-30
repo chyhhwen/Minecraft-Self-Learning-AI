@@ -1,4 +1,4 @@
-// 真伺服器重播和地獄追蹤。沒有編譯步驟：React 和 htm 都在 vendor/，直接點開檔案也能看
+// 真伺服器重播和地獄追蹤，程式關聯圖在 graph.js。沒有編譯步驟：React 和 htm 都在 vendor/，直接點開檔案也能看
 const { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, memo } = React, html = htm.bind(React.createElement);
 const two = n => String(n).padStart(2, '0'), clock = s => `${s >= 3600 ? (s / 3600 | 0) + ':' : ''}${two((s / 60 | 0) % 60)}:${two(s % 60 | 0)}`;
 const date = s => { const d = new Date(s * 1000); return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`; };
@@ -68,7 +68,7 @@ const wide = () => innerWidth > 900;
 const clear = (W, H, foot) => wide() ? { l: 372, t: 48, r: W - 60, b: H - foot - 32 } : { l: 0, t: 30, r: W - 40, b: H };
 const theme = () => { const s = getComputedStyle(document.documentElement); return n => s.getPropertyValue('--' + n).trim(); };
 /** 一張可以拖、可以放大的地圖。paint 畫內容，spots 是要全部看得到的點，key 變了就重新對準，lock 是要跟著的點 */
-function Map_({ name, paint, spots, fresh, lock, free, foot, tools }) {
+function Map_({ name, paint, spots, fresh, lock, free, foot, tools, tap, hover, hint = '上面是北。', to }) {
   const ref = useRef(), view = useRef({ x: 0, z: 0, k: 1 }), drag = useRef(new Map()), draw = useRef();
   const fit = useCallback(() => {
     const r = ref.current.getBoundingClientRect(), c = clear(r.width, r.height, foot), X = spots.map(p => p[0]), Z = spots.map(p => p[1]);
@@ -94,6 +94,11 @@ function Map_({ name, paint, spots, fresh, lock, free, foot, tools }) {
     paint({ x, sx, sz, k: v.k, col, lines, word, dot, cross });
   };
   useLayoutEffect(() => { fit(); draw.current(); }, [fresh]);
+  // 移到指定的地方：to 是 [x, z, 至少放多大]
+  useLayoutEffect(() => { if (to) { const v = view.current; v.x = to[0]; v.z = to[1]; v.k = Math.max(v.k, to[2]); draw.current(); } }, [to]);
+  /** 畫面上的一點在圖上的哪裡 */
+  const spot = e => { const r = ref.current.getBoundingClientRect(), m = clear(r.width, r.height, foot), v = view.current; return [(e.clientX - r.left - (m.l + m.r) / 2) / v.k + v.x, (e.clientY - r.top - (m.t + m.b) / 2) / v.k + v.z, v.k]; };
+  const down = useRef();
   useLayoutEffect(() => draw.current());
   useEffect(() => {
     const c = ref.current, again = () => draw.current(), dark = matchMedia('(prefers-color-scheme:dark)'), see = new ResizeObserver(again);
@@ -111,16 +116,16 @@ function Map_({ name, paint, spots, fresh, lock, free, foot, tools }) {
   };
   const slide = (a, b) => { free?.(); view.current.x -= a / view.current.k; view.current.z -= b / view.current.k; draw.current(); };
   const move = e => {
-    const all = drag.current, was = all.get(e.pointerId); if (!was) return;
+    const all = drag.current, was = all.get(e.pointerId); if (!was) return hover?.(...spot(e));
     const two = [...all.entries()].find(([i]) => i !== e.pointerId)?.[1], r = ref.current.getBoundingClientRect();
     if (two) { const d = p => Math.hypot(p[0] - two[0], p[1] - two[1]); zoom.current(d([e.clientX, e.clientY]) / Math.max(1, d(was)), (e.clientX + two[0]) / 2 - r.left, (e.clientY + two[1]) / 2 - r.top); }
     else slide(e.clientX - was[0], e.clientY - was[1]);
     all.set(e.pointerId, [e.clientX, e.clientY]);
   };
   const key = e => { const d = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] }[e.key]; if (d) { e.preventDefault(); slide(...d); } else if (e.key === '+' || e.key === '=') zoom.current(1.4); else if (e.key === '-') zoom.current(1 / 1.4); };
-  return html`<canvas ref=${ref} className="map" tabIndex="0" role="application" aria-label=${`${name}，上面是北。方向鍵移動，加減鍵縮放`} onKeyDown=${key}
-      onPointerDown=${e => { drag.current.set(e.pointerId, [e.clientX, e.clientY]); e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove=${move}
-      onPointerUp=${e => drag.current.delete(e.pointerId)} onPointerCancel=${e => drag.current.delete(e.pointerId)}></canvas>
+  return html`<canvas ref=${ref} className="map" tabIndex="0" role="application" aria-label=${`${name}，${hint}方向鍵移動，加減鍵縮放`} onKeyDown=${key}
+      onPointerLeave=${() => hover?.()} onPointerDown=${e => { down.current = drag.current.size ? null : [e.clientX, e.clientY]; drag.current.set(e.pointerId, [e.clientX, e.clientY]); e.currentTarget.setPointerCapture(e.pointerId); }} onPointerMove=${move}
+      onPointerUp=${e => { drag.current.delete(e.pointerId); const d = down.current; if (d && Math.hypot(e.clientX - d[0], e.clientY - d[1]) < 5) tap?.(...spot(e)); }} onPointerCancel=${e => drag.current.delete(e.pointerId)}></canvas>
     <div className="tools card"><${Icon} name="放大" d="M12 5v14M5 12h14" onClick=${() => zoom.current(1.4)} /><${Icon} name="縮小" d="M5 12h14" onClick=${() => zoom.current(1 / 1.4)} />
       <${Icon} name="看全部" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" onClick=${() => { free?.(); fit(); draw.current(); }} />${tools}</div>`;
 }
@@ -214,12 +219,10 @@ function Nether({ tabs, watch }) {
 }
 
 function App() {
-  const hell = !!D.nether?.trips.length, [tab, setTab] = useState(hell && location.hash === '#nether' ? 1 : 0), [what, setWhat] = useState({ n: 0, start: 0 });
-  const turn = t => { history.replaceState(null, '', t ? '#nether' : '#'); setTab(t); };
-  const tabs = hell && html`<${Seg} name="看什麼" all=${[[0, '每場重播'], [1, '地獄追蹤']]} now=${tab} pick=${turn} />`;
-  return html`<main className="app">${tab ? html`<${Nether} tabs=${tabs} watch=${(n, start) => { setWhat({ n, start }); turn(0); }} />` : html`<${Replay} ...${what} pick=${n => setWhat({ n, start: 0 })} tabs=${tabs} />`}</main>`;
+  const hell = !!D?.nether?.trips.length, [tab, setTab] = useState(location.hash === '#code' || !D?.games.length ? 2 : hell && location.hash === '#nether' ? 1 : 0), [what, setWhat] = useState({ n: 0, start: 0 });
+  const turn = t => { history.replaceState(null, '', ['#', '#nether', '#code'][t]); setTab(t); };
+  const tabs = html`<${Seg} name="看什麼" all=${[D?.games.length && [0, '每場重播'], hell && [1, '地獄追蹤'], [2, '程式關聯圖']].filter(Boolean)} now=${tab} pick=${turn} />`;
+  return html`<main className="app">${tab === 2 ? html`<${Code} tabs=${tabs} />` : tab ? html`<${Nether} tabs=${tabs} watch=${(n, start) => { setWhat({ n, start }); turn(0); }} />` : html`<${Replay} ...${what} pick=${n => setWhat({ n, start: 0 })} tabs=${tabs} />`}</main>`;
 }
-load('list.js?' + Date.now()).then(() => {
-  const root = document.getElementById('root');
-  if (!D?.games.length) root.innerHTML = '<p class="wait">還沒有紀錄。她玩過一場就會出現在這裡。</p>'; else ReactDOM.createRoot(root).render(html`<${App} />`);
-}, e => { document.querySelector('.wait').textContent = e.message; });
+// 沒有場次紀錄還是看得到程式關聯圖
+load('list.js?' + Date.now()).catch(() => {}).then(() => ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`));

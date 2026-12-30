@@ -99,6 +99,8 @@ fn same_place(k: ItemKind, iron: ItemKind) -> bool {
     let end = |k: ItemKind| k.to_str().rsplit('_').next().unwrap_or("").to_string();
     k == iron || iron != ItemKind::Shield && worn_at(iron).is_some() && end(k) == end(iron)
 }
+/// 這次連線試過戴不上的帽子
+static NOHAT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// 指定要穿的裝備，一行一個名字（寫一部分就行）。有指定的就不比分數
 const WEAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/wear.txt");
 fn picked(i: &ItemStack) -> bool { crate::menu::title(i).is_some_and(|t| std::fs::read_to_string(WEAR).unwrap_or_default().lines().map(str::trim).any(|l| !l.is_empty() && t.contains(l))) }
@@ -321,12 +323,20 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
         let Some((from, good)) = best.filter(|b| !swap || b.1 > worth(now)) else { continue };
         let what = menu.slot(from).map(|i| crate::menu::title(i).unwrap_or(crate::boxes::name(i.kind()))).unwrap_or_default();
         let (was, good) = (if swap { tough(now) } else { 0. }, if good >= 1000. { good - 1000. } else { good });
+        let hat = iron == ItemKind::IronHelmet && menu.slot(from).is_some_and(|i| !same_place(i.kind(), iron));
+        // 戴帽子要有一格空的放換下來的。試過不行的，這次連線就不再試，不然每次回家都要脫一次
+        if hat && (room(bot)? == 0 || NOHAT.lock().unwrap().contains(&what)) { continue; }
         halt(bot, me).await?;
         let stuck = |bot: &Client| -> Try<bool> { Ok(bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i == now)) };
         crate::claim::listen();
         let mut from = from;
         // 外型不是頭盔的，拿在手上打 /hat 戴，換下來的會回到手上
-        if iron == ItemKind::IronHelmet && menu.slot(from).is_some_and(|i| !same_place(i.kind(), iron)) {
+        if hat {
+            if swap {
+                bot.open_inventory()?.shift_click(to);
+                bot.wait_ticks(10).await;
+                if bot.menu()?.slot(to).is_some_and(|i| i.is_present()) { println!("        頭上的 {} 脫不下來", crate::menu::words(now)); }
+            }
             let first = *menu.hotbar_slots_range().start();
             grab(bot, from, first)?;
             bot.wait_ticks(5).await;
@@ -353,6 +363,12 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
             println!("        {what} 穿不上去");
             if let Some(i) = bot.menu()?.slots().iter().find(|i| crate::menu::title(i).as_ref() == Some(&what)) { println!("          它的說明：{}，位置 {:?}", crate::menu::lore(i).join("｜"), i.get_component::<Equippable>().map(|e| e.slot)); }
             for l in said { println!("          伺服器：{l}"); }
+            // 舊的頭盔戴回去，不要光著頭
+            if hat && bot.menu()?.slot(to).is_none_or(|i| i.is_empty()) {
+                let m = bot.menu()?;
+                if let Some(old) = m.player_slots_range().find(|&n| m.slot(n) == Some(now)) { bot.open_inventory()?.shift_click(old); bot.wait_ticks(10).await; }
+            }
+            if hat { NOHAT.lock().unwrap().push(what.clone()); }
             failed.push(what);
             continue; // 一件不行，其他的照樣穿
         }

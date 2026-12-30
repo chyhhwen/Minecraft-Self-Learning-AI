@@ -67,6 +67,11 @@ async fn slot(bot: &Client, ok: impl Fn(&ItemStack) -> bool) -> Try<usize> {
         let all = o.menu()?.slots();
         if let Some(n) = all[..all.len().saturating_sub(36)].iter().position(|i| i.is_present() && ok(i)) { return Ok(n); }
     }
+    // 把整頁寫下來，才知道它改成什麼樣子
+    if let Ok(o) = bot.get_container() && let Ok(m) = o.menu() {
+        let all = m.slots();
+        for (n, i) in all[..all.len().saturating_sub(36)].iter().enumerate().filter(|a| a.1.is_present() && !a.1.kind().to_str().ends_with("glass_pane")) { println!("          {n}：{}", crate::menu::words(i)); }
+    }
     Err("商店裡找不到要點的那一格".into())
 }
 async fn shut(bot: &Client) { if let Ok(o) = bot.get_container() && o.id() != 0 { o.send_close(); bot.wait_ticks(10).await; } }
@@ -136,7 +141,14 @@ async fn trade(bot: &Client, hall: &str, goods: &[ItemKind], cap: i32, more: imp
         bot.chat("/ds shop");
         let n = slot(bot, |i| says(i, hall)).await?;
         bot.get_container()?.left_click(n);
-        slot(bot, |i| goods.contains(&i.kind()) && quote(&lore(i)).is_some()).await?;
+        // 一館有好幾頁，點自己背包裡的東西會跳到有它的那一頁
+        let there = |i: &ItemStack| goods.contains(&i.kind()) && quote(&lore(i)).is_some();
+        slot(bot, |i| quote(&lore(i)).is_some()).await?;
+        bot.wait_ticks(5).await;
+        let page = bot.get_container()?.menu()?.slots();
+        let split = page.len().saturating_sub(36);
+        if !page[..split].iter().any(there) && let Some(n) = page[split..].iter().position(|i| goods.contains(&i.kind())) { bot.get_container()?.left_click(split + n); }
+        slot(bot, there).await?;
         bot.wait_ticks(5).await; // 等每一格都送來
         let shop = bot.get_container()?.menu()?.slots();
         let mut all = vec![];

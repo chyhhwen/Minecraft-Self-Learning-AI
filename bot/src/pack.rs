@@ -14,7 +14,7 @@ fn listen(mut asked: MessageReader<ResourcePackEvent>) {
     for e in asked.read() {
         let Some(to) = place(&e.hash) else { println!("        材質包沒有附檢查碼，不下載"); continue };
         let mut all = ASKED.lock().unwrap();
-        if all.contains(&to) { continue; }
+        all.retain(|p| *p != to); // 重連會再送一次，照最後送的順序疊
         all.push(to.clone());
         let (url, hash) = (e.url.clone(), e.hash.clone());
         // 下載要好幾秒，不能擋住她
@@ -38,11 +38,13 @@ fn fetch(url: &str, hash: &str, to: &Path) -> Result<(), String> {
     if !String::from_utf8_lossy(&sum.stdout).lines().any(|l| l.trim().replace(' ', "").eq_ignore_ascii_case(hash)) { let _ = std::fs::remove_file(&part); return Err("檢查碼不對".into()); }
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
-/// 給網頁用的那份：這次連線伺服器要的，還沒有就用你的 Minecraft 下載過最新的
-pub fn newest() -> Option<Vec<u8>> {
+/// 給網頁用的第 n 份，0 是最上面那份。伺服器會送好幾份，跟遊戲一樣全部疊起來。一份都還沒有就用你的 Minecraft 下載過最新的
+pub fn layer(n: usize) -> Option<Vec<u8>> {
     let zip = |f: &Path| std::fs::read(f).ok().filter(|b| b.starts_with(b"PK"));
     let asked = ASKED.lock().unwrap().clone();
-    if let Some(b) = asked.iter().rev().find_map(|f| zip(f)) { return Some(b); }
+    let asked: Vec<_> = asked.iter().rev().filter(|f| f.exists()).collect();
+    if !asked.is_empty() { return zip(asked.get(n)?); }
+    if n > 0 { return None; }
     let all = PathBuf::from(std::env::var_os("APPDATA")?).join(".minecraft/downloads");
     let files = std::fs::read_dir(all).ok()?.flatten().filter_map(|d| std::fs::read_dir(d.path()).ok()).flat_map(|d| d.flatten());
     let mut files: Vec<_> = files.filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();

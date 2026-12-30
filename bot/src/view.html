@@ -91,10 +91,12 @@ const where = name => {
   return pack ? `assets/${pack}/${dir}${rest}` : 'assets/minecraft/' + name;
 };
 async function openGame() {
-  const [game, pack] = await Promise.all([unzip('/game.jar'), unzip('/pack.zip').catch(() => null)]);
+  // 伺服器會送好幾份材質包，上面的蓋過下面的
+  const layers = async () => { const all = []; for (let n = 0; n < 16; n++) { const p = await unzip('/pack/' + n).catch(() => null); if (!p) break; all.push(p); } return all; };
+  const [game, packs] = await Promise.all([unzip('/game.jar'), layers()]);
   if (!game) $('note').textContent = '找不到你裝的 Minecraft，方塊只有單色，生物只有名字';
   names = game?.names ?? [];
-  find = name => { const p = where(name); return pack?.get(p) ?? game?.get(p) ?? null; };
+  find = name => { const p = where(name); for (const f of packs) { const r = f.get(p); if (r) return r; } return game?.get(p) ?? null; };
 }
 const json = async name => { try { return (await find(name + '.json')?.json()) ?? null; } catch { return null; } }; // 材質包裡有寫壞的檔
 const picture = memo(async name => { const r = find(`textures/${name}.png`); return r && URL.createObjectURL(await r.blob()); });
