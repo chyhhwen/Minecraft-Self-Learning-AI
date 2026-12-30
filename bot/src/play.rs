@@ -274,8 +274,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let tidy = if land.as_ref().is_some_and(|l| l.close(me)) { 1 << 7 | 1 << 10 } else { 0 };
         let can = w.legal() & !tidy & !act::cannot(bot, &w)? & !no & !(((step < uncapped || act::plugged(bot, me)?) as u32) << CAP);
         // 鐵錠夠就先做鐵甲、鐵劍、盾牌和水桶，做好才照 AI 選的玩。有怪物就先不做
-        // 背包快滿就丟垃圾。丟了可能又撿回來，所以隔 20 步才再丟
-        if step >= tidied && w.foes.is_empty() && float.is_none() {
+        // 背包快滿就回家放箱子。沒有家、剛回過家或正在地底挖，才丟垃圾。丟了可能又撿回來，所以隔 20 步才再丟
+        let stash = act::crowded(bot)? && w.ticks >= gemmed && crate::build::door().is_some() && !miner.busy(w.ticks);
+        if stash { back = back.min(w.ticks); }
+        if !stash && step >= tidied && w.foes.is_empty() && float.is_none() {
             let junk = act::tidy(bot, w.dir, me).await?;
             if !junk.is_empty() {
                 println!("        背包快滿了，丟掉 {}", junk.join("、"));

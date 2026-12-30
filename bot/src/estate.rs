@@ -238,10 +238,12 @@ fn walls(t: &Taste, b: &mut Build, (x, y, z): At, w: i32, d: i32, foot: bool) {
 /// 屋裡六個分類箱的位置，從西到東
 pub fn boxes(t: &Taste) -> Vec<At> { (3..9).map(|n| (t.west() + n, 0, NORTH + 1)).collect() }
 
-/// 連上面兩層一起，從下往上，一層六個
-pub fn shelves(t: &Taste) -> Vec<At> { (0..3).flat_map(|h| boxes(t).into_iter().map(move |(x, _, z)| (x, h, z))).collect() }
+/// 疊幾層。最上面那層頂著天花板，箱子會打不開，全部用木桶
+pub const LAYERS: i32 = 4;
+/// 連上面幾層一起，從下往上，一層六個
+pub fn shelves(t: &Taste) -> Vec<At> { (0..LAYERS).flat_map(|h| boxes(t).into_iter().map(move |(x, _, z)| (x, h, z))).collect() }
 /// 第 n 個分類箱用什麼。箱子和木桶交錯放，兩個箱子並排會合成一個大箱子
-fn case(n: usize) -> &'static str { if n % 2 == 0 { "chest facing=south,type=single,waterlogged=false" } else { "barrel facing=south,open=false" } }
+fn case(n: usize) -> &'static str { if n % 2 == 0 && n < 18 { "chest facing=south,type=single,waterlogged=false" } else { "barrel facing=south,open=false" } }
 
 /// 房子的大門，和 p 是不是在屋裡（二樓也算）
 pub fn entry(t: &Taste) -> At { (t.mid() + CORE.0, 0, NORTH + t.deep - 1 + CORE.1) }

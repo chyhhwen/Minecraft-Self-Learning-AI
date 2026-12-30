@@ -26,6 +26,8 @@ pub async fn settle(bot: &Client) -> Try {
     build::inspect(bot).await?;
     // 缺錢的話，挖回來的先賣掉再放箱子
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
+    if let Err(e) = boxes::resort(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        箱子沒分好：{e}"); }
+    if let Err(e) = bale(bot).await { println!("        小麥沒壓好：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
     if let Err(e) = litter(bot).await { println!("        落葉沒丟掉：{e}"); }
     // 背包空出來了才拿得到
@@ -93,6 +95,7 @@ pub async fn settle(bot: &Client) -> Try {
             if !act::has_axe(bot)? && let Err(e) = axe(bot).await { println!("        斧頭沒做成：{e}"); }
             // 不缺吃的時候留兩個小麥餵動物
             let bread = (act::count(bot, &ItemKind::Wheat.into())? - if act::has_food(bot) { 2 } else { 0 }) / 3;
+            let bread = bread.min(LOAVES - act::count(bot, &ItemKind::Bread.into())? - boxes::holds("bread"));
             if bread > 0 { match build::make(bot, "bread", bread).await { Ok(()) => println!("        做好 {bread} 個麵包"), Err(e) => println!("        麵包沒做成：{e}") } }
             if let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
             match crate::nether::tools(bot).await { Ok(did) if did.is_empty() => {} Ok(did) => println!("        做好{}", did.join("、")), Err(e) => println!("        進地獄的工具沒做成：{e}") }
@@ -241,6 +244,30 @@ pub async fn picks(bot: &Client) -> Try {
 const KEPT: i32 = 256;
 /// 新的石鎬能挖幾次
 const FRESH: u32 = 131;
+/// 身上加箱子裡有這麼多麵包就不再做
+const LOAVES: i32 = 192;
+/// 小麥留幾個不壓，做麵包和餵動物用
+const GRAIN: i32 = 256;
+/// 身上有 bag 個小麥、箱子裡有 kept 個、空 room 格：這一輪從箱子拿幾個、壓成幾個乾草塊
+fn bales(bag: i32, kept: i32, room: i32) -> (i32, i32) {
+    let spare = (bag + kept - GRAIN).max(0) / 9 * 9;
+    let take = (spare - bag).min((room - 4).clamp(0, 10) * 64).max(0);
+    (take, spare.min(bag + take) / 9)
+}
+/// 多的小麥壓成乾草塊，9 個變 1 個。真的發生過：大田一直收，七千多個小麥把箱子和背包塞滿，
+/// 背包滿了就不能挖，好幾個小時每趟都做 0 件
+async fn bale(bot: &Client) -> Try {
+    for _ in 0..4 {
+        let bag = act::count(bot, &ItemKind::Wheat.into())?;
+        // 先壓身上的，空出位子才拿箱子裡的
+        let (take, n) = if bag >= 128 { (0, bag / 9) } else { bales(bag, boxes::holds("wheat"), act::room(bot)? as i32) };
+        if n < 7 { break; }
+        if take > 0 { boxes::get(bot, &build::boxes(bot)?.unwrap_or_default(), &[("wheat".to_string(), take)].into()).await?; }
+        go_to(bot, build::table().ok_or("沒有工作台")?).await?;
+        stock::make(bot, "hay_block", n.min(act::count(bot, &ItemKind::Wheat.into())? / 9)).await?;
+    }
+    Ok(())
+}
 /// 從箱子拿材料，做得出來的先做好
 async fn prepare(bot: &Client) -> Try {
     let bag = stock::bag(bot)?;
@@ -439,6 +466,9 @@ mod tests {
         assert_eq!(loads(&lack, &pile(&[("cobblestone", 999), ("sand", 5), ("coal", 64)]), 5), [("cobblestone", 64), ("cobblestone", 64), ("cobblestone", 64), ("cobblestone", 8), ("sand", 5)]);
         assert_eq!(loads(&lack, &pile(&[("cobblestone", 999), ("coal", 2)]), 5), [("cobblestone", 16)]);
         assert!(loads(&lack, &pile(&[("cobblestone", 999)]), 5).is_empty(), "沒有煤");
+        assert_eq!(bales(20, 200, 20), (0, 0), "不多就留著");
+        assert_eq!(bales(0, 7000, 20), (640, 71));
+        assert_eq!(bales(0, 7000, 3), (0, 0), "沒位子就不拿");
         let iron = pile(&[("raw_iron", 39), ("coal", 64)]);
         assert_eq!(loads(&crate::smith::smelts(&iron), &iron, 2), [("raw_iron", 39)], "箱子裡的生鐵也要燒");
         assert!(loads(&pile(&[]), &pile(&[("cobblestone", 999), ("coal", 9)]), 5).is_empty());

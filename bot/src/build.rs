@@ -1147,11 +1147,11 @@ fn patient(s: &mut (usize, usize, u32), done: usize, short: usize, arrived: bool
 }
 /// 整地最少剩過幾格，和回家幾趟都沒有變少
 static TIRED: Mutex<(usize, u32)> = Mutex::new((usize::MAX, 0));
-/// 剩沒幾格、回家三趟都沒有變少，就先往下蓋，以後每次回家還是會再試。
+/// 剩沒幾格、回家三趟都沒有變少，就先往下蓋，剩得多一點的等八趟，以後每次回家還是會再試。
 /// 真的發生過：剩 9 格弄不掉，比 8 格多一格，三個小時都沒有蓋新的
 fn weary(s: &mut (usize, u32), left: usize, arrived: bool) -> bool {
-    *s = if left < s.0 || left > 64 { (left, 1) } else { (s.0, s.1 + arrived as u32) };
-    left <= 64 && s.1 >= 3
+    *s = if left < s.0 || left > 256 { (left, 1) } else { (s.0, s.1 + arrived as u32) };
+    left <= 64 && s.1 >= 3 || left <= 256 && s.1 >= 8
 }
 /// 不知道去哪裡拿原料的，缺了也算蓋好，有了再補
 fn rare(k: &str) -> bool { !crate::stock::common(k) }
@@ -1503,6 +1503,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let (t, fenced) = (Taste::new(site.seed, site.east), !site.razing() && !posterns().is_empty());
     let (mut bad, mut fails): (HashSet<(Perch, BlockPos)>, HashMap<BlockPos, i32>) = Default::default();
     let (mut did, mut open, mut moves, mut cuts) = (0, false, 0, 0);
+    let mut dumped = false; // 這趟蓋東西的時候，回家放過箱子了嗎，沒清出位子的話不再試
     // 現在放不到、先跳過的。有進展以後再回頭試
     let (mut later, mut since): (HashSet<BlockPos>, i32) = (HashSet::new(), 0);
     let broken = cells(HURT).unwrap_or_default();
@@ -1520,14 +1521,22 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         // 沒有材料的先跳過，試了好幾次都不行的也跳過
         let own: HashSet<String> = { let mut all = HashSet::new(); for w in plan.values().map(|w| w.as_str()).chain(["dirt"]) { let k = kind(w).to_string(); if !all.contains(&k) && let Some(i) = item(w) && have(bot, i)? > 0 { all.insert(k); } } all };
         let rubble = RUBBLE.iter().any(|&i| have(bot, i).is_ok_and(|n| n > 0));
-        // 拆房子和挖土的時候背包很快就滿，先丟掉用不到的，還是滿的就回去放
+        // 拆房子和挖土的時候背包很快就滿，先回家放箱子，放不下才丟掉用不到的
         let mut stuffed = false;
         if site.flat && act::room(bot)? < 2 {
+            if !dumped && act::menace(bot, act::WARY)?.is_empty() && crate::home::warp(bot).await? {
+                dumped = true;
+                // 備好的材料要留著，所以用 store，不用 lighten
+                println!("        背包快滿了，先放箱子");
+                if let Err(e) = crate::boxes::store(bot, &boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+                bad.clear();
+                continue;
+            }
             let junk = act::tidy(bot, 0, me).await?;
             if !junk.is_empty() { println!("        背包快滿了，丟掉 {}", junk.join("、")); }
             // 滿了就先不拆，只放。真的發生過：帶滿建材回來，因為背包滿了，連續 6 趟一塊都沒放
             stuffed = act::full(bot)?;
-        }
+        } else if act::room(bot)? >= 8 { dumped = false; }
         // 門底下和裡外的洞不用等湊滿一批，有土就先填，不然過不去
         let step = |p: BlockPos| p.y == from.y - 1 && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| posts.contains(&(p + BlockPos::new(x, 1, z))));
         let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
@@ -1735,10 +1744,11 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     }
 }
 
-/// 拆下來掉在旁邊的材料撿起來，最多撿 5 秒。土要拿去填洞的時候才撿，石頭不特地撿
+/// 拆下來掉在旁邊的東西撿起來，最多撿 5 秒。背包還空就什麼都撿，不浪費；快滿了只撿蓋東西的材料，土要拿去填洞的時候才撿
 async fn salvage(bot: &Client, fence: &Fence, soil: bool) -> Try {
     use azalea::{ecs::query::With, entity::metadata::{Item, ItemItem}};
-    let good = |k: ItemKind| { let k = k.to_str(); soil && k == "minecraft:dirt" || ["_log", "_planks", "_stairs", "_slab", "_fence", "_fence_gate", "_door", "_wool", "bookshelf", "book", "ladder", "torch", "barrel", "chest", "enchanting_table", "hay_block"].iter().any(|e| k.ends_with(e)) };
+    let roomy = act::room(bot)? >= 6;
+    let good = |k: ItemKind| { let k = k.to_str(); roomy || soil && k == "minecraft:dirt" || ["_log", "_planks", "_stairs", "_slab", "_fence", "_fence_gate", "_door", "_wool", "bookshelf", "book", "ladder", "torch", "barrel", "chest", "enchanting_table", "hay_block"].iter().any(|e| k.ends_with(e)) };
     for _ in 0..100 {
         let me = bot.position()?;
         let any = see::near::<With<Item>>(bot)?.into_iter().any(|e| e.get_component::<ItemItem>().is_some_and(|i| good(i.0.kind())) && e.position().is_ok_and(|p| p.distance_to(me) < 6.));
@@ -2411,6 +2421,8 @@ mod tests {
         let mut s = (usize::MAX, 0);
         assert_eq!([9, 9, 9, 9].map(|n| weary(&mut s, n, true)), [false, false, true, true]);
         assert!(!weary(&mut s, 4, true) && !weary(&mut s, 4, false) && !weary(&mut s, 400, true) && !weary(&mut s, 400, true) && !weary(&mut s, 400, true), "有變少就再等，還很多就一直整");
+        let mut s = (usize::MAX, 0);
+        assert_eq!((0..9).filter(|_| weary(&mut s, 65, true)).count(), 2, "多一格也不會永遠等");
     }
     #[test]
     fn floating_leaves_are_not_ground() {

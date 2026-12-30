@@ -1,6 +1,6 @@
 //! 新家的分類箱：一個箱子放一類，滿了放上面那層，再滿就放雜物箱
 use crate::{act, build, go, home, mood::{self, Mood}, see};
-use azalea::{BlockPos, prelude::*, registry::builtin::ItemKind};
+use azalea::{BlockPos, physics::collision::BlockWithShape, prelude::*, registry::builtin::ItemKind};
 use std::error::Error;
 
 type Try<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -30,10 +30,55 @@ fn carry(k: ItemKind) -> usize {
 }
 
 /// 往上疊幾層。第 n 層的箱子編號要加 n × 6
-const LAYERS: usize = 3;
+const LAYERS: usize = crate::estate::LAYERS as usize;
 const ALL: usize = KINDS.len() * LAYERS;
 /// 這一類的箱子是哪幾個，從下往上
 fn column(n: usize) -> impl Iterator<Item = usize> { (0..LAYERS).map(move |l| n + l * KINDS.len()) }
+/// 照紀錄，第 n 個箱子用掉幾格。工具一格只能放一個，所以是最少
+fn used(n: usize) -> i32 { std::fs::read_to_string(file(n)).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')?.0.parse::<i32>().ok()).map(|n| (n + 63) / 64).sum() }
+/// 第 b 個箱子照紀錄是放哪一類的。一個箱子只放一類：平常是自己那一排的，
+/// 上面幾層的空箱子可以給滿了的那一類用，裡面全是那一類就算那一類的
+fn owner(b: usize, there: &str) -> usize {
+    let own = b % KINDS.len();
+    let all: Vec<Option<usize>> = there.lines().filter_map(|l| l.split_once(' ')).map(|a| a.1.parse().ok().map(sort)).collect();
+    match all.first() { Some(&Some(k)) if b >= KINDS.len() && all.iter().all(|a| *a == Some(k)) => k, _ => own }
+}
+fn there(b: usize) -> String { std::fs::read_to_string(file(b)).unwrap_or_default() }
+/// 第 n 類可以放哪幾個：先放自己的，都滿了才認領上面幾層全空的箱子
+fn homes(n: usize, there: impl Fn(usize) -> String) -> Vec<usize> {
+    let (mine, rest): (Vec<usize>, Vec<usize>) = (0..ALL).partition(|&b| owner(b, &there(b)) == n);
+    mine.into_iter().chain(rest.into_iter().rev().filter(|&b| b >= KINDS.len() && there(b).trim().is_empty())).collect()
+}
+/// 把放錯類的搬回自己的箱子。那一類還有位子才搬，不然會一直搬來搬去
+pub async fn resort(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    let mut room = act::room(bot)?.saturating_sub(6);
+    let fits = |k: usize| homes(k, there).into_iter().any(|b| all.get(b).is_some_and(|p| p.is_some()) && used(b) < 27);
+    for b in 0..ALL {
+        let Some(at) = all.get(b).copied().flatten() else { continue };
+        let (now, own) = (there(b), owner(b, &there(b)));
+        let wrong = |k: ItemKind| sort(k) != own && fits(sort(k));
+        if room == 0 { break; }
+        if !now.lines().filter_map(|l| l.split_once(' ')?.1.parse().ok()).any(wrong) { continue; }
+        let chest = open(bot, at).await?;
+        let menu = chest.menu()?;
+        let size = menu.slots().len() - 36;
+        let mut n = 0;
+        for i in 0..size {
+            // 有自己名字的是伺服器的特殊東西，外觀看不出是哪一類，不動
+            if n >= room || !menu.slot(i).is_some_and(|s| s.is_present() && crate::menu::title(s).is_none() && wrong(s.kind())) { continue; }
+            chest.shift_click(i);
+            n += 1;
+            bot.wait_ticks(3).await;
+        }
+        bot.wait_ticks(10).await;
+        crate::trial::save(file(b), home::listed(&chest.menu()?.slots()[..size]))?;
+        chest.close();
+        bot.wait_ticks(10).await;
+        room -= n;
+        println!("        {}箱裡放錯類的拿出 {n} 格，等一下放回自己的箱子", KINDS[own]);
+    }
+    Ok(())
+}
 fn file(n: usize) -> String { format!("{}/../runs/box{n}.txt", env!("CARGO_MANIFEST_DIR")) }
 
 /// 照上次的紀錄，箱子裡有幾個這種東西
@@ -50,7 +95,8 @@ pub fn all() -> std::collections::BTreeMap<String, i32> {
 
 /// 走到第 n 個箱子前面打開
 async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::ContainerHandle> {
-    let front = at.south(1);
+    // 上面幾層的，也是站在地板上開
+    let front = { let world = bot.world()?; let world = world.read(); (0..LAYERS as i32).map(|n| at.south(1).down(n)).find(|p| world.get_block_state(p.down(1)).is_some_and(|s| !s.is_collision_shape_empty())).unwrap_or(at.south(1)) };
     build::cross(bot, front).await?;
     if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
     act::unbox(bot, at).await
@@ -90,7 +136,7 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
     for n in 0..KINDS.len() {
         let mut mine: Vec<usize> = spare.iter().filter(|a| a.1 == n).map(|a| a.0).collect();
         if n == KINDS.len() - 1 { mine.append(&mut left); }
-        for b in column(n) {
+        for b in homes(n, there) {
         if mine.is_empty() { break; }
         let Some(at) = all.get(b).copied().flatten() else { continue };
         let chest = open(bot, at).await?;
@@ -126,11 +172,15 @@ pub async fn some(bot: &Client, all: &[Option<BlockPos>], what: &str, mut most: 
     let k: ItemKind = what.parse().map_err(|_| format!("沒有 {what} 這種東西"))?;
     let mut order: Vec<usize> = column(sort(k)).collect();
     if sort(k) != KINDS.len() - 1 { order.extend(column(KINDS.len() - 1)); }
-    for n in order {
+    // 滿的時候會認領別排的空箱子
+    let far = order.len();
+    order.extend((0..ALL).filter(|n| !order.contains(n)).collect::<Vec<_>>());
+    for (i, n) in order.into_iter().enumerate() {
         if most == 0 { break; }
         let Some(at) = all.get(n).copied().flatten() else { continue };
         // 上面幾層照紀錄沒有的話就不開了
-        if n >= KINDS.len() && std::fs::read_to_string(file(n)).is_ok_and(|s| !s.lines().any(|l| l.split_once(' ').is_some_and(|a| a.1 == what))) { continue; }
+        if i >= far && !std::path::Path::new(&file(n)).exists() { continue; }
+        if (n >= KINDS.len() || i >= far) && std::fs::read_to_string(file(n)).is_ok_and(|s| !s.lines().any(|l| l.split_once(' ').is_some_and(|a| a.1 == what))) { continue; }
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
@@ -173,6 +223,18 @@ pub async fn get(bot: &Client, all: &[Option<BlockPos>], want: &crate::stock::Pi
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 一個箱子只放一類：自己的先放，再認領全空的，別類有東西的不碰
+    #[test]
+    fn keeps_one_kind_in_each_box() {
+        let there = |b: usize| match b { 3 | 9 => "1700 wheat", 17 => "33 oak_sapling\n1664 wheat", 11 => "44 crafting_table\n896 wheat", 0 => "39 raw_iron", 1 | 7 => "1600 cobblestone", _ => "" }.to_string();
+        assert_eq!(owner(17, &there(17)), 3, "全是吃的和種子，就算那一類的");
+        assert_eq!(owner(11, &there(11)), 5, "混著放的還是雜物箱");
+        assert_eq!(owner(5, "384 wheat"), 5, "最下面一層不換類");
+        let food = homes(3, there);
+        assert!(food.starts_with(&[3, 9, 15, 17, 21]) && food[5] == 23, "{food:?}");
+        assert!([0, 1, 2, 4, 5, 7, 11].iter().all(|b| !food.contains(b)), "別類的和最下面一層的不放：{food:?}");
+        assert!(!homes(5, there).contains(&17));
+    }
     /// 2026-12-28 她真的背包：只留要用的，至少空 10 格
     #[test]
     fn leaves_room_for_the_stone() {
