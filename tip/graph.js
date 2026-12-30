@@ -113,8 +113,8 @@ for (const x of files) {
     const def = x.code.slice(Math.max(0, m.index - 8), m.index); if (/(struct|enum|trait|impl)\s+$/.test(def) || /^\s*use /.test(x.code.slice(x.code.lastIndexOf('\n', m.index) + 1, m.index))) continue;
     link(who(m.index), t, nodes.get(t).kind === 'fn' ? 'calls' : 'uses', 'found');
   }
-  // 物件的方法：不知道物件是什麼型別。只有一個同名的，而且這個檔提過那個型別才連，算推測
-  for (const m of x.code.matchAll(/\.(\w+)\s*\(/g)) { const c = (method.get(m[1]) ?? []).filter(f => f.dir === x.dir || f.dir === 'src'); if (c.length === 1 && new RegExp('\\b' + c[0].own + '\\b').test(x.code)) link(who(m.index), c[0].id, 'calls', 'guess', '只有一個叫這個名字的方法'); }
+  // 物件的方法：不知道物件是什麼型別。變數名字就是型別的小寫（ledger 是 Ledger）就連那個；不然只有一個同名的，而且這個檔提過那個型別才連，算推測
+  for (const m of x.code.matchAll(/(?:\b(\w+))?\.(\w+)\s*\(/g)) { const all = (method.get(m[2]) ?? []).filter(f => f.dir === x.dir || f.dir === 'src'), named = all.filter(f => f.own.toLowerCase() === m[1]), c = named.length === 1 ? named : all; if (c.length === 1 && new RegExp('\\b' + c[0].own + '\\b').test(x.code)) link(who(m.index), c[0].id, 'calls', 'guess', named.length === 1 ? '變數名字就是那個型別' : '只有一個叫這個名字的方法'); }
 }
 
 // ---------- 文件：每一節一個點
@@ -265,3 +265,12 @@ const slim = { g: graph.groups, n: stamp.map(n => ({ i: n.id, k: n.kind, t: n.na
 const at = new Map(stamp.map((n, i) => [n.id, i])); slim.e = edges.filter(e => e.kind !== 'has').map(e => [at.get(e.from), at.get(e.to), e.how === 'found' ? 0 : 1, e.why ?? 0]);
 fs.writeFileSync(path.join(root, 'docs/graph-data.js'), `GRAPH(${JSON.stringify(slim)})\n`);
 console.log(`檔 ${files.length}、函式 ${count('fn')}、型別 ${count('type')}、文件 ${count('part')} 節、找到 ${found}、推測 ${guess}、群 ${groups.length}、沒人用 ${lonely.length}`);
+
+// 重播頁的「目前進度」：從 plan.md 的階段表和「正在做」「最近完成」產生，所以只要改 plan.md
+{
+  const plan = fs.readFileSync(path.join(__dirname, 'plan.md'), 'utf8').replaceAll('\r', ''), plain = s => s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, '');
+  const list = name => [...(plan.split(name + '：\n')[1] ?? '').trimStart().split('\n\n')[0].matchAll(/^- (?:\*\*(.+?)\*\*：)?(.+)$/gm)].map(m => [plain(m[1] ?? ''), plain(m[2])]);
+  const steps = [...plan.matchAll(/^\| (\d+)\. (.+?) \| (.+?) \|$/gm)].map(m => [plain(m[2]), plain(m[3])]);
+  if (!steps.length || !list('正在做').length || !list('最近完成').length) throw new Error('plan.md 的進度讀不出來');
+  fs.writeFileSync(path.join(__dirname, '../docs/progress.js'), 'window.PROGRESS=' + JSON.stringify({ steps, doing: list('正在做'), done: list('最近完成') }) + '\n');
+}

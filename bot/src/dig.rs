@@ -136,7 +136,7 @@ impl Trip {
         more
     }
     async fn leg(&mut self, bot: &Client, fence: &Fence, want: i32) -> Try<bool> {
-        self.coins = crate::coin::short().is_some();
+        self.coins = crate::coin::saving();
         let what = self.rock.unwrap_or(ItemKind::Obsidian);
         let have = || act::count(bot, &vec![what].into());
         let (me, had) = (see::block_at(bot.position()?), have()?);

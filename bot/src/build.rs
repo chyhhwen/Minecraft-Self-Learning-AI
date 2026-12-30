@@ -899,15 +899,25 @@ pub fn bays(bot: &Client) -> Try<Vec<BlockPos>> {
     for (x, y, z) in all { let p = site.from + BlockPos::new(x, y, z); if act::block(bot, p)?.is_air() { open.push(p); } }
     Ok(open)
 }
-/// 站在前面放一個箱子。要蹲著，不然會跟旁邊的合成大箱子；正面要朝著房間
+/// 站在前面放一個箱子。後面沒有牆的話，要點底下箱子的頂面，站在地上看不到，就墊高一格再放
 pub async fn rack(bot: &Client, p: BlockPos) -> Try {
+    let did = shelve(bot, p).await;
+    if !did.as_ref().is_err_and(|e| e.to_string() == NOSPOT) { return did; }
+    act::up(bot).await?;
+    let did = shelve(bot, p).await;
+    act::down(bot).await?;
+    did
+}
+const NOSPOT: &str = "這裡放不到箱子";
+/// 要蹲著，不然會跟旁邊的合成大箱子；正面要朝著房間
+async fn shelve(bot: &Client, p: BlockPos) -> Try {
     bot.hold(ItemKind::Chest)?;
     bot.set_crouching(true);
     let did = async {
         bot.wait_ticks(4).await;
         let eye = bot.eye_position()?;
         let reach = bot.attributes()?.block_interaction_range.calculate();
-        let (wall, point) = { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach, p, estate::CASE) }.ok_or("這裡放不到箱子")?;
+        let (wall, point) = { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach, p, estate::CASE) }.ok_or(NOSPOT)?;
         act::face(bot, point).await?;
         bot.block_interact(wall);
         for _ in 0..12 { bot.wait_ticks(1).await; if BlockKind::from(act::block(bot, p)?) == BlockKind::Chest { return Ok(()); } }

@@ -86,10 +86,15 @@ pub async fn resort(bot: &Client, all: &[Option<BlockPos>]) -> Try {
 }
 /// 木桶和放歪的箱子搬空了才拆，拆完馬上放新的，位子才不會越來越少。搬不空就留著，下次回家再搬
 pub async fn swap(bot: &Client) -> Try {
+    // 這次上線試過不行的，不再每次回家都跑一趟
+    static GIVEN: std::sync::Mutex<Vec<BlockPos>> = std::sync::Mutex::new(vec![]);
+    let fresh = |p: &BlockPos| !GIVEN.lock().unwrap().contains(p);
     let mut old = build::relics(bot)?;
+    old.retain(|a| fresh(&a.1));
     // 主屋的換完才換別的地方的，一趟最多 4 個
-    if old.is_empty() { old = build::casks(bot)?; old.truncate(4); }
-    let gaps = build::bays(bot)?;
+    if old.is_empty() { old = build::casks(bot)?; old.retain(|a| fresh(&a.1)); old.truncate(4); }
+    let mut gaps = build::bays(bot)?;
+    gaps.retain(fresh);
     if old.is_empty() && gaps.is_empty() { return Ok(()); }
     mood::topic("換箱子", 0);
     let need = gaps.len() + old.iter().filter(|a| a.0 < ALL || a.0 >= 100).count();
@@ -99,7 +104,7 @@ pub async fn swap(bot: &Client) -> Try {
         let p = at.south(1);
         if matches!(BlockKind::from(act::block(bot, p)?), BlockKind::Dirt | BlockKind::GrassBlock | BlockKind::Cobblestone) { front(bot, at).await?; act::break_block(bot, p).await?; bot.wait_ticks(10).await; }
     }
-    for p in gaps { if let Err(e) = rack(bot, p).await { println!("        {} {} {} 沒放上箱子：{e}", p.x, p.y, p.z); } }
+    for p in gaps { if let Err(e) = rack(bot, p).await { GIVEN.lock().unwrap().push(p); println!("        {} {} {} 沒放上箱子：{e}", p.x, p.y, p.z); } }
     lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
     let mut gone = 0;
     'next: for &(n, at) in &old {
@@ -107,7 +112,7 @@ pub async fn swap(bot: &Client) -> Try {
         loop {
             let room = act::room(bot)?.saturating_sub(2);
             if room == 0 { println!("        背包沒位子，箱子下次再換"); break 'next; }
-            let chest = match open(bot, at).await { Ok(c) => c, Err(e) => { println!("        {} {} {} 的舊箱子打不開：{e}", at.x, at.y, at.z); continue 'next; } };
+            let chest = match open(bot, at).await { Ok(c) => c, Err(e) => { GIVEN.lock().unwrap().push(at); println!("        {} {} {} 的舊箱子打不開：{e}", at.x, at.y, at.z); continue 'next; } };
             let menu = chest.menu()?;
             let size = menu.slots().len() - 36;
             let full: Vec<usize> = (0..size).filter(|&i| menu.slot(i).is_some_and(|s| s.is_present())).collect();
@@ -148,7 +153,7 @@ pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         for i in 0..size {
             let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
             let Some(title) = crate::menu::title(s) else { continue };
-            if act::prized(bot, s)? && act::room(bot)? > 0 { println!("        從箱子拿出 {title}"); chest.shift_click(i); bot.wait_ticks(5).await; } else { SEEN.lock().unwrap().push(title); }
+            if act::prized(bot, s, true)? && act::room(bot)? > 0 { println!("        從箱子拿出 {title}"); chest.shift_click(i); bot.wait_ticks(5).await; } else { SEEN.lock().unwrap().push(title); }
         }
         bot.wait_ticks(10).await;
         crate::trial::save(file(b), home::listed(&chest.menu()?.slots()[..size]))?;
@@ -173,8 +178,19 @@ pub fn all() -> std::collections::BTreeMap<String, i32> {
     all
 }
 
-/// 走到箱子前面。上面幾層的，也是站在地板上
+/// 走到箱子前面。上面幾層的，也是站在地板上。南邊走不到就換別邊
 async fn front(bot: &Client, at: BlockPos) -> Try {
+    let Err(e) = south(bot, at).await else { return Ok(()) };
+    let sides: Vec<BlockPos> = {
+        let world = bot.world()?;
+        let world = world.read();
+        let open = |p: BlockPos| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_empty());
+        [at.north(1), at.east(1), at.west(1)].into_iter().flat_map(|p| (0..LAYERS as i32).map(move |n| p.down(n))).filter(|&p| open(p) && open(p.up(1)) && !open(p.down(1))).collect()
+    };
+    for p in sides { if go::travel(bot, p, true).await.is_ok() { return Ok(()); } }
+    Err(e)
+}
+async fn south(bot: &Client, at: BlockPos) -> Try {
     let front = { let world = bot.world()?; let world = world.read(); (0..LAYERS as i32).map(|n| at.south(1).down(n)).find(|p| world.get_block_state(p.down(1)).is_some_and(|s| !s.is_collision_shape_empty())).unwrap_or(at.south(1)) };
     build::cross(bot, front).await?;
     if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
@@ -191,7 +207,7 @@ pub async fn store(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     mood::topic("整理箱子", 0);
     let need = build::missing(bot);
     // 蓋房子要的多留一點，但不能塞滿背包。真的發生過：橡木佔了 9 格，做好的鑽石鎬沒地方放
-    put(bot, all, |k| if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) }).await
+    put(bot, all, |k| if need.contains(&name(k)) { carry(k).max(4) } else { carry(k) }, &[]).await
 }
 /// 去地底挖石頭要帶的，每種留幾格。鐵錠和鑽石少了會以為裝備沒做齊，所以也帶著
 /// 水桶也算裝備。真的發生過：清背包把空水桶收走，接著說裝備沒齊，莊園又拆不了
@@ -202,17 +218,25 @@ fn needed(k: ItemKind) -> usize {
     (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "chest", "stick", "golden_apple", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
 }
 /// 只留去地底挖石頭要用的，其他全部分類放好。真的發生過：36 格每種留一格就滿了，挖到 y 42 就回來
-pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed).await }
+pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed, &[]).await }
+/// 出門只帶最強的兩把武器，沒穿的護甲都放進箱子
+pub async fn disarm(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    let extra = act::spares(bot)?;
+    if extra.is_empty() { return Ok(()); }
+    println!("        多的裝備 {} 件放箱子", extra.len());
+    put(bot, all, |_| usize::MAX, &extra).await
+}
 /// 只把這幾種全部放進箱子，其他的照樣帶著
-pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> Try { put(bot, all, |k| if what.contains(&k) { 0 } else { usize::MAX }).await }
-/// 每種東西前 keep 格留在身上，多的分類放好
-async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> usize) -> Try {
+pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> Try { put(bot, all, |k| if what.contains(&k) { 0 } else { usize::MAX }, &[]).await }
+/// 每種東西前 keep 格留在身上，多的分類放好。extra 那幾格一定要放
+async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> usize, extra: &[usize]) -> Try {
     let (mut seen, mut spare) = (std::collections::HashMap::<ItemKind, usize>::new(), vec![]);
     let menu = bot.menu()?;
     for i in menu.player_slots_range() {
         let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
         let k = s.kind();
-        if act::prized(bot, s)? { continue; }
+        if extra.contains(&i) { spare.push((i - menu.player_slots_range().start(), sort(k))); continue; }
+        if act::prized(bot, s, false)? { continue; }
         let n = seen.entry(k).or_default();
         *n += 1;
         if *n > keep(k) { spare.push((i - menu.player_slots_range().start(), sort(k))); }

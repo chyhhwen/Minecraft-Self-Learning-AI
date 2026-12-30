@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 60 個程式檔、1548 個函式、95 個型別、66 節文件。測試不算。
-- 4,646 條找到的關係（程式或文件裡真的寫著），434 條推測的（用名字或用字猜的，可能錯）。
+- 60 個程式檔、1571 個函式、95 個型別、66 節文件。測試不算。
+- 4,704 條找到的關係（程式或文件裡真的寫著），474 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -11,7 +11,7 @@
 
 | 檔案 | 連到幾個檔 | 做什麼 |
 |---|--:|---|
-| `act` | 41 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
+| `act` | 42 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
 | `see` | 41 | 把真的方塊分成迷你世界的種類 |
 | `build` | 33 | 量地、整地、照設計圖蓋、驗收 |
 | `trial` | 32 | 在本機測試伺服器上自己試 22 項 |
@@ -30,9 +30,9 @@
 | `trial::save` | 17 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
 | `act::face` | 14 | （沒寫說明） |
 | `act::aim` | 14 | 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面 |
+| `boxes::holds` | 13 | 照上次的紀錄，箱子裡有幾個這種東西 |
 | `build::door` | 13 | 主屋蓋好了的話，大門在哪裡 |
 | `see::solid` | 12 | 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好 |
-| `boxes::holds` | 12 | 照上次的紀錄，箱子裡有幾個這種東西 |
 | `menu::title` | 12 | 外掛給的東西叫什麼，普通的東西沒有 |
 
 ## 分成幾群
@@ -42,11 +42,11 @@
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
 - **act、home、brawl**：`act`、`home`、`brawl`、`soil`、`enchant`、`fell`、`light`、`grove`、`grave`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`dragon`、`potion`、`will`、`bow`
+- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`coin`、`smith`、`talk`、`words`
 - **nether、go、dig**：`nether`、`go`、`dig`、`magic`、`hunt`、`reclaim`、`swim`
-- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`talk`、`words`
-- **build、coin、trace**：`build`、`coin`、`trace`、`claim`、`estate`
+- **web、trace、main**：`web`、`trace`、`main`、`again`、`pack`
 - **see、farm、ranch**：`see`、`farm`、`ranch`、`forage`
-- **web、main、again**：`web`、`main`、`again`、`pack`
+- **build、claim、estate**：`build`、`claim`、`estate`
 - **menu、points**：`menu`、`points`
 - **單獨的檔案**：`lib`、`scenes`
 
@@ -68,9 +68,9 @@
 兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 59 對。
 
 - `act` 和 `see`：64 條
-- `act` 和 `build`：52 條
-- `farm` 和 `see`：48 條
-- `go` 和 `see`：46 條
+- `act` 和 `build`：54 條
+- `go` 和 `see`：51 條
+- `farm` 和 `see`：50 條
 - `act` 和 `nether`：39 條
 - `build` 和 `manor`：37 條
 
@@ -88,15 +88,15 @@
 - 進地獄的準備：`nether`、`dig`
 - 地獄和終界：`blaze`、`hell`
 - 種田：`farm`
-- 帝國：`build`、`coin`、`estate`
+- 帝國：`build`、`coin`、`act`
 - OS 和心情：`mood`、`talk`
 - 還做不到的事：`pack`
 
 ## 可以問的問題
 
-1. 為什麼 `act` 連到 41 個檔？要不要拆開？
+1. 為什麼 `act` 連到 42 個檔？要不要拆開？
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `brawl::track` 為什麼要用 `words::beast`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 157 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 140 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`bow`、`boxes`、`claim`、`dragon` 對不到規則的哪一節，規則漏寫了嗎？

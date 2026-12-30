@@ -116,8 +116,8 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     }).to_string())
 }
 
-/// 背包的一格：是什麼、幾個、還能用幾次、新的能用幾次
-fn stack(i: &ItemStack) -> Value {
+/// 背包的一格：是什麼、幾個、還能用幾次、新的能用幾次、附魔、加成、伺服器寫的說明
+pub fn stack(i: &ItemStack) -> Value {
     if i.is_empty() { return Value::Null; }
     let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
     let mut all = looks(i);
@@ -125,6 +125,8 @@ fn stack(i: &ItemStack) -> Value {
     all["n"] = json!(i.count());
     all["left"] = json!(most - i.get_component::<Damage>().map_or(0, |d| d.amount));
     all["most"] = json!(most);
+    // 沒有的不寫，每 0.1 秒送一次才不會太大
+    for (k, v) in [("ench", json!(crate::act::enchants(i))), ("plus", json!(crate::act::pluses(i))), ("lore", json!(crate::menu::lore(i)))] { if v.as_array().is_some_and(|a| !a.is_empty()) { all[k] = v; } }
     all
 }
 /// 長什麼樣子：伺服器材質包靠這些挑外形。跟平常一樣的不寫

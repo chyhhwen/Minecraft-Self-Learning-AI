@@ -1,4 +1,5 @@
 //! 金幣：畫領地不夠付的時候，差多少就是她的目標。賺錢的辦法是到地底挖花崗岩和閃長岩，回家用 /ds shop 賣給系統商店。多的小麥和乾草塊也賣，不管缺不缺錢。
+//! 沒有要買地的時候也一直存，目標是神話套裝，存夠了就買，見 outfit。看過的價錢記在 runs/prices.txt，賣了什麼記在 runs/earned.txt。
 //! 要用多少記在 runs/coins.txt。鑽石、鐵錠、黑曜石和蓋房子用得到的石頭不賣。
 use crate::{act::{self, Try}, boxes, build, menu::{lore, title}};
 use azalea::{prelude::*, registry::{builtin::{BlockKind, ItemKind}, item::ItemStack}};
@@ -17,12 +18,16 @@ const LOT: i32 = 16;
 const SHOP: &str = "底下世界方塊商店";
 /// 收農作物的那一館
 const FARM: &str = "農場品商店";
-/// 種多了的：連箱子裡的留幾個、一批最多賣幾個。小麥做麵包和餵動物，乾草塊蓋房子只要十幾塊。
+/// 多出來的：在哪一館賣、連箱子裡的留幾個、一批最多賣幾個。安山岩留一些給蓋房子和填洞。小麥做麵包和餵動物，乾草塊蓋房子只要十幾塊。
 /// 乾草塊一塊抵九個小麥，一批少賣一點，價錢才不會一下跌太多
-const CROPS: [(ItemKind, i32, i32); 2] = [(ItemKind::Wheat, 256, 64), (ItemKind::HayBlock, 64, 16)];
+const CROPS: [(ItemKind, &str, i32, i32); 3] = [(ItemKind::Wheat, FARM, 256, 64), (ItemKind::HayBlock, FARM, 64, 16), (ItemKind::Andesite, SHOP, 192, 64)];
+/// 不急著用錢的時候，比平常低這麼多成就先不賣
+const CALM: f64 = -20.;
 /// 看過價錢太低或沒賣成，隔這麼久才再去看
 const AGAIN: std::time::Duration = std::time::Duration::from_secs(1800);
-static SEEN: Mutex<[Option<std::time::Instant>; 2]> = Mutex::new([None; 2]);
+static SEEN: Mutex<[Option<std::time::Instant>; CROPS.len()]> = Mutex::new([None; CROPS.len()]);
+/// 花崗岩和閃長岩上次沒賣完是什麼時候。急著用錢的話不等
+static STONE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// 身上有幾個金幣，伺服器一直寫在玩家名單的畫面上
 static HAVE: Mutex<Option<f64>> = Mutex::new(None);
@@ -42,10 +47,84 @@ pub fn have() -> Option<f64> { *HAVE.lock().unwrap() }
 /// 還差多少，不缺就是 None
 fn gap(have: Option<f64>, need: f64) -> Option<f64> { Some(need - have?).filter(|&n| n > 0.) }
 pub fn short() -> Option<f64> { gap(have(), *need().lock().unwrap()) }
-/// 給畫面看：有多少、要多少
-pub fn goal() -> (Option<f64>, f64) { (have(), *need().lock().unwrap()) }
-/// 現在缺錢，而且這種石頭可以賣
-pub fn prey(k: BlockKind) -> bool { matches!(k, BlockKind::Granite | BlockKind::Diorite) && short().is_some() }
+/// 給畫面看：有多少、要多少。沒有要買地的話就是在存套裝
+pub fn goal() -> (Option<f64>, f64) { let n = *need().lock().unwrap(); (have(), if n > 0. { n } else { rest(&bought()) }) }
+/// 不管缺不缺錢都要存，看得到餘額就算。急不急看 short
+pub fn saving() -> bool { have().is_some() }
+/// 這種石頭可以賣
+pub fn prey(k: BlockKind) -> bool { matches!(k, BlockKind::Granite | BlockKind::Diorite) && saving() }
+
+/// 存錢要買的神話套裝，四件一起買：只買一兩件沒什麼用。名字和價錢（金幣）
+const SUIT: [(&str, f64); 4] = [("無極星神鎧頭盔", 39_600.), ("無極星神鎧胸甲", 57_200.), ("無極星神鎧護腿", 48_400.), ("無極星神鎧戰靴", 35_200.)];
+/// 買過的寫在這裡。就算後來掉了也不自己再買一次
+const PAID: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/suit.txt");
+fn bought() -> Vec<String> { std::fs::read_to_string(PAID).map_or(vec![], |s| s.lines().map(|l| l.trim().to_string()).collect()) }
+/// 剩下幾件總共多少錢
+fn rest(paid: &[String]) -> f64 { SUIT.iter().filter(|a| !paid.iter().any(|p| p == a.0)).map(|a| a.1).sum() }
+/// 「▸ 售價：39,600 金幣」
+fn tag(lines: &[String]) -> Option<f64> { lines.iter().find_map(|l| l.split_once("售價：")?.1.replace(',', "").split_whitespace().next()?.parse().ok()) }
+/// 站在家裡：錢夠買剩下的全部才買。每一件都看清楚名字和價錢才點，因為點下去就是買
+pub async fn outfit(bot: &Client) -> Try {
+    let cost = rest(&bought());
+    if cost == 0. || short().is_some() || have().is_none_or(|n| n < cost + 1.) || act::room(bot)? < SUIT.len() + 1 { return Ok(()); }
+    println!("        錢夠了，去買神話套裝，{cost:.0} 金幣");
+    for (name, price) in SUIT {
+        if bought().iter().any(|p| p == name) { continue; }
+        let did = buy(bot, name, price).await;
+        shut(bot).await;
+        did?;
+        crate::trace::mark(&format!("買了{name}，{price:.0} 金幣"));
+    }
+    Ok(())
+}
+async fn buy(bot: &Client, name: &str, price: f64) -> Try {
+    shut(bot).await;
+    bot.chat("/rpgshop");
+    let n = slot(bot, |i| says(i, "聖殿鍛甲大師")).await?;
+    bot.get_container()?.left_click(n);
+    let owns = || -> azalea::Result<usize> { Ok(bot.query_self::<&azalea::entity::inventory::Inventory, _>(|i| i.inventory_menu.slots().iter().filter(|i| title(i).is_some_and(|t| t.contains(name))).count())?) };
+    let had = owns()?;
+    for _ in 0..12 {
+        // 換頁要等，每一頁都有回去的那一格
+        slot(bot, |i| tag(&lore(i)).is_some()).await?;
+        bot.wait_ticks(10).await;
+        let all = bot.get_container()?.menu()?.slots();
+        let top = &all[..all.len().saturating_sub(36)];
+        if let Some((n, i)) = top.iter().enumerate().find(|a| title(a.1).is_some_and(|t| t.contains(name))) {
+            let now = tag(&lore(i));
+            if now != Some(price) { return Err(format!("{name} 的價錢變成 {now:?}，先不買").into()); }
+            // 先記再點：點了卻不知道有沒有買到的話，寧可不要買兩次
+            let mut paid = bought();
+            paid.push(name.into());
+            crate::trial::save(PAID, paid.join("\n") + "\n")?;
+            crate::claim::listen();
+            bot.get_container()?.left_click(n);
+            for _ in 0..100 { bot.wait_ticks(1).await; if owns()? > had { println!("        買到 {name}"); return Ok(()); } }
+            for l in crate::claim::heard() { println!("          伺服器：{l}"); }
+            return Err(format!("點了 {name}，背包裡沒看到，先停下來").into());
+        }
+        let Some(next) = top.iter().position(|i| title(i).is_some_and(|t| t.contains("下一頁"))) else { break };
+        bot.get_container()?.left_click(next);
+        bot.wait_ticks(20).await;
+    }
+    Err(format!("裝備商店裡找不到 {name}").into())
+}
+
+/// 看過的價錢，一種一行：名字、金幣、比平常高幾成、什麼時候看的
+const PRICES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/prices.txt");
+/// 賣了什麼，一批一行：什麼時候、名字、幾個、多少金幣。用來算每小時賺多少
+const EARNED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/earned.txt");
+fn unix() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+/// 打開的這一頁有標價的都記下來
+fn learn(top: &[ItemStack]) {
+    let mut all: std::collections::BTreeMap<String, String> = std::fs::read_to_string(PRICES).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).map(|(k, v)| (k.into(), v.into())).collect();
+    for i in top { if let Some((gold, more)) = quote(&lore(i)) { all.insert(boxes::name(i.kind()), format!("{gold} {more} {}", unix())); } }
+    let _ = crate::trial::save(PRICES, all.iter().map(|(k, v)| format!("{k} {v}\n")).collect::<String>());
+}
+fn earn(name: &str, n: i32, gold: f64) {
+    use std::io::Write;
+    let _ = std::fs::OpenOptions::new().create(true).append(true).open(EARNED).and_then(|mut f| writeln!(f, "{} {name} {n} {gold:.2}", unix()));
+}
 
 /// 要付 cost 金幣：不夠就先把能賣的賣掉，還是不夠就記成目標。不知道有多少的話不擋，伺服器自己會說不夠
 pub async fn enough(bot: &Client, cost: f64) -> Try {
@@ -70,6 +149,7 @@ async fn slot(bot: &Client, ok: impl Fn(&ItemStack) -> bool) -> Try<usize> {
     // 把整頁寫下來，才知道它改成什麼樣子
     if let Ok(o) = bot.get_container() && let Ok(m) = o.menu() {
         let all = m.slots();
+        learn(&all[..all.len().saturating_sub(36)]);
         for (n, i) in all[..all.len().saturating_sub(36)].iter().enumerate().filter(|a| a.1.is_present() && !a.1.kind().to_str().ends_with("glass_pane")) { println!("          {n}：{}", crate::menu::words(i)); }
     }
     Err("商店裡找不到要點的那一格".into())
@@ -83,17 +163,24 @@ fn quote(lines: &[String]) -> Option<(f64, f64)> {
     Some((num(gold)?, num(rest).unwrap_or(0.) * if rest.contains('⬇') { -1. } else { 1. }))
 }
 /// 先賣哪一種：身上有的裡面最貴的，跌太多的不賣。all 是每一種、有幾個、標價
-fn best(all: &[(ItemKind, i32, (f64, f64))]) -> Option<ItemKind> {
-    all.iter().filter(|a| a.1 > 0 && a.2.1 > LOW).max_by(|a, b| a.2.0.total_cmp(&b.2.0)).map(|a| a.0)
+fn best(all: &[(ItemKind, i32, (f64, f64))], low: f64) -> Option<ItemKind> {
+    all.iter().filter(|a| a.1 > 0 && a.2.1 > low).max_by(|a, b| a.2.0.total_cmp(&b.2.0)).map(|a| a.0)
 }
 /// 一批賣幾個：商店只能點 1、2、4、8、16、32、64。身上有 n 個，還要賣 want 個，一批最多 cap 個
 fn lot(n: i32, want: i32, cap: i32) -> i32 {
     let want = want.clamp(1, cap).min(n);
     [64, 32, 16, 8, 4, 2, 1].into_iter().find(|&k| k <= want).unwrap_or(1)
 }
-/// 站在家裡：缺錢的話，把箱子和身上能賣的賣掉。每批都重新看價錢，貴的先賣，夠了或跌太多就停
+/// 站在家裡：把箱子和身上能賣的石頭賣掉。每批都重新看價錢，貴的先賣，跌太多就停。買地缺錢的話賣到夠，價錢低一點也賣；
+/// 不缺的話湊滿一批才賣，當成存錢
 pub async fn sell(bot: &Client) -> Try {
-    if short().is_none() { return Ok(()); }
+    if !saving() { return Ok(()); }
+    let urgent = short().is_some();
+    if !urgent {
+        if STONE.lock().unwrap().is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
+        let all = GOODS.iter().try_fold(0, |n, &k| azalea::Result::Ok(n + act::count(bot, &vec![k].into())? + boxes::holds(&boxes::name(k))))?;
+        if all < LOT { return Ok(()); }
+    }
     for k in GOODS {
         let name = boxes::name(k);
         if boxes::holds(&name) > 0 && let Some(all) = build::boxes(bot)? { boxes::take(bot, &all, &name).await?; }
@@ -101,8 +188,9 @@ pub async fn sell(bot: &Client) -> Try {
     let count = |k: ItemKind| act::count(bot, &vec![k].into());
     if GOODS.iter().try_fold(0, |n, &k| azalea::Result::Ok(n + count(k)?))? == 0 { return Ok(()); }
     let begin = have().unwrap_or(0.);
-    let did = trade(bot, SHOP, &GOODS, LOT, |price| Ok(short().map(|gap| (gap / price).ceil() as i32))).await;
+    let did = trade(bot, SHOP, &GOODS, LOT, |price| Ok(if urgent { short().map(|gap| (gap / price).ceil() as i32) } else { Some(LOT) })).await;
     shut(bot).await;
+    if GOODS.iter().any(|&k| count(k).is_ok_and(|n| n > 0)) { *STONE.lock().unwrap() = Some(std::time::Instant::now()); }
     let now = have().unwrap_or(0.);
     if now > begin { println!("        賣石頭，金幣 {begin:.2} → {now:.2}"); crate::trace::mark(&format!("賣石頭賺了 {:.2} 金幣", now - begin)); }
     did
@@ -118,7 +206,7 @@ pub async fn reap(bot: &Client) -> Try {
     did
 }
 async fn crop(bot: &Client, n: usize) -> Try {
-    let (what, keep, lot) = CROPS[n];
+    let (what, hall, keep, lot) = CROPS[n];
     let name = boxes::name(what);
     if SEEN.lock().unwrap()[n].is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
     let count = || act::count(bot, &vec![what].into());
@@ -131,13 +219,13 @@ async fn crop(bot: &Client, n: usize) -> Try {
     let stop = (had - more).max(0);
     if had <= stop { return Ok(()); }
     let begin = have();
-    let did = trade(bot, FARM, &[what], lot, |_| Ok(Some(count()? - stop).filter(|&n| n > 0))).await;
+    let did = trade(bot, hall, &[what], lot, |_| Ok(Some(count()? - stop).filter(|&n| n > 0))).await;
     shut(bot).await;
     let left = count()?;
     if left > stop { SEEN.lock().unwrap()[n] = Some(std::time::Instant::now()); }
     if left < had {
         println!("        {name} 賣了 {} 個，金幣 {begin:.2?} → {:.2?}", had - left, have());
-        crate::trace::mark(&format!("賣掉多的{} {} 個", if what == ItemKind::Wheat { "小麥" } else { "乾草塊" }, had - left));
+        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", _ => "安山岩" }, had - left));
     }
     did
 }
@@ -145,7 +233,8 @@ async fn crop(bot: &Client, n: usize) -> Try {
 async fn trade(bot: &Client, hall: &str, goods: &[ItemKind], cap: i32, more: impl Fn(f64) -> Try<Option<i32>>) -> Try {
     let count = |k: ItemKind| act::count(bot, &vec![k].into());
     for _ in 0..40 {
-        if more(1.)?.is_none() { return Ok(()); }
+        // 什麼都沒有了就不用再開
+        if goods.iter().try_fold(0, |n, &k| azalea::Result::Ok(n + count(k)?))? == 0 || more(1.)?.is_none() { return Ok(()); }
         shut(bot).await;
         bot.chat("/ds shop");
         let n = slot(bot, |i| says(i, hall)).await?;
@@ -160,9 +249,10 @@ async fn trade(bot: &Client, hall: &str, goods: &[ItemKind], cap: i32, more: imp
         slot(bot, there).await?;
         bot.wait_ticks(5).await; // 等每一格都送來
         let shop = bot.get_container()?.menu()?.slots();
+        learn(&shop[..shop.len().saturating_sub(36)]);
         let mut all = vec![];
         for &k in goods { if let Some((at, q)) = shop[..shop.len().saturating_sub(36)].iter().enumerate().find_map(|(n, i)| if i.kind() == k { Some((n, quote(&lore(i))?)) } else { None }) { all.push((k, count(k)?, q, at)); } }
-        let Some(k) = best(&all.iter().map(|a| (a.0, a.1, a.2)).collect::<Vec<_>>()) else {
+        let Some(k) = best(&all.iter().map(|a| (a.0, a.1, a.2)).collect::<Vec<_>>(), if short().is_some() { LOW } else { CALM }) else {
             for a in all.iter().filter(|a| a.1 > 0) { println!("        {} 現在一個 {:.2}，比平常低 {:.0}%，先不賣", boxes::name(a.0), a.2.0, -a.2.1); }
             return Ok(());
         };
@@ -182,6 +272,7 @@ async fn trade(bot: &Client, hall: &str, goods: &[ItemKind], cap: i32, more: imp
             return Err("點了販售，東西沒有少".into());
         }
         println!("        賣掉 {sold} 個 {}，標價一個 {price:.2}", boxes::name(k));
+        earn(&boxes::name(k), sold, price * sold as f64);
         // 開著的選單第一格就寫著新的餘額，玩家名單晚一點才會更新
         bot.wait_ticks(10).await;
         let left = bot.get_container()?.menu().ok().and_then(|m| m.slots().iter().find_map(|i| title(i).into_iter().chain(lore(i)).collect::<Vec<_>>().join(" ").split_once("我的餘額").and_then(|a| balance(&format!("餘額{}", a.1)))));
@@ -199,11 +290,20 @@ mod tests {
         let line = |s: &str| vec!["石頭".to_string(), s.to_string(), "購買：24.91 ⬆33.91%".to_string()];
         assert_eq!((quote(&line("出售：18.68 ⬆33.91%")), quote(&line("出售：1,018.20 ⬇7.5%")), quote(&line("庫存：3"))), (Some((18.68, 33.91)), Some((1018.2, -7.5)), None));
         let (g, d) = (GOODS[0], GOODS[1]);
-        assert_eq!(best(&[(g, 5, (18.6, 30.)), (d, 5, (19.1, 20.))]), Some(d));
-        assert_eq!(best(&[(g, 5, (18.6, 30.)), (d, 0, (19.1, 20.))]), Some(g));
-        assert_eq!(best(&[(g, 5, (8., -45.)), (d, 5, (7., -41.))]), None);
+        assert_eq!(best(&[(g, 5, (18.6, 30.)), (d, 5, (19.1, 20.))], LOW), Some(d));
+        assert_eq!(best(&[(g, 5, (18.6, 30.)), (d, 0, (19.1, 20.))], LOW), Some(g));
+        assert_eq!(best(&[(g, 5, (8., -45.)), (d, 5, (7., -41.))], LOW), None);
+        assert_eq!((best(&[(g, 5, (14., -30.))], LOW), best(&[(g, 5, (14., -30.))], CALM)), (Some(g), None), "不急的時候等價錢回來");
         assert_eq!((lot(50, 56, LOT), lot(50, 2, LOT), lot(5, 56, LOT), lot(1, 1, LOT), lot(300, 200, 64)), (16, 2, 4, 1, 64));
         assert_eq!((extra(256, 256, 64), extra(310, 256, 64), extra(320, 256, 64), extra(1367, 256, 64), extra(79, 64, 16), extra(756, 64, 16)), (0, 0, 64, 1111, 0, 692), "該留的留著，多出一批才賣");
+    }
+    /// 神話套裝四件一共 180,400，買過的不再算；標價讀得懂
+    #[test]
+    fn saves_for_the_suit() {
+        let paid = |all: &[&str]| rest(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!((paid(&[]), paid(&["無極星神鎧胸甲"]), paid(&SUIT.map(|a| a.0))), (180_400., 123_200., 0.));
+        let line = |s: &str| vec!["【玩家進階防具 ▸ 神話創世】".to_string(), s.to_string()];
+        assert_eq!((tag(&line("▸ 售價：39,600 金幣")), tag(&line("» 左鍵點擊立即購買"))), (Some(39_600.), None));
     }
     #[test]
     fn reads_the_balance() {

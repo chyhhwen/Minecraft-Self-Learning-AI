@@ -88,3 +88,7 @@ button:active{background:var(--press)}
 .scroll h2:not(:first-child){padding-top:14px}
 @media(max-width:900px){.find{height:44px}}
 .where.on span{background:color-mix(in srgb,var(--land) 82%,transparent);border-radius:6px;box-shadow:0 0 0 4px color-mix(in srgb,var(--land) 82%,transparent)}
+.plan{overflow:auto;padding:4px 20px 20px}.plan h3{font-size:15px;margin:16px 0 4px}.plan dl{margin:0}.plan dl div{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:4px 16px;padding:8px 0;border-bottom:1px solid var(--line)}.plan dt{font-weight:600}.plan dd{margin:0;color:var(--dim)}
+@media(max-width:560px){.plan dl div{grid-template-columns:1fr}}
+.more{display:flex;justify-content:center;gap:8px}.plan .when{color:var(--dim);margin:8px 0 0}.plan dt small{display:block;color:var(--dim);font-weight:400}.plan dd p{margin:0 0 4px}.plan details p{margin:2px 0}.plan summary{cursor:pointer;color:var(--blue);min-height:28px;line-height:28px}
+.ench{display:flex;flex-wrap:wrap;gap:4px 6px}.ench span{background:var(--fill);color:var(--ink);border-radius:8px;padding:1px 8px;font-size:13px}

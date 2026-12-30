@@ -13,7 +13,7 @@ use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::protocol::packets::game::{ServerboundPlayerAction, ServerboundUseItem, s_interact::InteractionHand, s_player_action};
 use azalea::core::attribute_modifier_operation::AttributeModifierOperation;
-use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{AttributeModifiers, EquipmentSlot, EquipmentSlotGroup, Equippable, PotionContents}};
+use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{AttributeModifier, AttributeModifiers, Enchantments, EquipmentSlot, EquipmentSlotGroup, Equippable, PotionContents}};
 use azalea::registry::{HolderSet, builtin::{Attribute, MenuKind, MobEffect, Potion}, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, EntityRef, SprintDirection, Vec3, WalkDirection};
@@ -101,11 +101,101 @@ fn same_place(k: ItemKind, iron: ItemKind) -> bool {
 }
 /// 這次連線試過戴不上的帽子
 static NOHAT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
-/// 指定要穿的裝備，一行一個名字（寫一部分就行）。有指定的就不比分數
+/// 指定不能收走的東西，一行一個名字（寫一部分就行）。護甲和武器不看這個，看哪個好
 const WEAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/wear.txt");
 fn picked(i: &ItemStack) -> bool { crate::menu::title(i).is_some_and(|t| std::fs::read_to_string(WEAR).unwrap_or_default().lines().map(str::trim).any(|l| !l.is_empty() && t.contains(l))) }
-/// 比哪件護甲好：指定的最優先，再來才看數值
-fn worth(i: &ItemStack) -> f64 { tough(i) + if picked(i) { 1000. } else { 0. } }
+/// 護甲、韌性、血量上限：伺服器給的底和每一項加成
+pub type Body = [(f64, Vec<AttributeModifier>); 3];
+pub const BODY: [Attribute; 3] = [Attribute::Armor, Attribute::ArmorToughness, Attribute::MaxHealth];
+/// 這些數字一共能承受多少傷害。用遊戲的公式，一下 5、10、20 點的平均
+fn stands(armor: f64, tough: f64, hp: f64) -> f64 {
+    [5., 10., 20.].iter().map(|d| hp / (1. - (armor - d / (2. + tough / 4.)).max(armor * 0.2).min(20.) / 25.)).sum::<f64>() / 3.
+}
+/// 這件穿著的時候，對第 n 個數字的加成
+fn adds(i: &ItemStack, n: usize) -> Vec<AttributeModifier> {
+    i.get_component::<AttributeModifiers>().iter().flat_map(|a| &a.modifiers).filter(|m| m.kind == BODY[n] && !matches!(m.slot, EquipmentSlotGroup::Mainhand | EquipmentSlotGroup::Hand | EquipmentSlotGroup::Offhand)).map(|m| m.modifier.clone()).collect()
+}
+/// 是哪一套的，說明裡寫的
+fn suit(i: &ItemStack) -> Option<String> { crate::menu::lore(i).iter().find(|l| l.contains("套裝")).map(|l| l.split_whitespace().next().unwrap_or("").to_string()) }
+/// 伺服器有 RPG 裝備，所以四件同一套的一定贏過散裝，兩套之間才比耐打。湊不齊一套就穿最耐打的搭配
+const SUIT: f64 = 1e6;
+/// 印出來的時候把上面加的分拿掉
+fn real(score: f64) -> f64 { if score >= SUIT { score / SUIT } else { score } }
+fn whole(on: &[&ItemStack]) -> f64 { if on.len() == 4 && suit(on[0]).is_some_and(|s| on.iter().all(|i| suit(i).as_ref() == Some(&s))) { SUIT } else { 1. } }
+/// 給人看的附魔，[中文名字, 等級]。伺服器自己加的沒有中文，就照原本的名字
+pub fn enchants(i: &ItemStack) -> Vec<(String, i32)> {
+    const NAMES: [(&str, &str); 42] = [("protection", "保護"), ("fire_protection", "火焰保護"), ("blast_protection", "爆炸保護"), ("projectile_protection", "投射物保護"), ("feather_falling", "輕盈"), ("respiration", "水中呼吸"), ("aqua_affinity", "親水性"), ("thorns", "尖刺"), ("depth_strider", "深海漫遊"), ("frost_walker", "冰霜行者"), ("soul_speed", "靈魂疾走"), ("swift_sneak", "迅捷潛行"), ("sharpness", "鋒利"), ("smite", "不死剋星"), ("bane_of_arthropods", "節肢剋星"), ("knockback", "擊退"), ("fire_aspect", "燃燒"), ("looting", "掠奪"), ("sweeping_edge", "橫掃之刃"), ("efficiency", "效率"), ("silk_touch", "絲綢之觸"), ("unbreaking", "耐久"), ("fortune", "幸運"), ("mending", "修補"), ("power", "強力"), ("punch", "衝擊"), ("flame", "火焰"), ("infinity", "無限"), ("density", "緻密"), ("breach", "破甲"), ("wind_burst", "風爆"), ("impaling", "魚叉"), ("riptide", "波濤"), ("loyalty", "忠誠"), ("channeling", "喚雷"), ("multishot", "分裂箭矢"), ("quick_charge", "快速上弦"), ("piercing", "貫穿"), ("lunge", "突刺"), ("luck_of_the_sea", "海洋的祝福"), ("lure", "魚餌"), ("vanishing_curse", "消失詛咒")];
+    let mut all: Vec<_> = magic(i).into_iter().map(|(k, n)| (NAMES.iter().find(|a| a.0 == k).map_or(k.replace('_', " "), |a| a.1.into()), n)).collect();
+    all.sort();
+    all
+}
+/// 給人看的加成，像「生命 +12」「攻擊 +5%」
+pub fn pluses(i: &ItemStack) -> Vec<String> {
+    let name = |k: Attribute| match k { Attribute::Armor => "護甲".into(), Attribute::ArmorToughness => "韌性".into(), Attribute::MaxHealth => "生命".into(), Attribute::KnockbackResistance => "擊退抗性".into(), Attribute::MovementSpeed => "移動速度".into(), Attribute::AttackDamage => "攻擊".into(), Attribute::AttackSpeed => "攻擊速度".into(), Attribute::Luck => "幸運".into(), k => format!("{k:?}") };
+    let show = |k: Attribute, m: &AttributeModifier| if m.operation != AttributeModifierOperation::AddValue || k == Attribute::KnockbackResistance { format!("{} {:+.0}%", name(k), m.amount * 100.) } else { format!("{} {}{}", name(k), if m.amount < 0. { "" } else { "+" }, (m.amount * 100.).round() / 100.) };
+    i.get_component::<AttributeModifiers>().iter().flat_map(|a| &a.modifiers).filter(|m| m.modifier.amount != 0.).map(|m| show(m.kind, &m.modifier)).collect()
+}
+/// 附魔的名字和等級
+fn magic(i: &ItemStack) -> Vec<(String, i32)> { i.get_component::<Enchantments>().iter().flat_map(|e| &e.levels).map(|(e, n)| (azalea::Identifier::from(e.clone()).path().to_string(), *n)).collect() }
+/// 四件的「保護」加起來少受多少傷害：一級 4%，最多 80%。回傳能承受的傷害變幾倍
+fn warded(levels: i32) -> f64 { 1. / (1. - levels.clamp(0, 20) as f64 * 0.04) }
+fn shelter(on: &[&ItemStack]) -> f64 { warded(on.iter().flat_map(|i| magic(i)).filter(|m| m.0 == "protection").map(|m| m.1).sum()) * whole(on) }
+/// 把 off 脫掉、換上 on，一共能承受多少傷害，整套的另外加分
+fn suited(body: &Body, off: &[&ItemStack], on: &[&ItemStack]) -> f64 {
+    let [a, t, h] = [0, 1, 2].map(|n| {
+        let mut all = body[n].1.clone();
+        // 伺服器會改掉編號，找不到同編號的就找一樣多的。真的發生過：編號對不上，新春的加血算了兩次
+        for m in off.iter().flat_map(|i| adds(i, n)) {
+            if let Some(at) = all.iter().position(|a| a.id == m.id).or(all.iter().position(|a| a.operation == m.operation && (a.amount - m.amount).abs() < 0.001)) { all.remove(at); }
+        }
+        all.extend(on.iter().flat_map(|i| adds(i, n)));
+        crate::most(body[n].0, &all)
+    });
+    stands(a, t, h) * shelter(on)
+}
+/// 好這麼多才換，免得差不多的一直換來換去
+const BETTER: f64 = 1.03;
+/// 這次連線換上去以後，伺服器給的數字反而變差的搭配
+static POOR: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(vec![]);
+fn called(i: &ItemStack) -> String { crate::menu::title(i).unwrap_or(crate::boxes::name(i.kind())) }
+/// 四件護甲怎麼搭配最耐打：現在的分數、最好的分數、要換哪幾件。身上、背包裡的和 more 都算
+fn outfit(bot: &Client, more: Option<&ItemStack>) -> azalea::Result<(f64, f64, Vec<(ItemKind, ItemStack)>)> {
+    let menu = bot.menu()?;
+    let mut all: Vec<(ItemKind, Vec<Option<ItemStack>>)> = vec![];
+    for (iron, ..) in GEAR {
+        let Some(now) = worn_at(iron).filter(|_| iron != ItemKind::Shield).and_then(|to| menu.slot(to)) else { continue };
+        let mut can = vec![Some(now.clone()).filter(|i| i.is_present())];
+        can.extend(menu.player_slots_range().filter_map(|n| menu.slot(n)).chain(more).filter(|i| worn_as(i, iron) && !(iron == ItemKind::IronHelmet && NOHAT.lock().unwrap().contains(&called(i)))).map(|i| Some(i.clone())));
+        // 太多件的話，只比單件看起來最好的幾件，不然搭配太多算不完
+        can[1..].sort_by(|a, b| b.as_ref().map_or(0., tough).total_cmp(&a.as_ref().map_or(0., tough)));
+        can.truncate(6);
+        all.push((iron, can));
+    }
+    let body = crate::BODY.lock().unwrap().clone();
+    let off: Vec<&ItemStack> = all.iter().filter_map(|a| a.1[0].as_ref()).collect();
+    let now = suited(&body, &off, &off);
+    let mut best = (now, vec![]);
+    for n in 1..all.iter().map(|a| a.1.len()).product::<usize>() {
+        let mut left = n;
+        let pick: Vec<usize> = all.iter().map(|a| { let i = left % a.1.len(); left /= a.1.len(); i }).collect();
+        let on: Vec<&ItemStack> = all.iter().zip(&pick).filter_map(|(a, &i)| a.1[i].as_ref()).collect();
+        let change = || all.iter().zip(&pick).filter(|(_, i)| **i > 0).filter_map(|(a, &i)| Some((a.0, a.1[i].clone()?))).collect::<Vec<_>>();
+        let good = suited(&body, &off, &on);
+        // 空著的位置，有得穿就穿
+        if good > best.0 && (good > now * BETTER || off.len() < on.len()) && !POOR.lock().unwrap().contains(&change().iter().map(|c| called(&c.1)).collect()) { best = (good, change()); }
+    }
+    Ok((now, best.0, best.1))
+}
+/// 只換這一件的話，會不會比現在穿的耐打
+fn beats(bot: &Client, iron: ItemKind, i: &ItemStack) -> azalea::Result<bool> {
+    let menu = bot.menu()?;
+    let worn = |k: ItemKind| worn_at(k).and_then(|to| menu.slot(to)).filter(|i| i.is_present());
+    if worn(iron).is_none() { return Ok(true); }
+    let of = |new: bool| GEAR.iter().map(|g| g.0).filter(|&k| k != ItemKind::Shield).filter_map(|k| if new && k == iron { Some(i) } else { worn(k) }).collect::<Vec<_>>();
+    let body = crate::BODY.lock().unwrap().clone();
+    let off = of(false);
+    Ok(suited(&body, &off, &of(true)) > suited(&body, &off, &off) * BETTER)
+}
 /// 這個東西能不能穿在這件鐵甲的位置。伺服器的裝備外型可能是別的東西，所以也看它寫著穿哪裡
 fn worn_as(i: &ItemStack, iron: ItemKind) -> bool {
     if !i.is_present() { return false; }
@@ -117,12 +207,37 @@ fn worn_as(i: &ItemStack, iron: ItemKind) -> bool {
 fn sent(slot: EquipmentSlot) -> Option<ItemKind> {
     match slot { EquipmentSlot::Chest => Some(ItemKind::IronHelmet), EquipmentSlot::Legs => Some(ItemKind::IronChestplate), EquipmentSlot::Feet => Some(ItemKind::IronLeggings), EquipmentSlot::Offhand => Some(ItemKind::IronBoots), _ => None }
 }
-/// 伺服器的裝備裡，比身上穿的或背包裡最好的武器還強的：不能收進箱子
-pub fn prized(bot: &Client, i: &ItemStack) -> azalea::Result<bool> {
+/// 出門帶幾把武器
+const ARMS: usize = 2;
+/// 是不是武器。鎬不算；伺服器的武器外型可能是別的東西，夠強就算
+fn arm(i: &ItemStack) -> bool {
+    let s = i.kind().to_str();
+    i.is_present() && (["_sword", "_axe", "_spear"].iter().any(|e| s.ends_with(e)) || matches!(i.kind(), ItemKind::Mace | ItemKind::Trident) || crate::menu::title(i).is_some() && !s.ends_with("_pickaxe") && power(i) >= GOOD)
+}
+/// 每把武器是（第幾格, 多強, 是不是斧頭），哪幾格不用帶。留最強兩把；兩把都不是斧頭的話，多留一把砍樹
+fn extra_arms(all: &[(usize, f64, bool)]) -> Vec<usize> {
+    let mut all = all.to_vec();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut rest = all.split_off(ARMS.min(all.len()));
+    if !all.iter().any(|a| a.2) && let Some(n) = rest.iter().position(|a| a.2) { rest.remove(n); }
+    rest.into_iter().map(|a| a.0).collect()
+}
+/// 背包裡不用帶出門的裝備在哪幾格：第三把以後的武器，和沒穿的護甲。先 wear 過，剩下的就是比較差的
+pub fn spares(bot: &Client) -> azalea::Result<Vec<usize>> {
+    let menu = bot.menu()?;
+    let bag = || menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| i.is_present()).map(|i| (n, i)));
+    let mut out = extra_arms(&bag().filter(|a| arm(a.1)).map(|(n, i)| (n, power(i), i.kind().to_str().ends_with("_axe"))).collect::<Vec<_>>());
+    out.extend(bag().filter(|(_, i)| GEAR.iter().any(|&(iron, ..)| iron != ItemKind::Shield && worn_as(i, iron) && worn_at(iron).and_then(|to| menu.slot(to)).is_some_and(|now| now.is_present()))).map(|a| a.0));
+    Ok(out)
+}
+/// 伺服器的裝備裡，比身上穿的還好，或排得進最強兩把武器的：不能收進箱子。boxed 是它現在在箱子裡，一樣強就不用換
+pub fn prized(bot: &Client, i: &ItemStack, boxed: bool) -> azalea::Result<bool> {
     if !i.is_present() || crate::menu::title(i).is_none() { return Ok(false); }
     let menu = bot.menu()?;
-    for (iron, ..) in GEAR { if iron != ItemKind::Shield && worn_as(i, iron) && let Some(to) = worn_at(iron) { return Ok(menu.slot(to).is_none_or(|now| now.is_empty() || worth(i) > worth(now))); } }
-    Ok(picked(i) || power(i) >= GOOD && weapon(bot)?.is_none_or(|w| power(i) >= w.1))
+    if GEAR.iter().any(|g| g.0 != ItemKind::Shield && worn_as(i, g.0)) { return Ok(outfit(bot, Some(i).filter(|_| boxed))?.2.iter().any(|c| c.1 == *i)); }
+    if !arm(i) { return Ok(picked(i)); }
+    let mine = power(i);
+    Ok(mine >= GOOD && menu.player_slots_range().filter_map(|n| menu.slot(n)).filter(|a| arm(a) && if boxed { power(*a) >= mine } else { power(*a) > mine }).count() < ARMS)
 }
 /// 至少要這麼強才敢正面打，鐵劍剛好可以
 const GOOD: f64 = 9.;
@@ -258,8 +373,8 @@ fn absent(bot: &Client) -> azalea::Result<Vec<(ItemKind, ItemKind, u32)>> {
     let menu = bot.menu()?;
     let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
         // 商店買的或撿到的，不比鐵的差就不用再做
-        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || worn_as(i, iron) && tough(i) >= tough(&iron) || iron == ItemKind::IronSword && i.kind().to_str().ends_with("_sword") && power(i) >= power(&iron));
-        menu.slots()[menu.player_slots_range()].iter().any(good) || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(good))
+        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || iron == ItemKind::IronSword && arm(i) && power(i) >= power(&iron));
+        menu.slots()[menu.player_slots_range()].iter().any(good) || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(|i| good(i) || worn_as(i, iron) && !beats(bot, iron, &ItemStack::from(iron)).unwrap_or(true)))
     };
     Ok(GEAR.into_iter().filter(|g| !has(g)).collect())
 }
@@ -271,7 +386,9 @@ pub fn gems(bot: &Client, n: u32) -> azalea::Result<Option<ItemKind>> {
     let wood = any(&|k| k == ItemKind::Stick || k.to_str().ends_with("_log")) || planks(bot)?.is_some();
     // 商店買的、獄髓的，不比鑽石的差就不用再做
     let better = |k: ItemKind| menu.slots()[1..].iter().any(|i| i.is_present() && same_slot(i.kind(), k) && if k == ItemKind::DiamondSword { power(i) >= power(&k) } else { tough(i) >= tough(&k) });
-    Ok(pick(n, wood, |k| any(&|i| i == k) || better(k)))
+    // 穿著的伺服器裝備外型可能不是護甲，備用的又都在箱子裡，都要算。不然會一直花鑽石重做
+    let worn = |k: ItemKind| GEAR.iter().filter(|g| g.1 == k).any(|&(iron, ..)| menu.slots()[1..].iter().any(|i| if iron == ItemKind::IronSword { arm(i) && power(i) >= power(&k) } else { false }) || iron != ItemKind::IronSword && !beats(bot, iron, &ItemStack::from(k)).unwrap_or(true));
+    Ok(pick(n, wood, |k| any(&|i| i == k) || better(k) || worn(k) || crate::boxes::holds(&crate::boxes::name(k)) > 0))
 }
 /// 是同一種劍，或穿在同一個地方
 fn same_slot(a: ItemKind, b: ItemKind) -> bool { let end = |k: ItemKind| k.to_str().rsplit('_').next().unwrap_or("").to_string(); end(a) == end(b) }
@@ -310,19 +427,46 @@ pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try
     did.unwrap_or_else(|_| Err("8 秒內沒做完".into()))
 }
 
-/// 背包裡有護甲、那個位置又空著，就穿上。有更好的就換掉身上的。回傳穿了幾件
+/// 穿上最耐打的搭配，左手空著就拿盾牌。換完看伺服器給的數字，反而變差就換回來。回傳穿了幾件
 pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
+    let menu = bot.menu()?;
+    let mut held = 0;
+    if menu.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.is_empty()) && let Some(i) = menu.player_slots_range().filter_map(|n| menu.slot(n)).find(|i| i.kind() == ItemKind::Shield) { held = put_on(bot, me, vec![(ItemKind::Shield, i.clone())]).await?; }
+    let (now, good, change) = outfit(bot, None)?;
+    // 每次上線印一次身上每件的數字，才知道要不要換
+    static SHOWN: std::sync::Once = std::sync::Once::new();
+    SHOWN.call_once(|| {
+        println!("        身上這套能承受的傷害：{:.0}", real(now));
+        for i in Player::ARMOR_SLOTS.filter_map(|n| menu.slot(n)).filter(|i| i.is_present()) {
+            println!("          {}：{}；附魔 {}", called(i), pluses(i).join("、"), enchants(i).iter().map(|m| format!("{} {}", m.0, m.1)).collect::<Vec<_>>().join("、"));
+        }
+    });
+    if change.is_empty() { return Ok(held); }
+    let old: Vec<(ItemKind, ItemStack)> = change.iter().filter_map(|c| Some((c.0, menu.slot(worn_at(c.0)?)?.clone()))).collect();
+    let score = || { let b = crate::BODY.lock().unwrap(); let [a, t, h] = [0, 1, 2].map(|n| crate::most(b[n].0, &b[n].1)); stands(a, t, h) * bot.menu().map_or(1., |m| shelter(&Player::ARMOR_SLOTS.filter_map(|n| m.slot(n)).filter(|i| i.is_present()).collect::<Vec<_>>())) };
+    let was = score();
+    println!("        整套能承受的傷害：現在 {:.0}，換 {} 會變 {:.0}", real(now), change.iter().map(|c| called(&c.1)).collect::<Vec<_>>().join("、"), real(good));
+    let n = put_on(bot, me, change.clone()).await?;
+    if old.iter().any(|o| o.1.is_empty()) { return Ok(n + held); }
+    bot.wait_ticks(100).await; // 套裝的加成過一下才會算好
+    let then = score();
+    println!("        伺服器的數字：{:.0} 變 {:.0}", real(was), real(then));
+    if then >= was || n as usize != change.len() { return Ok(n + held); }
+    println!("        反而變差，換回來");
+    POOR.lock().unwrap().push(change.iter().map(|c| called(&c.1)).collect());
+    put_on(bot, me, old).await?;
+    Ok(held)
+}
+/// 把背包裡的這幾件穿上。回傳穿了幾件
+async fn put_on(bot: &Client, me: BlockPos, all: Vec<(ItemKind, ItemStack)>) -> Try<u32> {
     let (mut n, mut failed) = (0, vec![]);
-    for (iron, ..) in GEAR {
+    for (iron, want) in all {
         let Some(to) = worn_at(iron) else { continue };
         let menu = bot.menu()?;
         let Some(now) = menu.slot(to) else { continue };
         let swap = now.is_present();
-        if swap && worn_at(iron) == Some(Player::OFFHAND_SLOT) { continue; } // 左手已經拿著東西就不換
-        let best = menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| worn_as(i, iron)).map(|i| (n, worth(i)))).max_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((from, good)) = best.filter(|b| !swap || b.1 > worth(now)) else { continue };
+        let Some(from) = menu.player_slots_range().find(|&n| menu.slot(n) == Some(&want)) else { continue };
         let what = menu.slot(from).map(|i| crate::menu::title(i).unwrap_or(crate::boxes::name(i.kind()))).unwrap_or_default();
-        let (was, good) = (if swap { tough(now) } else { 0. }, if good >= 1000. { good - 1000. } else { good });
         let hat = iron == ItemKind::IronHelmet && menu.slot(from).is_some_and(|i| !same_place(i.kind(), iron));
         // 戴帽子要有一格空的放換下來的。試過不行的，這次連線就不再試，不然每次回家都要脫一次
         if hat && (room(bot)? == 0 || NOHAT.lock().unwrap().contains(&what)) { continue; }
@@ -372,7 +516,7 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
             failed.push(what);
             continue; // 一件不行，其他的照樣穿
         }
-        println!("        穿上 {what}，總分 {was:.1} 變 {good:.1}");
+        println!("        穿上 {what}");
         n += 1;
     }
     if n == 0 && !failed.is_empty() { Err("護甲穿不上去".into()) } else { Ok(n) }
@@ -1831,6 +1975,25 @@ pub mod tests {
         let p = |k: ItemKind| power(&k);
         assert!((p(IronSword) - 9.6).abs() < 0.01 && p(DiamondSword) > p(IronSword), "{} {}", p(IronSword), p(DiamondSword));
         assert!(p(IronSword) >= GOOD && p(StoneSword) < GOOD && p(StoneSword) > p(StonePickaxe));
+        // 耐打程度用遊戲的公式：護甲多的和血多的可以比。沒有護甲就是血量
+        assert!((stands(0., 0., 20.) - 20.).abs() < 0.01 && stands(20., 8., 20.) > 50.);
+        assert!(stands(9.2, 3., 69.5) > stands(18., 4., 35.5) && stands(9.2, 3., 69.5) < stands(18., 4., 45.));
+        assert!(stands(0., 0., 1.) * SUIT > stands(30., 12., 200.) * warded(20), "再弱的整套也贏過散裝");
+        assert!((real(88. * SUIT) - 88.).abs() < 0.01 && real(493.) == 493.);
+        assert!((warded(20) - 5.).abs() < 0.01 && warded(99) == warded(20) && warded(0) == 1.);
+        let plain: Body = [(0., vec![]), (0., vec![]), (20., vec![])];
+        // 身上的加成編號被改掉也不能算兩次
+        let chest = ItemStack::from(DiamondChestplate);
+        let mut worn = plain.clone();
+        worn[0].1 = adds(&chest, 0).into_iter().map(|mut m| { m.id = "server:changed".into(); m }).collect();
+        worn[1].1 = adds(&chest, 1);
+        assert!((suited(&worn, &[&chest], &[&chest]) - suited(&plain, &[], &[&chest])).abs() < 0.01);
+        let of = |all: [ItemKind; 4]| { let all = all.map(ItemStack::from); suited(&plain, &[], &all.iter().collect::<Vec<_>>()) };
+        assert!(of([DiamondHelmet, DiamondChestplate, DiamondLeggings, DiamondBoots]) > of([DiamondHelmet, DiamondChestplate, IronLeggings, IronBoots]) && of([IronHelmet, IronChestplate, IronLeggings, IronBoots]) > 20.);
+        // 只帶最強兩把。兩把都不是斧頭，才多留最好的那把斧頭砍樹
+        assert_eq!(extra_arms(&[(1, 9.6, false), (2, 20., false), (3, 11.2, false), (4, 30., true), (5, 7.2, true)]), [3, 1, 5]);
+        assert_eq!(extra_arms(&[(1, 9.6, false), (2, 20., false), (3, 11.2, false), (5, 7.2, true), (6, 6., true)]), [1, 6]);
+        assert!(extra_arms(&[(1, 9.6, false), (2, 7.2, true)]).is_empty() && extra_arms(&[]).is_empty());
         // 護甲照實際的數字比，商店的皮帽不會換掉鐵帽
         assert_eq!((low(25.5, false), low(25.5, true), low(20., false)), (15, 22, 12));
         // 先劍再胸甲；沒木頭就先做胸甲；做過的不再做

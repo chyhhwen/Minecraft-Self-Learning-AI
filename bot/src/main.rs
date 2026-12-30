@@ -77,6 +77,8 @@ static TICKS: AtomicU32 = AtomicU32::new(0);
 static CLOCK: Mutex<(u32, u32, f32)> = Mutex::new((6000, 0, 1.));
 /// 血量上限，裝備和屬性點會改變它
 static MOST: Mutex<f32> = Mutex::new(20.);
+/// 伺服器說身上的護甲、韌性、血量上限：本來多少，和每一項加成
+static BODY: Mutex<act::Body> = Mutex::new([(0., vec![]), (0., vec![]), (20., vec![])]);
 /// 現在幾點：0 天亮，12000 太陽下山
 fn clock() -> u32 { hour(*CLOCK.lock().unwrap(), TICKS.load(Relaxed)) }
 fn hour((then, at, rate): (u32, u32, f32), now: u32) -> u32 { (then + (now.wrapping_sub(at) as f64 * rate as f64) as u32) % DAY }
@@ -169,6 +171,15 @@ async fn handle(bot: Client, event: Event, state: State) {
         match &**p {
             ClientboundGamePacket::UpdateAttributes(u) if bot.minecraft_id().is_ok_and(|me| me == u.entity_id) => {
                 if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MaxHealth) { *MOST.lock().unwrap() = most(a.base, &a.modifiers) as f32; }
+                // 伺服器算好的總和，看得出整套裝備真的擋多少
+                for (n, what) in act::BODY.into_iter().enumerate() {
+                    if let Some(a) = u.values.iter().find(|a| a.attribute == what) {
+                        let mut all = BODY.lock().unwrap();
+                        let was = most(all[n].0, &all[n].1);
+                        all[n] = (a.base, a.modifiers.clone());
+                        if (most(a.base, &a.modifiers) - was).abs() > 0.05 { let [a, t, h] = [0, 1, 2].map(|n| most(all[n].0, &all[n].1)); println!("        身上的總和：護甲 {a:.1}，韌性 {t:.1}，生命 {h:.1}"); }
+                    }
+                }
             }
             ClientboundGamePacket::ContainerSetData(d) if d.id < 3 => enchant::COST.lock().unwrap()[d.id as usize] = d.value,
             ClientboundGamePacket::GameEvent(e) => match e.event { EventType::StartRaining => mood::RAIN.store(true, Relaxed), EventType::StopRaining => mood::RAIN.store(false, Relaxed), _ => {} },

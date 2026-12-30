@@ -43,6 +43,7 @@ ul,ol{list-style:none;margin:0;padding:0}#info p{margin:0}.tip{font-size:13px;co
 #bag .slots{grid-template-columns:repeat(9,1fr)}#bag .slots .slot{width:auto;height:auto;aspect-ratio:1}
 .slot.now{box-shadow:inset 0 0 0 2.5px var(--blue)}
 #bar{margin-top:8px;justify-content:center}
+#item{white-space:pre-line;font-size:13px;line-height:1.5}#bag .slot[title]{cursor:pointer}
 #bag .slots+h2,#bag ul+h2{margin-top:14px}
 #wear{font-size:13px;line-height:1.35;display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;margin-top:6px}#wear li{display:flex;align-items:center;gap:8px}#wear .slot{flex:none}#wear small{color:var(--dim);font-size:12px}
 #bag:empty,#hud:has(#bar:empty){display:none}
@@ -55,7 +56,7 @@ button:active{background:var(--press)}button:disabled{opacity:.4;cursor:default}
 <div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div><div id="level"></div><div id="store"></div><div id="plans"></div><div id="nether"></div>
  <div id="ctl"><div class="seg" role="group" aria-label="從哪裡看"><button id="side" class="on" aria-pressed="true">從旁邊看</button><button id="eyes" aria-pressed="false">她的眼睛</button></div><button id="open" class="on" aria-pressed="true">背包</button></div>
  <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><ul id="acts"></ul><p class="tip" id="note"></p></div>
-<div class="box" id="bag"></div></div>
+<div class="box" id="bag"></div><div class="box" id="item" role="status" hidden></div></div>
 <div class="box" id="ai"><h2>她看得懂的範圍</h2>上面是北<canvas role="img" aria-label="她看得懂的範圍，上面是北" id="grid" width="198" height="198"></canvas><div id="key"></div><p>畫面裡的白框就是這個範圍</p><ul id="foes"></ul></div>
 <div class="box" id="hud"><p id="mind"></p><div id="life"></div><div id="bar" class="slots"></div></div>
 <div class="box" id="msg">讀取遊戲材質…</div>
@@ -812,9 +813,11 @@ async function badge(s) { const u = await drawn(alike(s)).catch(() => null); ret
 /** 一格：圖、數量、剩多少耐久。none 是空著時畫的圖 */
 async function cell(s, now, none) {
   if (!s) { const u = none && await picture('gui/sprites/container/slot/' + none); return `<div class="slot${now ? ' now' : ''}">${u ? `<img class="none" src="${u}" alt="">` : ''}</div>`; }
-  const k = s.most ? s.left / s.most : 1, title = titled(s) + (s.n > 1 ? ` ×${s.n}` : '') + (s.most ? `，還能用 ${s.left} / ${s.most} 次` : '');
+  const k = s.most ? s.left / s.most : 1, title = `${titled(s)}` + (s.n > 1 ? ` ×${s.n}` : '') + (s.most ? `，還能用 ${s.left} / ${s.most} 次` : '') + [charms(s), plain((s.plus ?? []).join('、')), ...(s.lore ?? []).map(plain)].filter(Boolean).map(l => '\n' + l).join('');
   return `<div class="slot${now ? ' now' : ''}" title="${title}">${await badge(s)}${s.n > 1 ? `<b>${s.n}</b>` : ''}${k < 1 ? `<u><i style="width:${k * 100}%;background:hsl(${k * 120} 90% 45%)"></i></u>` : ''}</div>`;
 }
+/** 附魔，像「保護 4、耐久 3」 */
+const charms = s => plain((s.ench ?? []).map(([k, n]) => `${k} ${n}`).join('、'));
 const cells = async (list, held = -1) => (await Promise.all(list.map((s, i) => cell(s, i === held)))).join('');
 const BEAST = { chicken: '雞', cow: '牛', sheep: '羊', pig: '豬' };
 const PLACES = [['頭', 'helmet'], ['身體', 'chestplate'], ['腿', 'leggings'], ['腳', 'boots'], ['左手', 'shield']];
@@ -846,7 +849,7 @@ async function show() {
   put('level', level || check ? `<h2>蓋帝國</h2><ul>${building ? `<li><span>最新的一樣</span><span>${building}</span></li>` : ''}${level ? `<li${level[0] ? '' : ' class="set"'}><span>整地要挖</span><span>${level[0].toLocaleString()} 格</span></li><li${level[1] ? '' : ' class="set"'}><span>整地要填</span><span>${level[1].toLocaleString()} 格</span></li>` : ''}${check ? `<li${check[0] === check[1] ? ' class="set"' : ''}><span>跟設計圖一樣</span><span>${check[0].toLocaleString()} / ${check[1].toLocaleString()}</span></li>` : ''}</ul>` : '');
   put('store', boxes.length ? `<h2>箱子</h2><ul>${boxes.map(([what, used, all]) => `<li${used >= all ? ' class="full"' : ''}><span>${what}</span><span>${used >= all ? '滿了 ' : ''}${used} / ${all} 格</span></li>`).join('')}</ul>` : '');
   put('plans', hell.length ? `<h2>進地獄的準備${hell.every(h => h[1] >= h[2]) ? '：都好了' : ''}</h2>${hell.every(h => h[1] >= h[2]) ? '' : `<ul>${hell.map(([what, have, need]) => `<li${have >= need ? ' class="set"' : ''}><span>${what}</span><span>${need > 1 ? `${have} / ${need}` : have ? '有了' : '還沒'}</span></li>`).join('')}</ul>`}${pens.length ? `<p>柵欄裡：${pens.map(([what, n]) => `${BEAST[what] ?? what} ${n} 隻`).join('、')}</p>` : ''}` : '');
-  put('nether', now.plans ? `<h2>${now.hell ? '人在地獄' : '烈焰棒'}</h2><ul><li${fort ? ' class="set"' : ''}><span>堡壘</span><span>${fort ? '找到了' : '還沒找到'}</span></li><li${rods ? ' class="set"' : ''}><span>烈焰棒</span><span>${rods} 根</span></li><li${kills ? ' class="set"' : ''}><span>地底打倒</span><span>${kills} 隻</span></li></ul>${left[0] + left[1] ? `<p>還沒收回的工作台和熔爐：地面 ${left[0]}、地底 ${left[1]}</p>` : ''}${land || coins[0] != null ? `<p>${[land && `領地：${land} 塊`, coins[0] != null && `金幣：${coins[0].toLocaleString()}${coins[1] > coins[0] ? `，存到 ${coins[1].toLocaleString()} 就能買地` : ''}`].filter(Boolean).join('　')}</p>` : ''}${chose.length ? `<h2>她自己決定的</h2><ul>${chose.map(([what, n]) => `<li class="set"><span>${what}</span><span>${n} 次</span></li>`).join('')}</ul>` : ''}` : '');
+  put('nether', now.plans ? `<h2>${now.hell ? '人在地獄' : '烈焰棒'}</h2><ul><li${fort ? ' class="set"' : ''}><span>堡壘</span><span>${fort ? '找到了' : '還沒找到'}</span></li><li${rods ? ' class="set"' : ''}><span>烈焰棒</span><span>${rods} 根</span></li><li${kills ? ' class="set"' : ''}><span>地底打倒</span><span>${kills} 隻</span></li></ul>${left[0] + left[1] ? `<p>還沒收回的工作台和熔爐：地面 ${left[0]}、地底 ${left[1]}</p>` : ''}${land || coins[0] != null ? `<p>${[land && `領地：${land} 塊`, coins[0] != null && `金幣：${coins[0].toLocaleString()}${coins[1] > coins[0] ? `，存到 ${coins[1].toLocaleString()} 就能買${coins[1] > 9999 ? '神話套裝' : '地'}` : ''}`].filter(Boolean).join('　')}</p>` : ''}${chose.length ? `<h2>她自己決定的</h2><ul>${chose.map(([what, n]) => `<li class="set"><span>${what}</span><span>${n} 次</span></li>`).join('')}</ul>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
   kinds.forEach((k, i) => { g.fillStyle = COL[k]; g.fillRect(i % n * s, (i / n | 0) * s, s, s); });
   g.fillStyle = '#ff4d3d'; g.fillRect(mid, mid, s, s);
@@ -856,7 +859,7 @@ async function show() {
   const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], empty = bag.filter(s => !s).length;
   put('bar', await cells(hot, held));
   const wearing = await Promise.all([[hand, '右手'], ...PLACES.map(([where, none], i) => [worn[i], where, none])].map(async ([s, where, none]) =>
-    `<li>${await cell(s, false, none)}<span>${where}：${s ? titled(s) : '沒有'}${s?.most ? `<br><small>剩 ${s.left} / ${s.most} 次</small>` : ''}</span></li>`));
+    `<li>${await cell(s, false, none)}<span>${where}：${s ? titled(s) : '沒有'}${s?.most ? `<br><small>剩 ${s.left} / ${s.most} 次</small>` : ''}${s?.ench ? `<br><small>${charms(s)}</small>` : ''}</span></li>`));
   put('bag', `<h2>穿的和拿的</h2><ul id="wear">${wearing.join('')}</ul><h2>背包（空 ${empty} / 36 格）</h2>${empty < 4 ? `<p class="full">${empty ? '快滿了，會先回家放箱子' : '滿了，要回家放箱子'}</p>` : ''}<div class="slots">${await cells(main)}</div><div class="slots" style="margin-top:6px">${await cells(hot, held)}</div>`);
 }
 
@@ -865,7 +868,9 @@ function look(own) {
   eyes = own; $('eyes').className = own ? 'on' : ''; $('side').className = own ? '' : 'on'; $('gl').className = own ? 'eyes' : ''; $('eyes').ariaPressed = own; $('side').ariaPressed = !own;
   $('tip').textContent = own ? '她看哪裡就顯示哪裡' : '拖曳轉方向，滾輪拉遠近';
 }
-$('open').onclick = () => { const on = $('bag').hidden; $('bag').hidden = !on; $('open').className = on ? 'on' : ''; $('open').ariaPressed = on; };
+// 點一格看說明，手機沒有滑過。再點一次就收起來
+$('bag').addEventListener('click', e => { const t = e.target.closest('.slot')?.title ?? '', b = $('item'); b.hidden = !t || b.textContent === t && !b.hidden; b.textContent = t; });
+$('open').onclick = () => { $('item').hidden = true; const on = $('bag').hidden; $('bag').hidden = !on; $('open').className = on ? 'on' : ''; $('open').ariaPressed = on; };
 $('side').onclick = () => look(false); $('eyes').onclick = () => look(true);
 $('gl').onpointerdown = e => $('gl').setPointerCapture(e.pointerId);
 $('gl').onpointermove = e => { if (e.buttons) { cam.yaw += e.movementX * .3; cam.pitch = Math.max(-89, Math.min(89, cam.pitch + e.movementY * .3)); } };

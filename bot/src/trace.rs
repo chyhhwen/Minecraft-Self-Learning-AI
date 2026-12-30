@@ -41,12 +41,36 @@ pub fn last(why: &str) {
 /// 伺服器說的斷線原因。會公開在網頁上，所以網址和 IP 遮掉，太長的截短
 pub fn plain(why: Option<String>) -> String {
     let Some(why) = why else { return "斷線（連線斷掉，伺服器沒說原因）".into() };
-    let words: Vec<String> = why.split_whitespace().map(|w| {
+    let s: String = mask(&why).chars().take(60).collect();
+    if s.is_empty() { plain(None) } else { format!("斷線（{s}）") }
+}
+/// 網址和 IP 遮掉
+fn mask(s: &str) -> String {
+    let words: Vec<String> = s.split_whitespace().map(|w| {
         let dots = w.split(['.', ':', '/']).filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())).count();
         if w.contains("://") || w.contains("www.") || dots >= 4 || w.contains('.') && w.split('.').all(|p| !p.is_empty()) && w.is_ascii() && w.split('.').count() > 1 && w.chars().any(|c| c.is_ascii_alphabetic()) { "…".into() } else { w.to_string() }
     }).collect();
-    let s: String = words.join(" ").chars().take(60).collect();
-    if s.is_empty() { plain(None) } else { format!("斷線（{s}）") }
+    words.join(" ")
+}
+/// 她現在穿的和帶的，給網頁看附魔和加成。只留要看的，會公開所以網址遮掉
+const GEAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/gear.js");
+fn gear(bot: &Client) -> azalea::Result<()> {
+    use azalea::{entity::inventory::Inventory, inventory::Player};
+    let menu = bot.query_self::<&Inventory, _>(|i| i.inventory_menu.clone())?;
+    fn clean(v: &mut serde_json::Value) { match v { serde_json::Value::String(s) => *s = mask(s), serde_json::Value::Array(a) => a.iter_mut().for_each(clean), _ => {} } }
+    let one = |n: usize| -> Option<serde_json::Value> {
+        let mut all = crate::web::stack(menu.slot(n).filter(|i| i.is_present())?);
+        let o = all.as_object_mut()?;
+        o.retain(|k, v| ["id", "name", "n", "left", "most", "ench", "plus", "lore"].contains(&k.as_str()) && !v.is_null() && *v != 0);
+        o.values_mut().for_each(clean);
+        Some(all)
+    };
+    let worn: Vec<_> = Player::ARMOR_SLOTS.chain([Player::OFFHAND_SLOT]).map(one).collect();
+    let bag: Vec<_> = Player::INVENTORY_SLOTS.filter_map(one).collect();
+    let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let all = serde_json::json!({ "at": at, "worn": worn, "bag": bag });
+    if let Err(e) = fs::write(format!("{GEAR}.new"), format!("window.GEAR={all}\n")).and_then(|_| fs::rename(format!("{GEAR}.new"), GEAR)) { println!("        裝備記不下來：{e}"); }
+    Ok(())
 }
 
 /// 從進伺服器開始記，一直記到離線。trip 是有特別要做的事，不是自己玩
@@ -63,6 +87,8 @@ pub async fn record(bot: Client, state: State, trip: Option<&'static str>) {
         mood::drift(&bot, &doing);
         crate::brawl::rest(&bot, false);
         if let Ok(new) = spot(&bot, doing) && new != old { add(&line(begun.elapsed().as_secs(), &old, &new)); old = new; }
+        // 剛上線背包還沒送來，等一分鐘
+        if n % 150 == 30 { let _ = gear(&bot); }
         if n.is_multiple_of(150) { let _ = tokio::task::spawn_blocking(make).await; }
     }
 }

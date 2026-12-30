@@ -157,6 +157,22 @@ function Table({ g, close }) {
   return html`<dialog ref=${ref} onClose=${close} onClick=${e => e.target === ref.current && ref.current.close()} aria-label="每分鐘一筆"><header><h2>每分鐘一筆</h2><button className="text" onClick=${() => ref.current.close()}>完成</button></header>
     <div tabIndex="0"><table className="num"><thead><tr>${['時間', '座標', '血量', '飽食', '在做什麼'].map(h => html`<th key=${h} scope="col">${h}</th>`)}</tr></thead><tbody>${Array.from({ length: Math.floor(g.end / 60) + 1 }, (_, m) => { const p = g.P[at(g.P, m * 60)]; return html`<tr key=${m}><td>${clock(m * 60)}</td><td>${p.x} ${p.y} ${p.z}</td><td>${p.hp}</td><td>${p.food ?? '—'}</td><td>${p.doing}</td></tr>`; })}</tbody></table></div></dialog>`;
 }
+/** 做到哪裡，內容由 tip/graph.js 從 plan.md 產生 */
+function Progress({ close }) {
+  const ref = useRef(), P = window.PROGRESS; useEffect(() => { ref.current.showModal(); }, []);
+  const list = (name, all) => html`<h3>${name}</h3><dl>${all.map(([a, b]) => html`<div key=${a}><dt>${a}</dt><dd>${b}</dd></div>`)}</dl>`;
+  return html`<dialog ref=${ref} onClose=${close} onClick=${e => e.target === ref.current && ref.current.close()} aria-label="目前進度"><header><h2>目前進度</h2><button className="text" onClick=${() => ref.current.close()}>完成</button></header>
+    <div className="plan" tabIndex="0">${list('最近完成', P.done)}${list('正在做', P.doing)}${list('階段', P.steps)}</div></dialog>`;
+}
+/** 她最近一次穿的和帶的，bot 每 5 分鐘存一次 docs/gear.js */
+function Gear({ close }) {
+  const ref = useRef(), G = window.GEAR; useEffect(() => { ref.current.showModal(); }, []);
+  const name = s => s.name ?? s.id.replaceAll('_', ' ');
+  const item = (s, where, k) => html`<div key=${k}><dt>${where && html`<small>${where}</small>`}${s ? name(s) : '沒有'}${s?.n > 1 ? ` ×${s.n}` : ''}</dt><dd>${s?.ench && html`<p className="ench">${s.ench.map(([a, n]) => html`<span key=${a}>${a} ${n}</span>`)}</p>`}${s?.plus && html`<p>${s.plus.join('、')}</p>`}${s?.most && html`<p>還能用 ${s.left ?? 0} / ${s.most} 次</p>`}${s?.lore && html`<details><summary>伺服器寫的說明</summary>${s.lore.map((l, i) => html`<p key=${i}>${l}</p>`)}</details>`}</dd></div>`;
+  const good = G.bag.filter(s => s.ench || s.most || s.name), rest = G.bag.filter(s => !good.includes(s));
+  return html`<dialog ref=${ref} onClose=${close} onClick=${e => e.target === ref.current && ref.current.close()} aria-label="她的裝備"><header><h2>她的裝備</h2><button className="text" onClick=${() => ref.current.close()}>完成</button></header>
+    <div className="plan" tabIndex="0"><p className="when">${date(G.at)} 的樣子</p><h3>穿著的</h3><dl>${G.worn.map((s, i) => item(s, ['頭', '身體', '腿', '腳', '左手'][i], i))}</dl>${good.length > 0 && html`<h3>背包裡的工具和武器</h3><dl>${good.map((s, i) => item(s, '', i))}</dl>`}${rest.length > 0 && html`<h3>其他</h3><p className="when">${rest.map(s => `${name(s)} ×${s.n}`).join('、')}</p>`}</div></dialog>`;
+}
 /** 到現在打了幾場、打倒幾隻，精英怪另外算 */
 const fights = (marks, now) => { const all = marks.filter(m => m.t <= now && m.what.startsWith('打架：')), won = all.filter(m => m.what.endsWith('打倒了')), elite = won.filter(m => m.what.startsWith('打架：精英')).length; return all.length ? `${all.length} 場，打倒 ${won.length} 隻${elite ? `（精英怪 ${elite}）` : ''}` : ''; };
 /** 上一次回家時算的：莊園和外面還差幾格 */
@@ -219,10 +235,10 @@ function Nether({ tabs, watch }) {
 }
 
 function App() {
-  const hell = !!D?.nether?.trips.length, [tab, setTab] = useState(location.hash === '#code' || !D?.games.length ? 2 : hell && location.hash === '#nether' ? 1 : 0), [what, setWhat] = useState({ n: 0, start: 0 });
+  const hell = !!D?.nether?.trips.length, [tab, setTab] = useState(location.hash === '#code' || !D?.games.length ? 2 : hell && location.hash === '#nether' ? 1 : 0), [what, setWhat] = useState({ n: 0, start: 0 }), [plan, setPlan] = useState(false);
   const turn = t => { history.replaceState(null, '', ['#', '#nether', '#code'][t]); setTab(t); };
-  const tabs = html`<${Seg} name="看什麼" all=${[D?.games.length && [0, '每場重播'], hell && [1, '地獄追蹤'], [2, '程式關聯圖']].filter(Boolean)} now=${tab} pick=${turn} />`;
-  return html`<main className="app">${tab === 2 ? html`<${Code} tabs=${tabs} />` : tab ? html`<${Nether} tabs=${tabs} watch=${(n, start) => { setWhat({ n, start }); turn(0); }} />` : html`<${Replay} ...${what} pick=${n => setWhat({ n, start: 0 })} tabs=${tabs} />`}</main>`;
+  const tabs = html`<${Seg} name="看什麼" all=${[D?.games.length && [0, '每場重播'], hell && [1, '地獄追蹤'], [2, '程式關聯圖']].filter(Boolean)} now=${tab} pick=${turn} /><div className="more">${window.PROGRESS && html`<button className="text" onClick=${() => setPlan('plan')}>目前進度</button>`}${window.GEAR && html`<button className="text" onClick=${() => setPlan('gear')}>她的裝備</button>`}</div>`;
+  return html`<main className="app">${tab === 2 ? html`<${Code} tabs=${tabs} />` : tab ? html`<${Nether} tabs=${tabs} watch=${(n, start) => { setWhat({ n, start }); turn(0); }} />` : html`<${Replay} ...${what} pick=${n => setWhat({ n, start: 0 })} tabs=${tabs} />`}${plan === 'plan' && html`<${Progress} close=${() => setPlan(false)} />`}${plan === 'gear' && html`<${Gear} close=${() => setPlan(false)} />`}</main>`;
 }
 // 沒有場次紀錄還是看得到程式關聯圖
-load('list.js?' + Date.now()).catch(() => {}).then(() => ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`));
+Promise.all(['list.js', 'progress.js', 'gear.js'].map(f => load(f + '?' + Date.now()).catch(() => {}))).then(() => ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`));
