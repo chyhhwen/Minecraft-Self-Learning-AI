@@ -101,7 +101,8 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/boxes.rs`：新家的分類箱，放東西和拿東西
 - `bot/src/stock.rs`：配方表，算出要拿什麼、先做什麼、還缺什麼原料
 - `bot/src/claim.rs`：自己畫領地，會花金幣
-- `bot/src/coin.rs`：買地的金幣不夠時，自己挖花崗岩和閃長岩來賣
+- `bot/src/fish.rs`：釣魚，釣到的賣掉
+- `bot/src/coin.rs`：存錢買地和神話套裝，自己賣多的作物和石頭
 - `bot/src/build.rs`：量地、整地、照設計圖蓋、驗收
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，什麼時候講
 - `bot/src/words.rs`：她會講的句子，要加就加在這裡

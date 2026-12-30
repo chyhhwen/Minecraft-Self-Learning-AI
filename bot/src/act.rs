@@ -144,9 +144,10 @@ fn shelter(on: &[&ItemStack]) -> f64 { warded(on.iter().flat_map(|i| magic(i)).f
 fn suited(body: &Body, off: &[&ItemStack], on: &[&ItemStack]) -> f64 {
     let [a, t, h] = [0, 1, 2].map(|n| {
         let mut all = body[n].1.clone();
-        // 伺服器會改掉編號，找不到同編號的就找一樣多的。真的發生過：編號對不上，新春的加血算了兩次
-        for m in off.iter().flat_map(|i| adds(i, n)) {
+        // 伺服器會改掉編號，找不到同編號的就找一樣多的；也會把四件的合成一筆，那就直接扣掉。真的發生過：對不上，新春的加血算了兩次
+        for mut m in off.iter().flat_map(|i| adds(i, n)) {
             if let Some(at) = all.iter().position(|a| a.id == m.id).or(all.iter().position(|a| a.operation == m.operation && (a.amount - m.amount).abs() < 0.001)) { all.remove(at); }
+            else if m.operation == AttributeModifierOperation::AddValue && (!body[n].1.is_empty() || n == 2 && body[n].0 > 20. + m.amount) { m.amount = -m.amount; all.push(m); }
         }
         all.extend(on.iter().flat_map(|i| adds(i, n)));
         crate::most(body[n].0, &all)
@@ -1988,6 +1989,16 @@ pub mod tests {
         worn[0].1 = adds(&chest, 0).into_iter().map(|mut m| { m.id = "server:changed".into(); m }).collect();
         worn[1].1 = adds(&chest, 1);
         assert!((suited(&worn, &[&chest], &[&chest]) - suited(&plain, &[], &[&chest])).abs() < 0.01);
+        // 伺服器也會把加血直接算進底子，沒有列出加成
+        let mut life = plain.clone();
+        life[2] = (69.5, vec![]);
+        let hat = ItemStack::from(CarrotOnAStick).with_component(AttributeModifiers { modifiers: vec![azalea::registry::item::components::AttributeModifiersEntry { kind: Attribute::MaxHealth, modifier: AttributeModifier { id: "a:b".into(), amount: 8.5, operation: AttributeModifierOperation::AddValue }, slot: EquipmentSlotGroup::Head, display: Default::default() }] });
+        assert!((suited(&life, &[&hat], &[&hat]) - suited(&life, &[], &[])).abs() < 0.01);
+        // 四件合成一筆也一樣
+        let mut lump = worn.clone();
+        lump[0].1[0].amount += 5.;
+        lump[0].0 -= 5.;
+        assert!((suited(&lump, &[&chest], &[&chest]) - suited(&plain, &[], &[&chest])).abs() < 0.01);
         let of = |all: [ItemKind; 4]| { let all = all.map(ItemStack::from); suited(&plain, &[], &all.iter().collect::<Vec<_>>()) };
         assert!(of([DiamondHelmet, DiamondChestplate, DiamondLeggings, DiamondBoots]) > of([DiamondHelmet, DiamondChestplate, IronLeggings, IronBoots]) && of([IronHelmet, IronChestplate, IronLeggings, IronBoots]) > 20.);
         // 只帶最強兩把。兩把都不是斧頭，才多留最好的那把斧頭砍樹

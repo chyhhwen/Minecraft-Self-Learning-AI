@@ -48,7 +48,7 @@ impl Pen {
 
 #[derive(Debug, PartialEq)]
 enum Job {
-    /// 拿第幾格的一隻來吃
+    /// 拿第幾格的一隻，來吃或賣
     Cull(usize),
     /// 剪第幾格的羊毛
     Shear(usize),
@@ -58,10 +58,10 @@ enum Job {
     Lead(usize, EntityKind),
 }
 /// 接下來做什麼。wool 是哪一格的羊可以剪，hides 是缺皮革。pens 是每一格裡大的是什麼，ready 是可以再餵了沒，wild 是外面的，近的在前
-fn decide(pens: &[Vec<EntityKind>], ready: &[bool], wild: &[EntityKind], feeds: impl Fn(EntityKind) -> i32, hungry: bool, hides: bool, wool: Option<usize>) -> Option<Job> {
+fn decide(pens: &[Vec<EntityKind>], ready: &[bool], wild: &[EntityKind], feeds: impl Fn(EntityKind) -> i32, hungry: bool, trade: bool, wool: Option<usize>) -> Option<Job> {
     if hungry && let Some(i) = pens.iter().position(|p| p.len() >= SPARE) { return Some(Job::Cull(i)); }
-    // 牛養滿了又缺皮革，才拿一隻，剩下的會再生
-    if hides && let Some(i) = pens.iter().position(|p| p.len() >= FULL && p[0] == EntityKind::Cow) { return Some(Job::Cull(i)); }
+    // 養滿了才拿一隻去賣，剩下的會再生。牛還有皮革可以拿
+    if trade && let Some(i) = pens.iter().position(|p| p.len() >= FULL) { return Some(Job::Cull(i)); }
     if let Some(i) = wool { return Some(Job::Shear(i)); }
     let pair = |p: &Vec<EntityKind>| p.len() >= 2 && p.len() < FULL && p.iter().filter(|&&k| k == p[0]).count() >= 2 && feeds(p[0]) >= 2;
     if let Some(i) = (0..pens.len()).find(|&i| ready[i] && pair(&pens[i])) { return Some(Job::Breed(i)); }
@@ -117,10 +117,10 @@ impl Rancher {
         let fleece: Vec<EntityRef> = if short("white_wool") && act::count(bot, &ItemKind::Shears.into())? > 0 { crate::forage::woolly(bot)? } else { vec![] };
         let shaggy = |i: usize| -> Vec<&EntityRef> { fleece.iter().filter(|e| e.position().is_ok_and(|p| pens[i].holds(see::block_at(p)))).collect() };
         let wool = (0..pens.len()).find(|&i| !shaggy(i).is_empty());
-        let Some(job) = decide(&inside, &ready, &wild.iter().map(|a| a.1).collect::<Vec<_>>(), feeds, !act::has_food(bot), short("leather"), wool) else { return Ok(false) };
+        let Some(job) = decide(&inside, &ready, &wild.iter().map(|a| a.1).collect::<Vec<_>>(), feeds, !act::has_food(bot), crate::coin::saving() || short("leather"), wool) else { return Ok(false) };
         let begin = crate::TICKS.load(Relaxed);
         act::halt(bot, me).await?;
-        let (i, what) = match &job { Job::Cull(i) => (*i, "拿一隻來吃"), Job::Shear(i) => (*i, "剪羊毛"), Job::Breed(i) => (*i, "餵牠們生小的"), Job::Lead(i, _) => (*i, "引進柵欄") };
+        let (i, what) = match &job { Job::Cull(i) => (*i, "拿一隻來吃或賣"), Job::Shear(i) => (*i, "剪羊毛"), Job::Breed(i) => (*i, "餵牠們生小的"), Job::Lead(i, _) => (*i, "引進柵欄") };
         println!("        養動物：{what}，第 {} 格現在有 {} 隻", i + 1, inside[i].len());
         let pen = pens[i];
         let work = async {

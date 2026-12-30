@@ -54,6 +54,10 @@ pub async fn settle(bot: &Client) -> Try {
     if (!wide || build::razing() || build::hurting()) && let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
+    // 有兩條線就做一根魚竿，只差一條就去買
+    if let Err(e) = crate::coin::supply(bot).await { println!("        小東西沒買成：{e}"); }
+    if act::count(bot, &vec![ItemKind::MelonSlice].into())? > 0 && let Err(e) = craft(bot, &[("melon_seeds".to_string(), 4)].into()).await { println!("        西瓜種子沒做成：{e}"); }
+    if !crate::fish::rod(bot)? && act::count(bot, &vec![ItemKind::String].into())? + boxes::holds("string") >= 2 && let Err(e) = craft(bot, &[("fishing_rod".to_string(), 1)].into()).await { println!("        魚竿沒做成：{e}"); }
     let digs = build::digs(bot)?;
     if digs >= 32 && let Err(e) = craft(bot, &[("stone_shovel".to_string(), 2)].into()).await { println!("        石鏟沒做成：{e}"); }
     let (high, holes) = build::grades(bot)?;
@@ -377,7 +381,7 @@ const SAND: i32 = 32;
 const CROPS: u32 = 48;
 /// 家和田的近況。離遠了看不到，所以記著最後一次在附近看到的
 #[derive(Default)]
-pub struct Ledger { /** 沒東西可蓋，有空去挖石頭賣 */ idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
+pub struct Ledger { /** 沒東西可蓋，有空去挖石頭賣或釣魚 */ pub idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
 impl Ledger {
     pub fn new() -> Ledger { Ledger { boxes: boxes::all(), ..Default::default() } }
     /// 剛從家裡出來，箱子裡的東西會變

@@ -26,7 +26,7 @@ pub fn sort(k: ItemKind) -> usize {
 
 /// 身上留幾格，多的放箱子
 fn carry(k: ItemKind) -> usize {
-    if !home::keep(k) { 0 } else if matches!(k, ItemKind::Potion | ItemKind::SplashPotion) { 6 } else if k == ItemKind::StonePickaxe { crate::manor::PICKS } else if k == ItemKind::Cobblestone || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
+    if k == ItemKind::FishingRod { 1 } else if !home::keep(k) { 0 } else if matches!(k, ItemKind::Potion | ItemKind::SplashPotion) { 6 } else if k == ItemKind::StonePickaxe { crate::manor::PICKS } else if k == ItemKind::Cobblestone || k.to_str().ends_with("_log") || k.to_str().ends_with("_planks") { 2 } else { 1 }
 }
 
 /// 往上疊幾層。第 n 層的箱子編號要加 n × 6
@@ -215,7 +215,7 @@ fn needed(k: ItemKind) -> usize {
     let s = name(k);
     if k == ItemKind::StonePickaxe { return crate::manor::PICKS; }
     let tool = ["_sword", "_axe", "_pickaxe", "_shovel", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e));
-    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "chest", "stick", "golden_apple", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
+    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "chest", "stick", "golden_apple", "iron_ingot", "diamond", "fishing_rod"].contains(&s.as_str())) as usize
 }
 /// 只留去地底挖石頭要用的，其他全部分類放好。真的發生過：36 格每種留一格就滿了，挖到 y 42 就回來
 pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed, &[]).await }

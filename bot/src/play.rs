@@ -147,6 +147,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut hid = None; // 從第幾 tick 開始，封在洞裡等怪物走
     let mut chased = 0; // 連續追了幾次還沒打到
     let mut dodge = 0; // 到第幾步以前先不要再試著離開打不到的怪物
+    let mut angling = 0; // 什麼時候可以再去釣魚
     let mut mason = 0; // 蓋東西缺石頭的話，什麼時候要去挖，不等 AI 選
     let mut charge = 0; // 到第幾步以前先不要再主動上去打
     let mut fought = true; // 上次點完點數以後有沒有打過怪。一開始先看一次
@@ -520,6 +521,15 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Ok(true) => { state.0.lock().unwrap().doing = "養動物".into(); mood::think(bot, "養動物"); roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
                 Err(e) => { println!("        養動物：{e}"); roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
             }
+        }
+        // 沒東西可蓋就去釣魚，釣到的回家賣
+        if done && !weak && ledger.idle && w.ticks >= angling && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks) && crate::fish::rod(bot)? {
+            state.0.lock().unwrap().doing = "釣魚".into();
+            mood::think(bot, "釣魚");
+            angling = w.ticks + HOUR / 4;
+            if let Err(e) = crate::fish::trip(bot).await { println!("        沒釣成：{e}"); angling = w.ticks + HOUR; }
+            (job, roamed, no, all) = (None, true, 0, crate::bag(bot)?);
+            continue;
         }
         // AI 選了挖岩漿：知道哪裡有池子就去，不知道就往地底挖
         if on == Some(DELVE) && healthy && bench.is_none() && (busy || w.mouth.is_none()) && (w.foes.is_empty() || miner.digs() && !busy && crate::nether::quiet(bot)?) && float.is_none() {

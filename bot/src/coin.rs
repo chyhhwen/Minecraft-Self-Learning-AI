@@ -20,7 +20,12 @@ const SHOP: &str = "底下世界方塊商店";
 const FARM: &str = "農場品商店";
 /// 多出來的：在哪一館賣、連箱子裡的留幾個、一批最多賣幾個。安山岩留一些給蓋房子和填洞。小麥做麵包和餵動物，乾草塊蓋房子只要十幾塊。
 /// 乾草塊一塊抵九個小麥，一批少賣一點，價錢才不會一下跌太多
-const CROPS: [(ItemKind, &str, i32, i32); 3] = [(ItemKind::Wheat, FARM, 256, 64), (ItemKind::HayBlock, FARM, 64, 16), (ItemKind::Andesite, SHOP, 192, 64)];
+/// 魚全部賣；肉留一些自己吃
+const CROPS: [(ItemKind, &str, i32, i32); 12] = [
+    (ItemKind::Wheat, FARM, 256, 64), (ItemKind::HayBlock, FARM, 64, 16), (ItemKind::Andesite, SHOP, 192, 64),
+    (ItemKind::Cod, FARM, 0, 16), (ItemKind::Salmon, FARM, 0, 16), (ItemKind::Pufferfish, FARM, 0, 8), (ItemKind::TropicalFish, FARM, 0, 8),
+    (ItemKind::Beef, FARM, 16, 8), (ItemKind::Porkchop, FARM, 16, 8), (ItemKind::Mutton, FARM, 16, 8), (ItemKind::Chicken, FARM, 16, 8), (ItemKind::CookedBeef, FARM, 32, 16),
+];
 /// 不急著用錢的時候，比平常低這麼多成就先不賣
 const CALM: f64 = -20.;
 /// 看過價錢太低或沒賣成，隔這麼久才再去看
@@ -108,6 +113,78 @@ async fn buy(bot: &Client, name: &str, price: f64) -> Try {
         bot.wait_ticks(20).await;
     }
     Err(format!("裝備商店裡找不到 {name}").into())
+}
+
+/// 可以在系統商店買的小東西：在哪一館、最多幾個、一共最多花多少。只買一次，買過的記在 PAID
+struct Need { what: ItemKind, hall: &'static str, n: i32, most: f64 }
+/// 做魚竿缺的那條線
+const LINE: Need = Need { what: ItemKind::String, hall: "戰利品商店", n: 1, most: 20. };
+/// 西瓜片，做成種子
+const SEED: Need = Need { what: ItemKind::MelonSlice, hall: FARM, n: 4, most: 50. };
+/// 「購買：59.29」
+fn costs(lines: &[String]) -> Option<f64> { lines.iter().find_map(|l| l.trim().strip_prefix("購買：")?.replace(',', "").split_whitespace().next()?.parse().ok()) }
+/// 站在家裡：缺的小東西買一買
+pub async fn supply(bot: &Client) -> Try {
+    if have().is_none() || act::room(bot)? < 3 { return Ok(()); }
+    let has = |k: ItemKind| -> azalea::Result<i32> { Ok(act::count(bot, &vec![k].into())? + boxes::holds(&boxes::name(k))) };
+    // 只差一條的時候才買，買了就做得出魚竿
+    if !crate::fish::rod(bot)? && has(ItemKind::String)? == 1 { order(bot, &LINE).await?; }
+    // 貨架會輪替，賣小麥的時候剛看到有西瓜片才去買
+    let fresh = std::fs::read_to_string(PRICES).unwrap_or_default().lines().any(|l| l.starts_with("melon_slice ") && l.rsplit(' ').next().and_then(|t| t.parse::<u64>().ok()).is_some_and(|t| unix() < t + 600));
+    if fresh && has(ItemKind::MelonSeeds)? == 0 { order(bot, &SEED).await?; }
+    Ok(())
+}
+/// 上次沒買成是什麼時候
+static LATER: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+async fn order(bot: &Client, need: &Need) -> Try {
+    let name = boxes::name(need.what);
+    if bought().contains(&name) || LATER.lock().unwrap().is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
+    let did = shop(bot, need).await;
+    shut(bot).await;
+    if did.is_err() { *LATER.lock().unwrap() = Some(std::time::Instant::now()); }
+    did
+}
+async fn shop(bot: &Client, need: &Need) -> Try {
+    let (what, name) = (need.what, boxes::name(need.what));
+    let count = || act::count(bot, &vec![what].into());
+    let mut spent = 0.;
+    for _ in 0..need.n {
+        shut(bot).await;
+        bot.chat("/ds shop");
+        let n = slot(bot, |i| says(i, need.hall)).await?;
+        bot.get_container()?.left_click(n);
+        let mut at = None;
+        for _ in 0..6 {
+            slot(bot, |i| costs(&lore(i)).is_some()).await?;
+            bot.wait_ticks(10).await;
+            let all = bot.get_container()?.menu()?.slots();
+            let top = &all[..all.len().saturating_sub(36)];
+            learn(top);
+            at = top.iter().position(|i| i.kind() == what && costs(&lore(i)).is_some());
+            // 「1/3 頁」按右鍵是下一頁
+            let more = top.iter().position(|i| title(i).into_iter().chain(lore(i)).any(|l| l.contains("下一頁")));
+            let (None, Some(n)) = (at, more) else { break };
+            bot.get_container()?.right_click(n);
+            bot.wait_ticks(20).await;
+        }
+        let at = at.ok_or_else(|| format!("商店現在沒有賣 {name}"))?;
+        bot.get_container()?.left_click(at);
+        let n = slot(bot, |i| i.kind() == what && i.count() == 1 && says(i, "點擊：購買 1") && !says(i, "販售")).await?;
+        let price = costs(&lore(&bot.get_container()?.menu()?.slots()[n])).ok_or("看不到要多少錢")?;
+        if spent + price > need.most { return Err(format!("{name} 一個 {price:.2}，超過可以花的 {:.0}，不買", need.most).into()); }
+        // 先記再點，寧可少買也不要重複買
+        let mut paid = bought();
+        if !paid.contains(&name) { paid.push(name.clone()); crate::trial::save(PAID, paid.join("\n") + "\n")?; }
+        let had = count()?;
+        crate::claim::listen();
+        bot.get_container()?.left_click(n);
+        for _ in 0..60 { bot.wait_ticks(1).await; if count()? > had { break; } }
+        if count()? <= had { for l in crate::claim::heard() { println!("          伺服器：{l}"); } return Err(format!("點了購買，沒有拿到 {name}").into()); }
+        spent += price;
+        println!("        買了 1 個 {name}，{price:.2} 金幣");
+    }
+    crate::trace::mark(&format!("買了 {} 個 {name}，{spent:.2} 金幣", need.n));
+    Ok(())
 }
 
 /// 看過的價錢，一種一行：名字、金幣、比平常高幾成、什麼時候看的
@@ -225,7 +302,7 @@ async fn crop(bot: &Client, n: usize) -> Try {
     if left > stop { SEEN.lock().unwrap()[n] = Some(std::time::Instant::now()); }
     if left < had {
         println!("        {name} 賣了 {} 個，金幣 {begin:.2?} → {:.2?}", had - left, have());
-        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", _ => "安山岩" }, had - left));
+        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", ItemKind::Andesite => "安山岩", ItemKind::Cod => "鱈魚", ItemKind::Salmon => "鮭魚", ItemKind::Pufferfish => "河豚", ItemKind::TropicalFish => "熱帶魚", ItemKind::Beef => "牛肉", ItemKind::Porkchop => "豬肉", ItemKind::Mutton => "羊肉", ItemKind::Chicken => "雞肉", _ => "熟牛肉" }, had - left));
     }
     did
 }
@@ -303,6 +380,7 @@ mod tests {
         let paid = |all: &[&str]| rest(&all.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!((paid(&[]), paid(&["無極星神鎧胸甲"]), paid(&SUIT.map(|a| a.0))), (180_400., 123_200., 0.));
         let line = |s: &str| vec!["【玩家進階防具 ▸ 神話創世】".to_string(), s.to_string()];
+        assert_eq!((costs(&line("購買：1,600.14")), costs(&line("購買：11.01 ⬇31.20%")), costs(&line("出售：3"))), (Some(1600.14), Some(11.01), None));
         assert_eq!((tag(&line("▸ 售價：39,600 金幣")), tag(&line("» 左鍵點擊立即購買"))), (Some(39_600.), None));
     }
     #[test]
