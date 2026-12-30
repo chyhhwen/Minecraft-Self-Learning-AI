@@ -279,6 +279,13 @@ fn queue(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Draft, from:
         if deep > 1 { all.extend((-DEEP..3).filter(|&y| free(y) && at(spot(y)).is_some_and(|s| BlockKind::from(s).to_str().ends_with("_leaves"))).map(|y| (-2000 + y, spot(y), Need::Clear))); }
         all.extend((1..deep).filter(|&k| free(-k)).map(|k| if junk(-k) { (-1000 + k, spot(-k), Need::Clear) } else { (-1, spot(-k), Need::Put) }));
     }
+    // 要砍的樹幹被樹葉包住，看不到也砍不到，擋住的樹葉先清。
+    // 真的發生過：廣場上空剩兩截樹幹，三個小時都砍不掉，一直算沒整平，就不蓋新的
+    let hid: HashSet<BlockPos> = all.iter().filter(|a| a.2 == Need::Clear && at(a.1).is_some_and(|s| BlockKind::from(s).to_str().ends_with("_log")))
+        .flat_map(|a| (1..=3).map(move |k| a.1.down(k)).chain([(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().flat_map(move |(x, z)| (-1..=0).map(move |y| a.1 + BlockPos::new(x, y, z)))))
+        .filter(|&p| { let c = p - from; !plan.contains_key(&(c.x, c.y, c.z)) && at(p).is_some_and(|s| BlockKind::from(s).to_str().ends_with("_leaves")) }).collect();
+    let had: HashSet<BlockPos> = all.iter().map(|a| a.1).collect();
+    all.extend(hid.into_iter().filter(|p| !had.contains(p)).map(|p| (-3500 + p.y - from.y, p, Need::Clear)));
     // 自己以前隨手放的工作台，壓在設計圖上的也收掉
     all.extend(plan.spots.iter().flat_map(|&(x, z)| (0..3).map(move |y| (x, y, z))).filter(|&(x, y, z)| at(from + BlockPos::new(x, y, z)).is_some_and(|s| BlockKind::from(s) == BlockKind::CraftingTable) && !plan.contains_key(&(x, y, z)))
         .map(|(x, y, z)| (-1500, from + BlockPos::new(x, y, z), Need::Clear)));
@@ -836,10 +843,25 @@ fn item(want: &str) -> Option<ItemKind> { kind(want).parse().ok() }
 const RUBBLE: [ItemKind; 6] = [ItemKind::Netherrack, ItemKind::Tuff, ItemKind::Dirt, ItemKind::Andesite, ItemKind::CobbledDeepslate, ItemKind::Cobblestone];
 /// 是整地要填的洞，而且上面還會蓋一層
 fn deep(plan: &Plan, from: BlockPos, p: BlockPos) -> bool { let d = p - from; d.y < -1 && !plan.contains_key(&(d.x, d.y, d.z)) }
+/// 是整地要填的洞，最上面那層沒有土的時候用鵝卵石也行。上面要種東西的不行，beds 是整個帝國要種東西的地方
+fn paved(plan: &Plan, from: BlockPos, p: BlockPos, beds: &HashSet<(i32, i32)>) -> bool { let d = p - from; d.y == -1 && !plan.contains_key(&(d.x, d.y, d.z)) && !beds.contains(&(d.x, d.z)) }
+/// 整個帝國要種花、草、小麥的地方，連還沒蓋的也算
+fn beds() -> &'static HashSet<(i32, i32)> {
+    static BEDS: std::sync::OnceLock<HashSet<(i32, i32)>> = std::sync::OnceLock::new();
+    BEDS.get_or_init(|| Site::load().map_or(HashSet::new(), |s| planted(&estate::design(&Taste::new(s.seed, s.east), &PARTS))))
+}
+fn planted(plan: &Plan) -> HashSet<(i32, i32)> {
+    let soft = |k: &str| ["cornflower", "oxeye_daisy", "dandelion", "poppy", "short_grass", "tall_grass", "fern", "wheat"].contains(&k) || k.ends_with("_sapling") || k.ends_with("_tulip");
+    plan.iter().filter(|(c, w)| c.1 == 0 && soft(kind(w))).map(|(c, _)| (c.0, c.2)).collect()
+}
+/// 身上的鵝卵石可以拿幾個去填洞：墊腳的和等一下蓋房子要用的先留著
+fn stones(bot: &Client, owed: i32) -> i32 { (have(bot, ItemKind::Cobblestone).unwrap_or(0) - 64 - owed).max(0) }
+/// 還沒放的東西裡要幾個鵝卵石
+fn owed(plan: &Plan, from: BlockPos, all: &[(i32, BlockPos, Need)]) -> i32 { all.iter().filter(|a| a.2 == Need::Put && kind(wanted(plan, from, a.1)) == "cobblestone").count() as i32 }
 /// 這一格要拿什麼來放，身上沒有就是 None
 fn stuff(bot: &Client, plan: &Plan, from: BlockPos, p: BlockPos) -> Option<ItemKind> {
     let has = |i: &ItemKind| have(bot, *i).is_ok_and(|n| n > 0);
-    if deep(plan, from, p) { RUBBLE.into_iter().find(has) } else { item(wanted(plan, from, p)).filter(has) }
+    if deep(plan, from, p) { RUBBLE.into_iter().find(has) } else { item(wanted(plan, from, p)).filter(has).or_else(|| (paved(plan, from, p, beds()) && has(&ItemKind::Cobblestone)).then_some(ItemKind::Cobblestone)) }
 }
 fn have(bot: &Client, k: ItemKind) -> azalea::Result<i32> { act::count(bot, &vec![k].into()) }
 
@@ -1123,6 +1145,14 @@ fn patient(s: &mut (usize, usize, u32), done: usize, short: usize, arrived: bool
     *s = if s.0 == done && short >= s.1 { (done, s.1.min(short), s.2 + arrived as u32) } else { (done, short, 1) };
     short <= FEW as usize && s.2 >= 3
 }
+/// 整地最少剩過幾格，和回家幾趟都沒有變少
+static TIRED: Mutex<(usize, u32)> = Mutex::new((usize::MAX, 0));
+/// 剩沒幾格、回家三趟都沒有變少，就先往下蓋，以後每次回家還是會再試。
+/// 真的發生過：剩 9 格弄不掉，比 8 格多一格，三個小時都沒有蓋新的
+fn weary(s: &mut (usize, u32), left: usize, arrived: bool) -> bool {
+    *s = if left < s.0 || left > 64 { (left, 1) } else { (s.0, s.1 + arrived as u32) };
+    left <= 64 && s.1 >= 3
+}
 /// 不知道去哪裡拿原料的，缺了也算蓋好，有了再補
 fn rare(k: &str) -> bool { !crate::stock::common(k) }
 /// 差這麼多塊以內就可以蓋下一樣
@@ -1245,7 +1275,8 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
         *LEVEL.lock().unwrap() = Some([dig, hole]);
         if dig + hole > 0 { println!("        整地還要挖 {dig} 格、填 {hole} 格"); }
         // 沒有土也等，會到外面挖。真的發生過：沒有土就不等，地還沒平就開始蓋二樓，拆了屋頂
-        if dig > FEW as usize || hole > FEW as usize && (soil > 0 || !crate::soil::DRY.load(std::sync::atomic::Ordering::Relaxed)) { return Ok(None); }
+        let weary = weary(&mut TIRED.lock().unwrap(), dig + hole, arrived);
+        if !weary && (dig > FEW as usize || hole > FEW as usize && (soil > 0 || !crate::soil::DRY.load(std::sync::atomic::Ordering::Relaxed))) { println!("        地還沒整平，先不蓋新的"); return Ok(None); }
         // 自己的都平了，剩下的地先買下來再整
         let whole: Vec<_> = estate::design(&Taste::new(site.seed, site.east), &PARTS).into_keys().collect();
         let mine = claim::load();
@@ -1256,7 +1287,7 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
             }
         }
     }
-    if short > 0 && !patient(&mut STALL.lock().unwrap(), site.done.len(), short, arrived) { return Ok(None); }
+    if short > 0 && !patient(&mut STALL.lock().unwrap(), site.done.len(), short, arrived) { println!("        還少 {short} 塊沒補好，先不蓋新的"); return Ok(None); }
     if claim::load().is_empty() { return Err("不知道領地多大，不加蓋".into()); }
     let t = Taste::new(site.seed, site.east);
     let life = Life { food: act::count(bot, &act::food())?, gems: have(bot, ItemKind::Diamond)?, died: crate::grave::died() };
@@ -1280,9 +1311,10 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
     remember(bot)?;
     Ok(Some((p.name(), why)))
 }
-/// 整地還要挖幾格、填幾格。設計圖上有寫的不算
+/// 整地還要挖幾格、填幾格。設計圖上有寫的不算，浮在離地 4 格以上的也不算：砍剩的樹冠不是地面，不用等它才蓋新的。
+/// 高的土坡底下還有土，一樣會等
 fn grading(all: &[(i32, BlockPos, Need)], plan: &Plan, from: BlockPos) -> (usize, usize) {
-    let left = |n: Need| all.iter().filter(|a| a.2 == n && !given(a.1) && { let d = a.1 - from; !plan.contains_key(&(d.x, d.y, d.z)) }).count();
+    let left = |n: Need| all.iter().filter(|a| a.2 == n && !given(a.1) && { let d = a.1 - from; d.y < 4 && !plan.contains_key(&(d.x, d.y, d.z)) }).count();
     (left(Need::Clear), left(Need::Put))
 }
 /// 這一場試過做不到的，和試了幾趟。門的兩邊都站不到，或一趟試了 4 次還是不行才算；缺材料的不算
@@ -1501,15 +1533,17 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
         let pick = std::time::Instant::now();
         let soil = act::count(bot, &act::dirt())?; // 要在拿地圖之前數，不然會互等鎖死
+        let (beds, cobble) = (beds(), stones(bot, 0));
         let (total, able, perch) = {
             let world = bot.world()?;
             let world = world.read();
             let at = |p: BlockPos| world.get_block_state(p);
             let all = queue(at, &plan, from);
             let digs = all.iter().any(|(_, p, need)| *need == Need::Clear && land(*p) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4));
-            filling = hauling(filling, soil, digs, stuffed);
+            let cobble = (cobble - owed(&plan, from, &all)).max(0);
+            filling = hauling(filling, soil + cobble, digs, stuffed);
             let wait = if seal { HashSet::new() } else { floors(&plan, from, &all) };
-            let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !wait.contains(p) && turn(land(*p), *need, filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) })).copied().collect();
+            let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !wait.contains(p) && turn(land(*p), *need, filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) || cobble > 0 && paved(&plan, from, *p, beds) })).copied().collect();
             // 被弄壞的先修，都修好或現在修不了，才做別的
             let mut left = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
             if left.is_empty() { left = stage(able.clone()); }
@@ -1641,7 +1675,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let own: HashSet<String> = own.iter().filter(|k| item(k).is_some_and(|i| have(bot, i).is_ok_and(|n| n > 0))).cloned().collect();
             let rubble = RUBBLE.iter().any(|&i| have(bot, i).is_ok_and(|n| n > 0));
             let wait = if seal { HashSet::new() } else { floors(&plan, from, &all) };
-            let ok = |q: Perch, p: BlockPos, need: Need, w: &str| !wait.contains(&p) && turn(land(p), need, filling) && !later.contains(&p) && !given(p) && !bad.contains(&(q, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) });
+            let cobble = stones(bot, owed(&plan, from, &all));
+            let ok = |q: Perch, p: BlockPos, need: Need, w: &str| !wait.contains(&p) && turn(land(p), need, filling) && !later.contains(&p) && !given(p) && !bad.contains(&(q, p)) && fails.get(&p).is_none_or(|&n| n < 4) && (need == Need::Clear || if deep(&plan, from, p) { rubble } else { own.contains(kind(w)) || cobble > 0 && paved(&plan, from, p, beds) });
             // 再墊高要用的石頭，和下來要用的鎬
             let spare = act::count(bot, &act::filler())?.min(act::picks_left(bot)? as i32 - perch.high - 4);
             let (job, more, up) = {
@@ -1667,7 +1702,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 沒有鎬就先下來去補，補不到就跳過，不用手挖
             if need == Need::Clear && act::bare(bot, p)? { later.insert(p); if forged < 3 { blunt = true; break; } continue; }
             if need == Need::Clear { if let Err(e) = act::break_block(bot, p).await { println!("        拆不掉 {p:?}：{e}"); *fails.entry(p).or_insert(0) += 1; bad.insert((perch, p)); } else { did += 1; } refresh(&mut all, |p| bot.world().ok()?.read().get_block_state(p), &plan, from, p); continue; }
-            let fill = deep(&plan, from, p);
+            let fill = deep(&plan, from, p) || paved(&plan, from, p, beds);
             bot.hold(stuff(bot, &plan, from, p).ok_or("沒有這種東西")?)?;
             // 人不會剛好站在格子正中間，照眼睛真的在哪裡再算一次，樓梯和箱子才不會轉歪
             let eye = bot.eye_position()?;
@@ -2176,7 +2211,8 @@ mod tests {
         }
         let mut kinds = BTreeMap::<String, i32>::new();
         for (_, p, n) in queue(at, &plan, from) { if n == Need::Put { *kinds.entry(kind(wanted(&plan, from, p)).to_string()).or_default() += 1; } }
-        println!("要放的：{kinds:?}");
+        println!("要放的：{kinds:?}，其中會擋住往下蓋的：{:?}", kinds.keys().filter(|k| !rare(k)).collect::<Vec<_>>());
+        println!("要清的：{:?}", queue(at, &plan, from).iter().filter(|a| a.2 == Need::Clear).map(|a| (real(a.1), a.0, at(a.1).map(|s| BlockKind::from(s).to_str().to_string()))).collect::<Vec<_>>());
         let before = todo(at, &plan, from).len();
         let (did, climbed, left) = erect(&chunks, &plan, from, &mut me);
         println!("還有 {before} 件以上，做了 {did} 件，墊 {climbed} 格，剩 {:?}", left.iter().map(|(p, n)| (real(*p), *n, wanted(&plan, from, *p).to_string())).collect::<Vec<_>>());
@@ -2369,6 +2405,44 @@ mod tests {
         let each = all.iter().map(|a| a.2).sum::<i32>() as f64 / all.iter().map(|a| a.0).sum::<i32>() as f64;
         println!("平均放一塊屋頂墊 {each:.2} 格");
         assert!(all.iter().all(|a| a.3 == 0) && each < 2.8, "以前是 3.56 格");
+    }
+    #[test]
+    fn moves_on_when_a_few_spots_stay() {
+        let mut s = (usize::MAX, 0);
+        assert_eq!([9, 9, 9, 9].map(|n| weary(&mut s, n, true)), [false, false, true, true]);
+        assert!(!weary(&mut s, 4, true) && !weary(&mut s, 4, false) && !weary(&mut s, 400, true) && !weary(&mut s, 400, true) && !weary(&mut s, 400, true), "有變少就再等，還很多就一直整");
+    }
+    #[test]
+    fn floating_leaves_are_not_ground() {
+        let from = BlockPos::new(4, 70, 4);
+        let all = [(0, 0, Need::Clear), (0, 3, Need::Clear), (0, 6, Need::Clear), (1, -1, Need::Put), (2, 0, Need::Clear)].map(|(x, y, n)| (0, from + BlockPos::new(x + 900, y, 900), n));
+        assert_eq!(grading(&all, &Plan::from([((902, 0, 900), "oak_fence".to_string())]), from), (2, 1));
+    }
+    /// 樹葉包住的樹幹也清得掉
+    #[test]
+    fn clears_leaves_around_a_hidden_trunk() {
+        let (_near, chunks) = meadow();
+        let from = BlockPos::new(4, 70, 4);
+        let mut plan = Draft::from(Plan::new());
+        plan.level = (20..30).flat_map(|x| (20..30).map(move |z| (x, z))).collect();
+        let top = from + BlockPos::new(25, 6, 25);
+        for x in -2..=2 { for y in -1..=1 { for z in -2..=2 { chunks.set_block_state(top + BlockPos::new(x, y, z), BlockKind::OakLeaves.into()); } } }
+        for y in 0..2 { chunks.set_block_state(top.up(y), BlockKind::OakLog.into()); }
+        // 底下要有東西，整地才會看到這棵樹：真的那棵站在土上
+        chunks.set_block_state(from + BlockPos::new(25, 0, 25), BlockKind::Dirt.into());
+        let mut me = from + BlockPos::new(10, 0, 10);
+        let left = erect(&chunks, &plan, from, &mut me).2;
+        assert!(left.is_empty() && chunks.get_block_state(top).is_some_and(|s| s.is_air()), "{left:?}");
+    }
+    /// 洞的最上面那層可以用鵝卵石，圖上有寫的和要種東西的不行，填好以後也不會再挖掉
+    #[test]
+    fn fills_the_top_with_cobble_too() {
+        let from = BlockPos::new(4, 70, 4);
+        let plan = Plan::from([((0, -1, 0), "dirt".to_string()), ((1, 0, 0), "cornflower".to_string()), ((3, 0, 0), "oak_fence".to_string())]);
+        let beds = planted(&plan);
+        let ok = |x: i32, y: i32| paved(&plan, from, from + BlockPos::new(x, y, 0), &beds);
+        assert!(ok(2, -1) && ok(3, -1) && !ok(0, -1) && !ok(1, -1) && !ok(2, 0) && !ok(2, -2));
+        assert!(!soil(BlockKind::Cobblestone.into()) && !litter(BlockKind::Cobblestone.into(), true), "填好的不能又當成要挖的");
     }
     /// 屋頂上放歪的兩塊會拆掉，屋頂本身不動
     #[test]

@@ -53,7 +53,19 @@ pub async fn settle(bot: &Client) -> Try {
         if let Err(e) = done { println!("        蓋到一半：{e}"); }
         // 高的地方都挖完了還有洞，就到外面挖土回來填。真的發生過：排在蓋房子前面，
         // 出門清背包把備好的樓梯和木板放回箱子，屋頂拆了蓋不回去；舊屋頂要拆的也不能算成整地要挖的
-        if holes > 8 && high < 32 && act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64 && home::warp(bot).await? {
+        // 沒有土就先拿箱子裡的鵝卵石填，留一些蓋房子
+        let holes = build::grades(bot)?.1;
+        let spare = (boxes::holds("cobblestone") - KEPT).min(holes as i32 + 64).min(448);
+        let bare = act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64;
+        if holes > 8 && high < 32 && bare && spare >= 32 && home::warp(bot).await? {
+            if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+            println!("        沒有土，拿 {spare} 個鵝卵石填洞，還有 {holes} 格");
+            let had = act::count(bot, &ItemKind::Cobblestone.into())?;
+            match craft(bot, &[("cobblestone".to_string(), had + spare)].into()).await { Ok(()) => if let Err(e) = build::work(bot, RAZE).await { println!("        填到一半：{e}"); }, Err(e) => println!("        鵝卵石沒拿到：{e}") }
+            build::remember(bot)?;
+        }
+        let holes = build::grades(bot)?.1;
+        if holes > 8 && high < 32 && bare && boxes::holds("cobblestone") < KEPT + 32 && home::warp(bot).await? {
             if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
             if let Err(e) = craft(bot, &[("stone_shovel".to_string(), 3)].into()).await { println!("        石鏟沒做成：{e}"); }
             crate::soil::haul(bot, holes).await?;
@@ -225,6 +237,8 @@ pub async fn picks(bot: &Client) -> Try {
     if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? == 0 { return Err("沒有石鎬".into()); }
     Ok(())
 }
+/// 填洞的時候，箱子裡留幾個鵝卵石蓋房子和做石鎬
+const KEPT: i32 = 256;
 /// 新的石鎬能挖幾次
 const FRESH: u32 = 131;
 /// 從箱子拿材料，做得出來的先做好
@@ -262,7 +276,7 @@ fn loads(lack: &Pile, have: &Pile, free: usize) -> Vec<(&'static str, i32)> {
     }
     out
 }
-/// 用家裡和鐵匠鋪的熔爐燒玻璃、石頭和金錠：每個熔爐放一爐，下次回家再拿，人不用等
+/// 用家裡和鐵匠鋪的熔爐燒玻璃、石頭、鐵錠和金錠：每個熔爐放一爐，下次回家再拿，人不用等
 async fn kiln(bot: &Client, lack: &Pile) -> Try {
     // 上次放了哪幾個熔爐，一行一個
     let baking: Vec<String> = std::fs::read_to_string(BAKING).unwrap_or_default().lines().map(|l| l.to_string()).collect();
@@ -425,6 +439,8 @@ mod tests {
         assert_eq!(loads(&lack, &pile(&[("cobblestone", 999), ("sand", 5), ("coal", 64)]), 5), [("cobblestone", 64), ("cobblestone", 64), ("cobblestone", 64), ("cobblestone", 8), ("sand", 5)]);
         assert_eq!(loads(&lack, &pile(&[("cobblestone", 999), ("coal", 2)]), 5), [("cobblestone", 16)]);
         assert!(loads(&lack, &pile(&[("cobblestone", 999)]), 5).is_empty(), "沒有煤");
+        let iron = pile(&[("raw_iron", 39), ("coal", 64)]);
+        assert_eq!(loads(&crate::smith::smelts(&iron), &iron, 2), [("raw_iron", 39)], "箱子裡的生鐵也要燒");
         assert!(loads(&pile(&[]), &pile(&[("cobblestone", 999), ("coal", 9)]), 5).is_empty());
     }
     /// 種子丟到剩 512 顆以上，不會丟過頭；落葉全丟

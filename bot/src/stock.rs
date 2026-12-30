@@ -67,7 +67,7 @@ const RECIPES: [Recipe; 54] = [
     ("ender_eye", 1, "PE", &[('P', "blaze_powder"), ('E', "ender_pearl")]),
 ];
 /// 要用熔爐燒的：燒出什麼、拿什麼燒
-pub const SMELT: [(&str, &str); 4] = [("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris")];
+pub const SMELT: [(&str, &str); 5] = [("iron_ingot", "raw_iron"), ("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris")];
 /// 自己知道去哪裡拿的原料。做得出來、又只要這些的才會等材料；其他的缺了也算蓋好，有了再補
 const FOUND: [&str; 3] = ["oak_log", "cobblestone", "cobbled_deepslate"];
 

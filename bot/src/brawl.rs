@@ -72,8 +72,8 @@ pub fn rival(bot: &Client) -> azalea::Result<Option<(EntityRef, Kind, Vec3)>> {
 const BLOW: f64 = 12.5;
 /// 退著打的時候，平均一秒還是會被打中幾下。模擬裡最多 0.05，精英怪還有技能，當成 3 倍
 const LEAK: f64 = 0.15;
-/// 在隧道裡沒地方退，會多挨幾下
-const TIGHT: f64 = 2.;
+/// 在隧道裡沒地方退，會多挨幾下。真的量到：血差不多的精英殭屍，地面上掉 3 滴，地底掉 20 滴
+const TIGHT: f64 = 6.;
 /// 每隻普通怪一秒大約多掉幾滴
 const MOB: f64 = 0.3;
 /// 最多同時打幾隻精英怪、旁邊幾隻普通怪。地面上有 18 隻一群的，不惹
@@ -306,7 +306,8 @@ mod tests {
         assert!(dares(&o, false));
         assert!(!dares(&Odds { hp: 18., ..o.clone() }, false) && dares(&Odds { hp: 18., ..o.clone() }, true), "開打要六成血，打起來就打完");
         assert!(!dares(&Odds { hp: 12., ..o.clone() }, true) && dares(&Odds { hp: 12., elites: vec![40.], ..o.clone() }, true), "剩不到四成就逃，快打倒了就打完");
-        assert!(dares(&Odds { elites: vec![115., 115.], ..o.clone() }, false) && dares(&Odds { pack: 3, ..o.clone() }, false) && dares(&Odds { tight: true, ..o.clone() }, false), "兩隻、旁邊有普通怪、在隧道裡也打");
+        assert!(dares(&Odds { elites: vec![115., 115.], ..o.clone() }, false) && dares(&Odds { pack: 3, ..o.clone() }, false) && dares(&Odds { tight: true, elites: vec![65.], ..o.clone() }, false), "兩隻、旁邊有普通怪、在隧道裡遇到血少的也打");
+        assert!(!dares(&Odds { tight: true, ..o.clone() }, false), "在隧道裡，血多的不打");
         assert!(!dares(&Odds { elites: vec![65.; 4], ..o.clone() }, true) && !dares(&Odds { pack: 6, ..o.clone() }, true), "一大群就逃");
         assert!(!dares(&Odds { geared: false, ..o.clone() }, false) && !dares(&Odds { food: 7, ..o.clone() }, false));
         assert!(!dares(&Odds { elites: vec![1000.], ..o.clone() }, false), "世界王打不完");

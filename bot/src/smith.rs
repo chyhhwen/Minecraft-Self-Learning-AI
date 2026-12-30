@@ -46,8 +46,9 @@ pub fn gold(have: &Pile, left: usize) -> i32 {
 }
 /// 有金子卻沒蘋果，砍橡樹的時候多打一點樹葉
 pub fn hungry(have: &Pile) -> bool { of(have, "golden_apple") < APPLES && of(have, "apple") == 0 && of(have, "gold_ingot") + of(have, "raw_gold") >= 8 }
-/// 這次要燒的：有多少粗金和遺骸就燒多少，最後變成什麼、幾個
-pub fn smelts(have: &Pile) -> Pile { [("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris")].into_iter().filter(|a| of(have, a.1) > 0).map(|a| (a.0.to_string(), of(have, a.1))).collect() }
+/// 這次要燒的：有多少生鐵、粗金和遺骸就燒多少，最後變成什麼、幾個。
+/// 真的發生過：生鐵收進箱子就沒再燒，鐵錠湊不到 12 個，一直在找鐵，不去挖蓋房子的石頭
+pub fn smelts(have: &Pile) -> Pile { [("iron_ingot", "raw_iron"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris")].into_iter().filter(|a| of(have, a.1) > 0).map(|a| (a.0.to_string(), of(have, a.1))).collect() }
 
 /// 身上和背包裡還是鑽石的、沒有自己名字的（有名字的是伺服器的特殊東西，不動）
 pub fn left(bot: &Client) -> azalea::Result<Vec<&'static str>> {
