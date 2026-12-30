@@ -60,6 +60,9 @@ const IRON: u32 = 12;
 fn may_eat(w: &World) -> bool {
     w.foes.is_empty() || w.sealed() || w.food <= 10 && w.foes.iter().all(|f| (f.x - w.x).abs().max((f.y - w.y).abs()) >= 8)
 }
+/// 剛剛打不到牠，血又在掉，就不要站在牠看得到的地方：(要不要離開, 逃不掉要不要圍起來)。
+/// 真的發生過：隔著東西打不到掠奪者，魔法也放不出來，就站在原地 90 秒，被射到死
+fn pinned(missed: bool, hp: f32, most: f32) -> (bool, bool) { (missed && hp < most * 0.9, missed && hp <= most * 0.5) }
 /// 血少到該傳送回家了嗎：在水裡沒辦法休息，低於要補血的線就回；在陸地上剩 10 滴以下才回。
 /// 真的發生過：從精英怪手上逃開，剩 1.9 滴血，在水裡就跳過補血，照平常找樹，又游回怪物旁邊
 fn flees_home(hp: f32, low: i32, wet: bool) -> bool { hp <= if wet { low as f32 } else { act::HURT } }
@@ -143,6 +146,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut resting = false; // 正在休息回血
     let mut hid = None; // 從第幾 tick 開始，封在洞裡等怪物走
     let mut chased = 0; // 連續追了幾次還沒打到
+    let mut dodge = 0; // 到第幾步以前先不要再試著離開打不到的怪物
+    let mut mason = 0; // 蓋東西缺石頭的話，什麼時候要去挖，不等 AI 選
     let mut charge = 0; // 到第幾步以前先不要再主動上去打
     let mut fought = true; // 上次點完點數以後有沒有打過怪。一開始先看一次
     let mut gemmed = 0; // 第幾 tick 之後才能再為了做鑽石裝回家
@@ -636,7 +641,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 if !hunt && legal & !(1 << task::COW) != 0 { legal &= !(1 << task::COW); }
                 // 裝備還沒做齊就不下去挖鑽石
                 if want > 0 && legal & !(1 << task::GEM) != 0 { legal &= !(1 << task::GEM); }
-                let t = if let Some(t) = (want > 0).then(|| task::outfit(&w, &near, can, want, fed, &stuck)).flatten() { t } else {
+                // 城牆缺的石頭要自己去挖。真的發生過：回家清完背包就忘了，一整晚一塊都沒挖
+                let stone = done && w.ticks >= mason && w.foes.is_empty() && float.is_none() && w.mouth.is_none() && ledger.rock().is_some() && miner.unfit(bot, w.ticks)?.is_none();
+                if stone { mason = w.ticks + HOUR / 6; }
+                let t = if stone { 1 } else if let Some(t) = (want > 0).then(|| task::outfit(&w, &near, can, want, fed, &stuck)).flatten() { t } else {
                     task::observe(&w, &near, &mut o);
                     sample(&net.forward(&o, legal).p, legal, &mut rng)
                 };
@@ -651,7 +659,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::nether::quiet(bot)?;
                         // 背包太滿就先回家放東西，不然挖沒幾格就滿了
                         if miner.unfit(bot, w.ticks)?.is_none() && w.ticks >= emptied && act::room(bot)? < SPACE {
-                            emptied = w.ticks + HOUR / 6;
+                            (emptied, mason) = (w.ticks + HOUR / 6, 0); // 出門以後接著挖
                             println!("        背包只剩 {} 格，先回家放東西再去挖石頭", act::room(bot)?);
                             if crate::home::warp(bot).await? {
                                 if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
@@ -670,7 +678,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         if said != barred { println!("        缺 {n} 個 {}，還沒去地底挖：{said}", what.to_str()); barred = said; }
                         // 離家太遠或附近不安全，就先回家，從家旁邊挖下去
                         if bar.is_none() && w.ticks >= fetch && !crate::build::indoors(me) {
-                            fetch = w.ticks + HOUR / 6;
+                            (fetch, mason) = (w.ticks + HOUR / 6, 0);
                             if crate::home::warp(bot).await? { crate::home::leave(bot).await?; (roamed, no, all) = (true, 0, crate::bag(bot)?); continue; }
                         }
                     }
@@ -764,6 +772,28 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             (prowl, chase) = (TICKS.load(Relaxed) - begin + 600, 0); // 等法力回來再找下一隻
             all = crate::bag(bot)?;
             (roamed, job, no) = (true, None, 0);
+            continue;
+        }
+        // 打不到、牠卻打得到人，就走到牠看不到的地方。逃不掉又剩一半血，才圍起來
+        let (go, wall) = pinned(step < charge, bot.health()?, *crate::MOST.lock().unwrap());
+        if go && step >= dodge && w.mouth.is_none() && float.is_none() && let Some((far, at)) = crate::brawl::prey(bot, act::WARY)? {
+            println!("[{}] 第 {} 步  打不到 {far:.1} 格外的怪物，離開牠  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, bot.health()?);
+            state.0.lock().unwrap().doing = "保命：離開打不到的怪物".into();
+            mood::think(bot, "保命：離開打不到的怪物");
+            act::halt(bot, me).await?;
+            if crate::go::retreat(bot).await? { println!("        傳送回家躲開了，血 {:.1}", bot.health()?); }
+            else if let Err(e) = crate::go::flee(bot, &fence, &[at], 24.).await {
+                println!("        沒走掉：{e}");
+                dodge = step + 4;
+                if wall && w.inv[DIRT] + w.inv[COBBLE] >= 9 {
+                    let first = (0..4).max_by_key(|&d| DIRS[d].0 * (at.x - me.x) + DIRS[d].1 * (at.z - me.z)).unwrap_or(0);
+                    match act::shell(bot, see::block_at(bot.position()?), first).await {
+                        Ok((put, shut)) => println!("        圍起來，放了 {} 塊，{}", put.len(), if shut { "四面都堵住了" } else { "還有洞" }),
+                        Err(e) => println!("        沒圍起來：{e}"),
+                    }
+                }
+            }
+            (roamed, job, no, all) = (true, None, 0, crate::bag(bot)?);
             continue;
         }
         // 打不贏的精英怪就逃，牠們有 65 滴血以上。地面上往反方向衝刺；地底先堵住再往反方向挖。
@@ -1000,6 +1030,7 @@ mod tests {
     /// 剩 1.9 滴血又在水裡，要回家；血夠就不用
     #[test]
     fn goes_home_when_nearly_dead() {
+        assert!(pinned(true, 45., 69.5) == (true, false) && pinned(true, 30., 69.5) == (true, true) && pinned(false, 5., 69.5) == (false, false) && pinned(true, 69.5, 69.5) == (false, false));
         assert!(flees_home(1.9, 18, true) && flees_home(1.9, 18, false) && flees_home(17., 18, true));
         assert!(!flees_home(17., 18, false) && !flees_home(25., 18, true));
     }
