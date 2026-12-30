@@ -156,7 +156,7 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     let mut b = Build::new();
     if has(Path) { path(t, &mut b, has(Porch), has(Field), has(Pen)); }
     if has(House) { house(t, &mut b, has(Upper), has(Chimney)); }
-    if has(Shelves) { for (n, p) in shelves(t).into_iter().enumerate().skip(6) { set(&mut b, p, case(n)); } }
+    if has(Shelves) { for p in shelves(t).into_iter().skip(6) { set(&mut b, p, CASE); } }
     if has(Porch) { porch(t, &mut b); }
     if has(Enchant) { library(t, &mut b); }
     if has(Field) { field(&mut b, t.side(true, 11), 24, t.post); }
@@ -171,7 +171,7 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     if has(Avenue) { avenue(b); }
     if has(Plaza) { plaza(b, has(Statue)); }
     if has(Huts) { for (n, (x, z)) in [(11, 69), (21, 69), (31, 69), (21, 79), (31, 79)].into_iter().enumerate() { hut(t, b, (t.at(x, 7), z), (7, 7), n); } }
-    if has(Granary) { hut(t, b, (t.at(11, 11), 55), (11, 9), 1); for n in 0..4 { for h in 0..2 { set(b, (t.at(11, 11) + 2 + n * 2, h, 56), "barrel facing=south,open=false"); } } }
+    if has(Granary) { hut(t, b, (t.at(11, 11), 55), (11, 9), 1); for n in 0..4 { for h in 0..2 { set(b, (t.at(11, 11) + 2 + n * 2, h, 56), CASE); } } }
     if has(Farms) { for z in [13, 27, 41] { field(b, t.at(11, 11), z, t.post); } }
     if has(Smithy) { smithy(t, b); }
     if has(Market) { market(t, b); }
@@ -238,12 +238,12 @@ fn walls(t: &Taste, b: &mut Build, (x, y, z): At, w: i32, d: i32, foot: bool) {
 /// 屋裡六個分類箱的位置，從西到東
 pub fn boxes(t: &Taste) -> Vec<At> { (3..9).map(|n| (t.west() + n, 0, NORTH + 1)).collect() }
 
-/// 疊幾層。最上面那層頂著天花板，箱子會打不開，全部用木桶
-pub const LAYERS: i32 = 4;
+/// 疊幾層，全部用箱子。木桶是實心的，壓在箱子上面，底下那個就打不開，所以最高那格也空著
+pub const LAYERS: i32 = 3;
 /// 連上面幾層一起，從下往上，一層六個
 pub fn shelves(t: &Taste) -> Vec<At> { (0..LAYERS).flat_map(|h| boxes(t).into_iter().map(move |(x, _, z)| (x, h, z))).collect() }
-/// 第 n 個分類箱用什麼。箱子和木桶交錯放，兩個箱子並排會合成一個大箱子
-fn case(n: usize) -> &'static str { if n % 2 == 0 && n < 18 { "chest facing=south,type=single,waterlogged=false" } else { "barrel facing=south,open=false" } }
+/// 分類箱。並排會合成一個大箱子，所以要蹲著放
+pub const CASE: &str = "chest facing=south,type=single,waterlogged=false";
 
 /// 房子的大門，和 p 是不是在屋裡（二樓也算）
 pub fn entry(t: &Taste) -> At { (t.mid() + CORE.0, 0, NORTH + t.deep - 1 + CORE.1) }
@@ -285,9 +285,8 @@ fn house(t: &Taste, b: &mut Build, upper: bool, chimney: bool) {
     } }
     if d >= 9 { for a in [x, x + w - 1] { b.insert((a, top + 2, z + d / 2), "glass ".into()); } }
     // 家具靠北邊的牆
-    for (n, what) in ["crafting_table ", "furnace facing=south,lit=false", "chest facing=south,type=single,waterlogged=false", "barrel facing=south,open=false"].into_iter().enumerate() { set(b, (x + 1 + n as i32, 0, z + 1), what); }
-    // 分類箱再多四個
-    for (n, p) in boxes(t).into_iter().enumerate().skip(2) { set(b, p, case(n)); }
+    for (n, what) in ["crafting_table ", "furnace facing=south,lit=false"].into_iter().enumerate() { set(b, (x + 1 + n as i32, 0, z + 1), what); }
+    for p in boxes(t) { set(b, p, CASE); }
     for a in [x + 1, x + w - 2] { b.insert((a, 0, z + d - 2), "torch ".into()); }
     if chimney {
         // 在西邊的外牆，比屋脊高兩格
@@ -499,7 +498,7 @@ fn market(t: &Taste, b: &mut Build) {
             if c == z + 3 && a > x && a < x + 4 { b.insert((a, 0, c), slab("oak_slab").replace("bottom", "top")); }
         } }
         connect(b, [(x, z), (x + 4, z), (x, z + 3), (x + 4, z + 3)].iter().flat_map(|&(a, c)| (0..3).map(move |h| (a, h, c))).collect(), "oak_fence", false);
-        for a in x + 1..x + 4 { set(b, (a, 0, z), ["barrel facing=south,open=false", "hay_block axis=y", "chest facing=south,type=single,waterlogged=false"][(a - x - 1) as usize]); }
+        for a in x + 1..x + 4 { set(b, (a, 0, z), [CASE, "hay_block axis=y", CASE][(a - x - 1) as usize]); }
     }
 }
 /// 鐵匠鋪：石頭小屋，裡面一排熔爐，外面有煙囪

@@ -561,7 +561,7 @@ async function animal(kind, baby) {
 async function thing(id) {
   for (const p of ['item/' + id, 'block/' + id, `block/${id}_front`, `block/${id}_side`, 'entity/experience/' + id]) {
     const skin = await wear(find(`textures/${p}.png`)), side = { tile: skin, uv: [0, 0, 1, 1], color: p[0] === 'e' ? [.6, 1, .2] : null }; // 經驗球的圖是白的
-    if (skin) return p[0] === 'b' ? cuboid([-2, 0, -2], [2, 4, 2], () => side) : cuboid([-4, 0, 0], [4, 8, 0], f => /north|south/.test(f) && side);
+    if (skin) return p[0] === 'b' ? cuboid([-2, 0, -2], [2, 4, 2], () => side) : cuboid([-4, 0, 0], [4, 8, 0], f => f === 'south' ? side : f === 'north' && { ...side, uv: [1, 0, 0, 1] }); // 背面跟正面左右相反，從兩邊看才是同一把
   }
 }
 

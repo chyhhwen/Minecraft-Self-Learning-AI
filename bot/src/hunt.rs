@@ -297,6 +297,8 @@ pub async fn trip(bot: &Client, fence: &Fence, minutes: u64) -> Try {
         while Instant::now() < until {
             let me = see::block_at(bot.position()?);
             if bot.health()? < *crate::MOST.lock().unwrap() * 0.8 { println!("        血剩 {:.1}", bot.health()?); return Err(HOME.into()); }
+            // 石鎬快斷了就先做，做不出來又沒有鑽石鎬可以用就回家
+            if let Err(e) = crate::trek::picks(bot, me).await && see::lasts(bot, ItemKind::DiamondPickaxe)? < 150 { println!("        {e}"); return Err(HOME.into()); }
             let elite = act::elites(bot, SHY)?.into_iter().min_by_key(|p| p.distance_squared_to(me));
             if let Some(p) = elite {
                 let far = p.center().distance_to(me.center());

@@ -113,7 +113,7 @@ fn put(chunks: &ChunkStorage, eye: Vec3, reach: f64, at: BlockPos, want: &str) -
     let half = prop(want, "half").or(prop(want, "type"));
     for (x, y, z) in [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)] {
         let wall = at + BlockPos::new(x, y, z);
-        if chunks.get_block_state(wall).is_none_or(|s| s.is_air() || opens(s)) { continue; }
+        if chunks.get_block_state(wall).is_none_or(|s| s.is_air() || opens(s) && !(k == "chest" && y == -1)) { continue; } // 箱子是蹲著放的，可以點底下那個箱子的頂面
         let ok = match prop(want, "axis") { Some("x") => x != 0, Some("y") => y != 0, Some("z") => z != 0, _ => true }
             && match k {
                 "torch" => y == -1,
@@ -877,6 +877,59 @@ pub fn boxes(bot: &Client) -> Try<Option<Vec<Option<BlockPos>>>> {
     for p in all { let s = act::block(bot, p)?; let k = BlockKind::from(s); found.push((k == BlockKind::Chest || k == BlockKind::Barrel).then_some(p)); }
     Ok(found.iter().any(|p| p.is_some()).then_some(found))
 }
+/// 要換掉的舊箱子，和紀錄是第幾個：木桶、放歪的，還有最高那格的。最高的先，它們壓著底下的箱子
+pub fn relics(bot: &Client) -> Try<Vec<(usize, BlockPos)>> {
+    let Some(site) = Site::load() else { return Ok(vec![]) };
+    let row = estate::boxes(&Taste::new(site.seed, site.east));
+    let mut old = vec![];
+    for h in (0..=estate::LAYERS).rev() { for (i, &(x, _, z)) in row.iter().enumerate() {
+        let p = site.from + BlockPos::new(x + estate::CORE.0, h, z + estate::CORE.1);
+        let s = act::block(bot, p)?;
+        if relic(s, h) { old.push((h as usize * row.len() + i, p)); }
+    } }
+    Ok(old)
+}
+/// 分類箱的位置裡還空著的
+pub fn bays(bot: &Client) -> Try<Vec<BlockPos>> {
+    let Some(site) = Site::load() else { return Ok(vec![]) };
+    let plan = site.draft();
+    let all = estate::shelves(&Taste::new(site.seed, site.east)).into_iter().map(|(x, y, z)| (x + estate::CORE.0, y, z + estate::CORE.1)).filter(|c| plan.get(c).is_some_and(|w| kind(w) == "chest"));
+    let mut open = vec![];
+    for (x, y, z) in all { let p = site.from + BlockPos::new(x, y, z); if act::block(bot, p)?.is_air() { open.push(p); } }
+    Ok(open)
+}
+/// 站在前面放一個箱子。要蹲著，不然會跟旁邊的合成大箱子；正面要朝著房間
+pub async fn rack(bot: &Client, p: BlockPos) -> Try {
+    bot.hold(ItemKind::Chest)?;
+    bot.set_crouching(true);
+    let did = async {
+        bot.wait_ticks(4).await;
+        let eye = bot.eye_position()?;
+        let reach = bot.attributes()?.block_interaction_range.calculate();
+        let (wall, point) = { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach, p, estate::CASE) }.ok_or("這裡放不到箱子")?;
+        act::face(bot, point).await?;
+        bot.block_interact(wall);
+        for _ in 0..12 { bot.wait_ticks(1).await; if BlockKind::from(act::block(bot, p)?) == BlockKind::Chest { return Ok(()); } }
+        Err("箱子沒放上去".into())
+    }.await;
+    bot.set_crouching(false);
+    bot.wait_ticks(3).await;
+    did
+}
+/// 別的地方的舊木桶，設計圖已經改成箱子了。編號從 100 開始，不會跟分類箱的紀錄撞到
+pub fn casks(bot: &Client) -> Try<Vec<(usize, BlockPos)>> {
+    let Some(site) = Site::load().filter(|s| !s.razing()) else { return Ok(vec![]) };
+    let world = bot.world()?;
+    let world = world.read();
+    let mut all: Vec<BlockPos> = site.draft().iter().filter(|(_, w)| kind(w) == "chest").map(|(&(x, y, z), _)| site.from + BlockPos::new(x, y, z)).filter(|&p| world.get_block_state(p).is_some_and(|s| BlockKind::from(s) == BlockKind::Barrel)).collect();
+    all.sort_by_key(|p| (-p.y, p.x, p.z));
+    Ok(all.into_iter().enumerate().map(|(i, p)| (100 + i, p)).collect())
+}
+fn relic(s: BlockState, h: i32) -> bool { matches!(BlockKind::from(s), BlockKind::Chest | BlockKind::Barrel) && (h >= estate::LAYERS || BlockKind::from(s) == BlockKind::Barrel || {
+    // fits 不看箱子的方向，這裡自己比：朝哪邊、有沒有合成大箱子
+    let has = s.to_trait().property_map();
+    ["facing", "type"].iter().any(|key| prop(estate::CASE, key).is_some_and(|v| has.iter().any(|(a, b)| a == key && *b != v)))
+}) }
 /// 蓋到一半還缺的方塊名字，這些不能收進箱子
 pub fn missing(bot: &Client) -> HashSet<String> {
     Site::load().map(|site| short(|p| bot.world().ok()?.read().get_block_state(p), &site.draft(), site.from).into_keys().collect()).unwrap_or_default()
@@ -1149,11 +1202,11 @@ fn patient(s: &mut (usize, usize, u32), done: usize, short: usize, arrived: bool
 }
 /// 整地最少剩過幾格，和回家幾趟都沒有變少
 static TIRED: Mutex<(usize, u32)> = Mutex::new((usize::MAX, 0));
-/// 剩沒幾格、回家三趟都沒有變少，就先往下蓋，剩得多一點的等八趟，以後每次回家還是會再試。
+/// 剩沒幾格、回家三趟都沒有變少，就先往下蓋，以後每次回家還是會再試。
 /// 真的發生過：剩 9 格弄不掉，比 8 格多一格，三個小時都沒有蓋新的
 fn weary(s: &mut (usize, u32), left: usize, arrived: bool) -> bool {
     *s = if left < s.0 || left > 256 { (left, 1) } else { (s.0, s.1 + arrived as u32) };
-    left <= 64 && s.1 >= 3 || left <= 256 && s.1 >= 8
+    left <= 256 && s.1 >= 3
 }
 /// 不知道去哪裡拿原料的，缺了也算蓋好，有了再補
 fn rare(k: &str) -> bool { !crate::stock::common(k) }
@@ -1272,10 +1325,16 @@ pub async fn plan_next(bot: &Client, arrived: bool) -> Try<Option<(&'static str,
     // 整個帝國先整平，再蓋新的。試過做不到的，和到外面也挖不到土的，不等
     if site.flat {
         let plan = site.draft();
-        let (dig, hole) = { let world = bot.world()?; let world = world.read(); grading(&queue(|p| world.get_block_state(p), &plan, site.from), &plan, site.from) };
+        let (dig, hole, which) = {
+            let world = bot.world()?; let world = world.read();
+            let all = queue(|p| world.get_block_state(p), &plan, site.from);
+            let (dig, hole) = grading(&all, &plan, site.from);
+            let which: Vec<String> = all.iter().filter(|a| grading(&[**a], &plan, site.from) != (0, 0)).step_by((dig + hole) / 5 + 1).map(|a| format!("{} {} {} {}", a.1.x, a.1.y, a.1.z, world.get_block_state(a.1).map_or("", |s| BlockKind::from(s).to_str().trim_start_matches("minecraft:")))).collect();
+            (dig, hole, which)
+        };
         let soil = act::count(bot, &act::dirt())? + crate::boxes::holds("dirt");
         *LEVEL.lock().unwrap() = Some([dig, hole]);
-        if dig + hole > 0 { println!("        整地還要挖 {dig} 格、填 {hole} 格"); }
+        if dig + hole > 0 { println!("        整地還要挖 {dig} 格、填 {hole} 格，像是 {}", which.join("、")); }
         // 沒有土也等，會到外面挖。真的發生過：沒有土就不等，地還沒平就開始蓋二樓，拆了屋頂
         let weary = weary(&mut TIRED.lock().unwrap(), dig + hole, arrived);
         if !weary && (dig > FEW as usize || hole > FEW as usize && (soil > 0 || !crate::soil::DRY.load(std::sync::atomic::Ordering::Relaxed))) { println!("        地還沒整平，先不蓋新的"); return Ok(None); }
@@ -1715,11 +1774,15 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             if need == Need::Clear { if let Err(e) = act::break_block(bot, p).await { println!("        拆不掉 {p:?}：{e}"); *fails.entry(p).or_insert(0) += 1; bad.insert((perch, p)); } else { did += 1; } refresh(&mut all, |p| bot.world().ok()?.read().get_block_state(p), &plan, from, p); continue; }
             let fill = deep(&plan, from, p) || paved(&plan, from, p, beds);
             bot.hold(stuff(bot, &plan, from, p).ok_or("沒有這種東西")?)?;
+            // 箱子要蹲著放，不然會跟旁邊的合成一個大箱子
+            let squat = kind(&what) == "chest";
+            if squat { bot.set_crouching(true); bot.wait_ticks(4).await; }
             // 人不會剛好站在格子正中間，照眼睛真的在哪裡再算一次，樓梯和箱子才不會轉歪
             let eye = bot.eye_position()?;
-            let (wall, point) = if fill || !turns(&what) { (wall, point) } else { match { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach + SLACK, p, &what) } { Some(a) => a, None => { bad.insert((perch, p)); continue; } } };
-            act::face(bot, point).await?;
+            let (wall, point) = if fill || !turns(&what) { (wall, point) } else { match { let world = bot.world()?; let world = world.read(); put(&world.chunks, eye, reach + SLACK, p, &what) } { Some(a) => a, None => { bot.set_crouching(false); bad.insert((perch, p)); continue; } } };
+            if let Err(e) = act::face(bot, point).await { bot.set_crouching(false); return Err(e.into()); }
             bot.block_interact(wall);
+            if squat { bot.wait_ticks(2).await; bot.set_crouching(false); }
             let mut ok = false;
             for _ in 0..12 { bot.wait_ticks(1).await; let now = act::block(bot, p)?; if if fill { now.is_collision_shape_full() } else { fits(now, &what) } { ok = true; break; } }
             refresh(&mut all, |p| bot.world().ok()?.read().get_block_state(p), &plan, from, p);
@@ -2313,6 +2376,20 @@ mod tests {
             assert!(!from(3, 0) && !from(-3, 0) && !from(0, -3), "其他邊會放歪 {want}");
         }
     }
+    /// 三層全是箱子，最高那格是空的；木桶、放歪的和最高那格的要換掉
+    #[test]
+    fn stacks_only_chests() {
+        for (seed, east) in [(2, true), (5, false)] {
+            let t = Taste::new(seed, east);
+            let plan = estate::design(&t, &[Part::House, Part::Shelves]);
+            for (x, _, z) in estate::boxes(&t) { for h in 0..=estate::LAYERS { assert_eq!(plan[&(x + estate::CORE.0, h, z + estate::CORE.1)].trim_end(), if h < estate::LAYERS { estate::CASE } else { "air" }); } }
+        }
+        let all = estate::design(&Taste::new(2, true), &estate::PARTS);
+        assert!(all.values().all(|w| kind(w) != "barrel"), "木桶全部換成箱子");
+        let s = |w: &str| estate::state(w).unwrap();
+        assert!(!relic(s(estate::CASE), 0) && relic(s(estate::CASE), 3) && relic(s("barrel facing=south,open=false"), 1));
+        assert!(relic(s("chest facing=east,type=single,waterlogged=false"), 0) && !relic(BlockKind::Air.into(), 3));
+    }
     /// 分類箱算出來的位置，在整張設計圖上真的是箱子
     #[test]
     fn finds_the_boxes() {
@@ -2424,7 +2501,7 @@ mod tests {
         assert_eq!([9, 9, 9, 9].map(|n| weary(&mut s, n, true)), [false, false, true, true]);
         assert!(!weary(&mut s, 4, true) && !weary(&mut s, 4, false) && !weary(&mut s, 400, true) && !weary(&mut s, 400, true) && !weary(&mut s, 400, true), "有變少就再等，還很多就一直整");
         let mut s = (usize::MAX, 0);
-        assert_eq!((0..9).filter(|_| weary(&mut s, 65, true)).count(), 2, "多一格也不會永遠等");
+        assert_eq!((0..9).filter(|_| weary(&mut s, 65, true)).count(), 7, "多一格也不會永遠等");
     }
     #[test]
     fn floating_leaves_are_not_ground() {

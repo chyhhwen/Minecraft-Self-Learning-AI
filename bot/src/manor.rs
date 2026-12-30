@@ -27,6 +27,10 @@ pub async fn settle(bot: &Client) -> Try {
     // 缺錢的話，挖回來的先賣掉再放箱子
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = boxes::resort(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        箱子沒分好：{e}"); }
+    // 先穿好再收東西，好的裝備才不會被收走
+    if let Err(e) = boxes::dress(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        裝備沒找完：{e}"); }
+    if let Err(e) = act::wear(bot, see::block_at(bot.position()?)).await { println!("        沒穿好：{e}"); }
+    if let Err(e) = boxes::swap(bot).await { println!("        箱子沒換好：{e}"); }
     if let Err(e) = bale(bot).await { println!("        小麥沒壓好：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
     if let Err(e) = litter(bot).await { println!("        落葉沒丟掉：{e}"); }

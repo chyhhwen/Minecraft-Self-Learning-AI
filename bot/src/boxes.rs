@@ -1,6 +1,6 @@
 //! 新家的分類箱：一個箱子放一類，滿了放上面那層，再滿就放雜物箱
 use crate::{act, build, go, home, mood::{self, Mood}, see};
-use azalea::{BlockPos, physics::collision::BlockWithShape, prelude::*, registry::builtin::ItemKind};
+use azalea::{BlockPos, physics::collision::BlockWithShape, prelude::*, registry::builtin::{BlockKind, ItemKind}};
 use std::error::Error;
 
 type Try<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
@@ -84,6 +84,81 @@ pub async fn resort(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     }
     Ok(())
 }
+/// 木桶和放歪的箱子搬空了才拆，拆完馬上放新的，位子才不會越來越少。搬不空就留著，下次回家再搬
+pub async fn swap(bot: &Client) -> Try {
+    let mut old = build::relics(bot)?;
+    // 主屋的換完才換別的地方的，一趟最多 4 個
+    if old.is_empty() { old = build::casks(bot)?; old.truncate(4); }
+    let gaps = build::bays(bot)?;
+    if old.is_empty() && gaps.is_empty() { return Ok(()); }
+    mood::topic("換箱子", 0);
+    let need = gaps.len() + old.iter().filter(|a| a.0 < ALL || a.0 >= 100).count();
+    if act::count(bot, &ItemKind::Chest.into())? < need as i32 && let Err(e) = crate::manor::craft(bot, &[("chest".to_string(), need as i32)].into()).await { println!("        箱子沒做夠：{e}"); }
+    // 真的發生過：箱子前面的地上多了一排土，底層的看不到
+    for at in build::boxes(bot)?.unwrap_or_default().into_iter().take(KINDS.len()).flatten() {
+        let p = at.south(1);
+        if matches!(BlockKind::from(act::block(bot, p)?), BlockKind::Dirt | BlockKind::GrassBlock | BlockKind::Cobblestone) { front(bot, at).await?; act::break_block(bot, p).await?; bot.wait_ticks(10).await; }
+    }
+    for p in gaps { if let Err(e) = rack(bot, p).await { println!("        {} {} {} 沒放上箱子：{e}", p.x, p.y, p.z); } }
+    lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
+    let mut gone = 0;
+    'next: for &(n, at) in &old {
+        let mut last = usize::MAX;
+        loop {
+            let room = act::room(bot)?.saturating_sub(2);
+            if room == 0 { println!("        背包沒位子，箱子下次再換"); break 'next; }
+            let chest = match open(bot, at).await { Ok(c) => c, Err(e) => { println!("        {} {} {} 的舊箱子打不開：{e}", at.x, at.y, at.z); continue 'next; } };
+            let menu = chest.menu()?;
+            let size = menu.slots().len() - 36;
+            let full: Vec<usize> = (0..size).filter(|&i| menu.slot(i).is_some_and(|s| s.is_present())).collect();
+            // 真的發生過：同一類的都滿了，拿出來又放回同一個，一直重複
+            if full.len() >= last { chest.close(); bot.wait_ticks(10).await; println!("        {} {} {} 的東西沒別的地方放，下次再換", at.x, at.y, at.z); continue 'next; }
+            last = full.len();
+            for &i in full.iter().take(room) { chest.shift_click(i); bot.wait_ticks(3).await; }
+            bot.wait_ticks(10).await;
+            let left = home::listed(&chest.menu()?.slots()[..size]);
+            crate::trial::save(file(n), &left)?;
+            chest.close();
+            bot.wait_ticks(10).await;
+            if left.trim().is_empty() {
+                act::break_block(bot, at).await?;
+                let _ = crate::trial::remove(&file(n));
+                gone += 1;
+                if n < ALL || n >= 100 { bot.wait_ticks(10).await; if let Err(e) = rack(bot, at).await { println!("        {} {} {} 沒放上箱子：{e}", at.x, at.y, at.z); } }
+                lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
+                continue 'next;
+            }
+            lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
+        }
+    }
+    println!("        換箱子：拆了 {gone} 個舊的，還有 {} 個", old.len() - gone);
+    build::remember(bot)
+}
+/// 箱子裡有伺服器的裝備就拿出來比，比較好的帶走。看過不好的不再看。
+/// 真的發生過：新春戰盔的外型不是頭盔，被當成雜物收走
+pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    for (b, at) in all.iter().enumerate() {
+        let Some(at) = *at else { continue };
+        let odd: Vec<String> = there(b).lines().filter_map(|l| l.split_once(' ')).filter(|a| a.1.parse::<ItemKind>().is_err()).map(|a| a.1.to_string()).collect();
+        if odd.iter().all(|k| SEEN.lock().unwrap().contains(k)) || act::room(bot)? == 0 { continue; }
+        let chest = open(bot, at).await?;
+        let menu = chest.menu()?;
+        let size = menu.slots().len() - 36;
+        for i in 0..size {
+            let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
+            let Some(title) = crate::menu::title(s) else { continue };
+            if act::prized(bot, s)? && act::room(bot)? > 0 { println!("        從箱子拿出 {title}"); chest.shift_click(i); bot.wait_ticks(5).await; } else { SEEN.lock().unwrap().push(title); }
+        }
+        bot.wait_ticks(10).await;
+        crate::trial::save(file(b), home::listed(&chest.menu()?.slots()[..size]))?;
+        chest.close();
+        bot.wait_ticks(10).await;
+    }
+    Ok(())
+}
+/// 走到前面放一個箱子
+async fn rack(bot: &Client, at: BlockPos) -> Try { front(bot, at).await?; build::rack(bot, at).await }
 fn file(n: usize) -> String { format!("{}/../runs/box{n}.txt", env!("CARGO_MANIFEST_DIR")) }
 
 /// 照上次的紀錄，箱子裡有幾個這種東西
@@ -98,12 +173,16 @@ pub fn all() -> std::collections::BTreeMap<String, i32> {
     all
 }
 
-/// 走到第 n 個箱子前面打開
-async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::ContainerHandle> {
-    // 上面幾層的，也是站在地板上開
+/// 走到箱子前面。上面幾層的，也是站在地板上
+async fn front(bot: &Client, at: BlockPos) -> Try {
     let front = { let world = bot.world()?; let world = world.read(); (0..LAYERS as i32).map(|n| at.south(1).down(n)).find(|p| world.get_block_state(p.down(1)).is_some_and(|s| !s.is_collision_shape_empty())).unwrap_or(at.south(1)) };
     build::cross(bot, front).await?;
     if see::block_at(bot.position()?) != front { go::travel(bot, front, true).await?; }
+    Ok(())
+}
+/// 走到第 n 個箱子前面打開
+async fn open(bot: &Client, at: BlockPos) -> Try<azalea::container::handle::ContainerHandle> {
+    front(bot, at).await?;
     act::unbox(bot, at).await
 }
 
@@ -120,7 +199,7 @@ fn needed(k: ItemKind) -> usize {
     let s = name(k);
     if k == ItemKind::StonePickaxe { return crate::manor::PICKS; }
     let tool = ["_sword", "_axe", "_pickaxe", "_shovel", "_hoe", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e));
-    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "stick", "golden_apple", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
+    (tool || ["mace", "shield", "bread", "cobblestone", "dirt", "torch", "bucket", "water_bucket", "flint_and_steel", "crafting_table", "chest", "stick", "golden_apple", "iron_ingot", "diamond"].contains(&s.as_str())) as usize
 }
 /// 只留去地底挖石頭要用的，其他全部分類放好。真的發生過：36 格每種留一格就滿了，挖到 y 42 就回來
 pub async fn lighten(bot: &Client, all: &[Option<BlockPos>]) -> Try { put(bot, all, needed).await }
@@ -133,18 +212,24 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
     for i in menu.player_slots_range() {
         let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
         let k = s.kind();
+        if act::prized(bot, s)? { continue; }
         let n = seen.entry(k).or_default();
         *n += 1;
         if *n > keep(k) { spare.push((i - menu.player_slots_range().start(), sort(k))); }
     }
+    // 要換掉的舊箱子最後才放，不然永遠搬不空
+    let old: Vec<usize> = build::relics(bot)?.into_iter().map(|a| a.0).collect();
     let mut left: Vec<usize> = vec![]; // 自己的箱子放不下的，最後放雜物箱
     for n in 0..KINDS.len() {
         let mut mine: Vec<usize> = spare.iter().filter(|a| a.1 == n).map(|a| a.0).collect();
         if n == KINDS.len() - 1 { mine.append(&mut left); }
-        for b in homes(n, there) {
+        let mut order = homes(n, there);
+        order.sort_by_key(|b| old.contains(b));
+        for b in order {
         if mine.is_empty() { break; }
+        if used(b) >= 27 { continue; } // 照紀錄已經滿了，不用再開一次
         let Some(at) = all.get(b).copied().flatten() else { continue };
-        let chest = open(bot, at).await?;
+        let chest = match open(bot, at).await { Ok(c) => c, Err(e) => { println!("        {}箱打不開，換下一個：{e}", KINDS[n]); continue; } };
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
         if let Ok(before) = std::fs::read_to_string(file(b)) {
@@ -236,7 +321,7 @@ mod tests {
         assert_eq!(owner(11, &there(11)), 5, "混著放的還是雜物箱");
         assert_eq!(owner(5, "384 wheat"), 5, "最下面一層不換類");
         let food = homes(3, there);
-        assert!(food.starts_with(&[3, 9, 15, 17, 21]) && food[5] == 23, "{food:?}");
+        assert!(food.starts_with(&[3, 9, 15, 17, 16]) && food[5] == 14, "{food:?}");
         assert!([0, 1, 2, 4, 5, 7, 11].iter().all(|b| !food.contains(b)), "別類的和最下面一層的不放：{food:?}");
         assert!(!homes(5, there).contains(&17));
     }

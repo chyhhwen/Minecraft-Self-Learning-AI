@@ -13,7 +13,7 @@ use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::protocol::packets::game::{ServerboundPlayerAction, ServerboundUseItem, s_interact::InteractionHand, s_player_action};
 use azalea::core::attribute_modifier_operation::AttributeModifierOperation;
-use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{AttributeModifiers, EquipmentSlotGroup, PotionContents}};
+use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{AttributeModifiers, EquipmentSlot, EquipmentSlotGroup, Equippable, PotionContents}};
 use azalea::registry::{HolderSet, builtin::{Attribute, MenuKind, MobEffect, Potion}, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::world::ChunkStorage;
 use azalea::{BlockPos, EntityRef, SprintDirection, Vec3, WalkDirection};
@@ -35,6 +35,27 @@ const PICKS: [ItemKind; 3] = [ItemKind::IronPickaxe, ItemKind::StonePickaxe, Ite
 pub const KEEP: u32 = 400;
 /// 沒有別的鎬的時候，鑽石鎬可以用到剩這麼多次。黑曜石一個門只要 10 次
 const LAST: u32 = 100;
+/// 做不出新的鎬，鑽石鎬就用到剩這麼多次，還是留得住一個門的黑曜石
+const DREGS: u32 = 20;
+/// 沒有鎬了
+pub const BARE: &str = "沒有鎬了，不用手挖石頭";
+/// 正在當場做鎬。做的時候要挖一格放工作台，不能又跑去做鎬
+static FORGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Forging;
+impl Drop for Forging { fn drop(&mut self) { FORGING.store(false, Relaxed); } }
+/// 做鎬的時候也會挖東西，繞回來會算不出型別，所以裝在盒子裡
+fn smithy(bot: &Client, me: BlockPos) -> std::pin::Pin<Box<dyn Future<Output = Try> + Send + '_>> { Box::pin(crate::trek::picks(bot, me)) }
+/// 要挖石頭，手上卻沒有鎬：先當場做，做不出來才用鑽石鎬。真的發生過：地底狩獵把石鎬挖斷了，
+/// 鵝卵石、木棒、工作台都有，還是一直用手敲
+async fn rearm(bot: &Client) -> Try {
+    let gem = || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > DREGS) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
+    let any = || PICKS.iter().any(|&p| bot.hold(p).is_ok());
+    if FORGING.swap(true, Relaxed) { gem(); return Ok(()); }
+    let _done = Forging;
+    if let Err(e) = smithy(bot, see::block_at(bot.position()?)).await { println!("        {e}"); }
+    // 還沒有家的時候什麼都沒有，只能用手
+    if any() || gem() || crate::build::door().is_none() { Ok(()) } else { Err(BARE.into()) }
+}
 /// 石鎬和鐵鎬還能挖幾次
 pub fn picks_left(bot: &Client) -> azalea::Result<u32> { see::total(bot, &PICKS) }
 
@@ -64,7 +85,9 @@ fn sum(i: &impl ItemComponentsExt, what: Attribute, base: f64, hand: bool) -> f6
 }
 /// 這件護甲多能保命。韌性和加的血量算一半。附魔沒算
 fn tough(i: &impl ItemComponentsExt) -> f64 {
-    sum(i, Attribute::Armor, 0., false) + (sum(i, Attribute::ArmorToughness, 0., false) + sum(i, Attribute::MaxHealth, 0., false)) / 2.
+    // 百分比的加成要有底才算得出來：生命本來是 20，護甲當成 15。真的發生過：底是 0，整套新春裝都被算成比較差
+    let more = |what, base: f64| sum(i, what, base, false) - base;
+    more(Attribute::Armor, 15.) + (more(Attribute::ArmorToughness, 4.) + more(Attribute::MaxHealth, 20.)) / 2.
 }
 /// 身上每件護甲的數值：護甲、韌性、生命、抗擊退，和算出來多能保命
 pub fn gear(bot: &Client) -> azalea::Result<Vec<String>> {
@@ -75,6 +98,23 @@ pub fn gear(bot: &Client) -> azalea::Result<Vec<String>> {
 fn same_place(k: ItemKind, iron: ItemKind) -> bool {
     let end = |k: ItemKind| k.to_str().rsplit('_').next().unwrap_or("").to_string();
     k == iron || iron != ItemKind::Shield && worn_at(iron).is_some() && end(k) == end(iron)
+}
+/// 指定要穿的裝備，一行一個名字（寫一部分就行）。有指定的就不比分數
+const WEAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/wear.txt");
+fn picked(i: &ItemStack) -> bool { crate::menu::title(i).is_some_and(|t| std::fs::read_to_string(WEAR).unwrap_or_default().lines().map(str::trim).any(|l| !l.is_empty() && t.contains(l))) }
+/// 比哪件護甲好：指定的最優先，再來才看數值
+fn worth(i: &ItemStack) -> f64 { tough(i) + if picked(i) { 1000. } else { 0. } }
+/// 這個東西能不能穿在這件鐵甲的位置。伺服器的裝備外型可能是別的東西，所以也看它寫著穿哪裡
+fn worn_as(i: &ItemStack, iron: ItemKind) -> bool {
+    if !i.is_present() { return false; }
+    same_place(i.kind(), iron) || i.get_component::<Equippable>().is_some_and(|e| crate::menu::title(i).is_some() && match e.slot { EquipmentSlot::Head => iron == ItemKind::IronHelmet, EquipmentSlot::Chest => iron == ItemKind::IronChestplate, EquipmentSlot::Legs => iron == ItemKind::IronLeggings, EquipmentSlot::Feet => iron == ItemKind::IronBoots, _ => false })
+}
+/// 伺服器的裝備裡，比身上穿的或背包裡最好的武器還強的：不能收進箱子
+pub fn prized(bot: &Client, i: &ItemStack) -> azalea::Result<bool> {
+    if !i.is_present() || crate::menu::title(i).is_none() { return Ok(false); }
+    let menu = bot.menu()?;
+    for (iron, ..) in GEAR { if iron != ItemKind::Shield && worn_as(i, iron) && let Some(to) = worn_at(iron) { return Ok(menu.slot(to).is_none_or(|now| now.is_empty() || worth(i) > worth(now))); } }
+    Ok(picked(i) || power(i) >= GOOD && weapon(bot)?.is_none_or(|w| power(i) >= w.1))
 }
 /// 至少要這麼強才敢正面打，鐵劍剛好可以
 const GOOD: f64 = 9.;
@@ -210,7 +250,7 @@ fn absent(bot: &Client) -> azalea::Result<Vec<(ItemKind, ItemKind, u32)>> {
     let menu = bot.menu()?;
     let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
         // 商店買的或撿到的，不比鐵的差就不用再做
-        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || same_place(i.kind(), iron) && tough(i) >= tough(&iron) || iron == ItemKind::IronSword && i.kind().to_str().ends_with("_sword") && power(i) >= power(&iron));
+        let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || worn_as(i, iron) && tough(i) >= tough(&iron) || iron == ItemKind::IronSword && i.kind().to_str().ends_with("_sword") && power(i) >= power(&iron));
         menu.slots()[menu.player_slots_range()].iter().any(good) || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(good))
     };
     Ok(GEAR.into_iter().filter(|g| !has(g)).collect())
@@ -271,15 +311,18 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
         let Some(now) = menu.slot(to) else { continue };
         let swap = now.is_present();
         if swap && worn_at(iron) == Some(Player::OFFHAND_SLOT) { continue; } // 左手已經拿著東西就不換
-        let best = menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| i.is_present() && same_place(i.kind(), iron)).map(|i| (n, tough(i)))).max_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((from, _)) = best.filter(|b| !swap || b.1 > tough(now)) else { continue };
+        let best = menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| worn_as(i, iron)).map(|i| (n, worth(i)))).max_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((from, good)) = best.filter(|b| !swap || b.1 > worth(now)) else { continue };
+        let what = menu.slot(from).map(|i| crate::menu::title(i).unwrap_or(crate::boxes::name(i.kind()))).unwrap_or_default();
+        let (was, good) = (if swap { tough(now) } else { 0. }, if good >= 1000. { good - 1000. } else { good });
         halt(bot, me).await?;
         let bag = bot.open_inventory()?;
         bag.left_click(from);
         bag.left_click(to);
         if swap { bag.left_click(from); } // 換下來的放回背包
         bot.wait_ticks(10).await; // 伺服器不同意的話，這時會改回去
-        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i == now) { return Err("護甲穿不上去".into()); }
+        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i == now) { return Err(format!("{what} 穿不上去").into()); }
+        println!("        穿上 {what}，總分 {was:.1} 變 {good:.1}");
         n += 1;
     }
     Ok(n)
@@ -675,9 +718,10 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
         // 挖蓋東西的石頭用石鎬就好。鑽石和金礦要鐵鎬，用石鎬挖什麼都不會掉
         let fine = VANILLA_TAGS[tag::NEEDS_IRON_TOOL].contains(&before.into());
         let plain = crate::dig::PLAIN.load(Relaxed) && !fine;
-        let _ = plain && bot.hold(ItemKind::StonePickaxe).is_ok() || fine && [ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].iter().any(|&p| bot.hold(p).is_ok()) || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem()
+        let armed = plain && bot.hold(ItemKind::StonePickaxe).is_ok() || fine && [ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].iter().any(|&p| bot.hold(p).is_ok()) || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem()
             // 別的鎬都沒了，寧可用鑽石鎬也不用手敲
             || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > LAST) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
+        if !armed { rearm(bot).await?; }
     }
     else if BlockKind::from(before).to_str().ends_with("_log") || BlockKind::from(before) == BlockKind::CraftingTable { AXES.iter().any(|&p| bot.hold(p).is_ok()); }
     else if tag_soil(before) { let _ = [ItemKind::DiamondShovel, ItemKind::IronShovel, ItemKind::StoneShovel].iter().any(|&p| bot.hold(p).is_ok()); }
