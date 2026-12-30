@@ -78,6 +78,9 @@ static OFF: AtomicBool = AtomicBool::new(false);
 /// 問伺服器的時候，把聊天裡的回答記下來
 static HEARD: Mutex<Option<Vec<String>>> = Mutex::new(None);
 pub fn hear(line: String) { if let Some(all) = &mut *HEARD.lock().unwrap() { all.push(line); } }
+/// 開始聽伺服器說什麼，和拿走聽到的
+pub fn listen() { *HEARD.lock().unwrap() = Some(vec![]); }
+pub fn heard() -> Vec<String> { HEARD.lock().unwrap().take().unwrap_or_default() }
 /// 下指令，等 2 秒，回傳伺服器說了什麼
 async fn ask(bot: &Client, what: &str) -> Vec<String> {
     *HEARD.lock().unwrap() = Some(vec![]);

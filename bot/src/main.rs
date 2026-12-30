@@ -33,6 +33,7 @@ mod menu;
 mod mood;
 mod nether;
 mod pace;
+mod pack;
 mod play;
 mod points;
 mod potion;
@@ -133,6 +134,7 @@ async fn main() {
         .add_plugins(DefaultPlugins.set(log))
         .add_plugins(DefaultBotPlugins)
         .add_plugins(swim::plugin)
+        .add_plugins(pack::plugin)
         .set_handler(handle)
         .reconnect_after(None::<Duration>)
         .start(account, &addr)

@@ -118,6 +118,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景
 - `bot/src/web.rs`：把 bot 的狀態和四周的方塊送給瀏覽器
 - `bot/src/view.html`：看畫面的網頁
+- `bot/src/pack.rs`：下載伺服器的材質包給網頁用
 - `bot/src/trace.rs`：記錄真伺服器的場次，做成重播
 - `gpu/`：把訓練搬到顯示卡，還沒做完，見 [gpu/README.md](gpu/README.md)
 - `docs/index.html`、`app.js`、`style.css`：真伺服器重播和地獄追蹤的網頁，用 React 寫，不用編譯；`docs/vendor/` 是 React 和 htm

@@ -1,12 +1,12 @@
 //! 用瀏覽器看 bot 的畫面。只有這台電腦連得到，而且只能看，不能操作。
 use crate::{State, online, see};
-use azalea::ecs::query::Without;
+use azalea::ecs::query::{With, Without};
 use azalea::entity::{EntityKindComponent, LocalEntity, LookDirection, Position, dimensions::EntityDimensions};
-use azalea::entity::metadata::{ArmorStandMarker, Invisible, AbstractAgeableBaby, AbstractCubeMobSize, CustomName, ItemItem, ZombieBaby};
+use azalea::entity::metadata::{ArmorStandMarker, Invisible, AbstractAgeableBaby, AbstractCubeMobSize, CustomName, ItemDisplay, ItemDisplayItemDisplay, ItemDisplayItemStack, ItemItem, LeftRotation, RightRotation, Scale, Translation, ZombieBaby};
 use azalea::entity::inventory::Inventory;
 use azalea::inventory::Player;
 use azalea::player::GameProfileComponent;
-use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}};
+use azalea::registry::item::{ItemComponentsExt, ItemStack, components::{CustomModelData, Damage, DyedColor, Equippable, ItemModel, MaxDamage}};
 use azalea::{BlockPos, block::BlockState, prelude::*};
 use mc_self_learn::{task::TASK_NAMES, world::{GOAL_NAMES, World}};
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ async fn answer(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
         "/live" => return live(tab, bot, log).await,
         "/blocks" => ("application/octet-stream", blocks(&bot).unwrap_or_default()),
         "/game.jar" => ("application/octet-stream", game().unwrap_or_default()),
+        "/pack.zip" => ("application/octet-stream", crate::pack::newest().unwrap_or_default()),
         "/lang" => ("application/json", lang().unwrap_or(b"{}".to_vec())),
         _ => ("text/plain", vec![]),
     };
@@ -82,10 +83,20 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
             // 外掛會在工作台和熔爐旁邊放隱形的盔甲架，遊戲裡看不到，這裡也不畫
             |(kind, p, look, size, who, item, cube, young, zombie, unseen, marker, named)| (size.width > 0. && !unseen.is_some_and(|i| i.0) && !marker.is_some_and(|m| m.0)).then(|| json!({ // 外掛的浮動文字之類沒有大小，不用畫
                 "kind": short(kind.to_str()), "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "tall": size.height * cube.map_or(1, |c| c.0) as f32,
-                "name": who.map(|w| w.name.clone()).or(named.and_then(|n| n.0.as_ref()).map(|n| n.to_string())), "skin": who.and_then(skin), "item": item.map(|i| short(i.kind().to_str())),
+                "name": who.map(|w| w.name.clone()).or(named.and_then(|n| n.0.as_ref()).map(|n| n.to_string())), "skin": who.and_then(skin), "item": item.map(|i| short(i.kind().to_str())), "look_of": item.map(|i| looks(i)),
                 "size": cube.map(|c| c.0), "baby": young.is_some_and(|b| b.0) || zombie.is_some_and(|b| b.0),
             })));
         mobs.extend(mob.ok().flatten());
+    }
+    // 外掛用漂浮的物品拼怪物和擺設，沒有大小，所以分開送
+    let mut props = vec![];
+    for e in see::near::<With<ItemDisplay>>(bot)?.iter().take(80) {
+        let prop = e.query_self::<(&Position, &LookDirection, &ItemDisplayItemStack, &ItemDisplayItemDisplay, &Translation, &Scale, &LeftRotation, &RightRotation), _>(
+            |(p, look, item, mode, at, size, left, right)| (!item.0.is_empty()).then(|| json!({
+                "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "item": looks(&item.0), "mode": mode.0, "move": [at.0.x, at.0.y, at.0.z], "size": [size.0.x, size.0.y, size.0.z],
+                "left": [left.0.x, left.0.y, left.0.z, left.0.w], "right": [right.0.x, right.0.y, right.0.z, right.0.w],
+            })));
+        props.extend(prop.ok().flatten());
     }
     let skin = bot.query_self::<Option<&GameProfileComponent>, _>(|who| who.and_then(skin).cloned())?;
     // 開著箱子的時候 bot.menu() 是箱子，所以直接拿自己的背包
@@ -99,7 +110,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
     let busy = if bot.is_mining() { "dig" } else if bot.has_attack_cooldown() { "hit" } else { "" };
     Ok(json!({
         "at": [p.x, p.y, p.z], "look": [look.y_rot(), look.x_rot()], "hp": bot.health()?, "most": *crate::MOST.lock().unwrap(), "mana": mana, "home": home, "food": bot.hunger()?.food, "skin": skin,
-        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "plans": plans, "burning": crate::nether::burning(bot), "hell": crate::hell::inside(bot)?, "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
+        "bag": Player::INVENTORY_SLOTS.map(slot).collect::<Vec<_>>(), "worn": worn, "held": bot.selected_hotbar_slot()?, "busy": busy, "view": view, "mobs": mobs, "props": props, "plans": plans, "burning": crate::nether::burning(bot), "hell": crate::hell::inside(bot)?, "rpg": { "lines": rpg.lines, "skills": rpg.skills }, "time": time, "doing": doing, "mind": *crate::mood::MIND.lock().unwrap(), "steps": steps,
         "goals": GOAL_NAMES.iter().zip(goals).filter(|g| g.1).map(|g| g.0).collect::<Vec<_>>(),
         "todo": GOAL_NAMES.iter().zip(goals).filter(|g| !g.1).map(|g| g.0).collect::<Vec<_>>(),
     }).to_string())
@@ -109,7 +120,20 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
 fn stack(i: &ItemStack) -> Value {
     if i.is_empty() { return Value::Null; }
     let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
-    json!({ "id": short(i.kind().to_str()), "name": crate::menu::title(i), "n": i.count(), "left": most - i.get_component::<Damage>().map_or(0, |d| d.amount), "most": most })
+    let mut all = looks(i);
+    all["name"] = json!(crate::menu::title(i));
+    all["n"] = json!(i.count());
+    all["left"] = json!(most - i.get_component::<Damage>().map_or(0, |d| d.amount));
+    all["most"] = json!(most);
+    all
+}
+/// 長什麼樣子：伺服器材質包靠這些挑外形。跟平常一樣的不寫
+fn looks(i: &ItemStack) -> Value {
+    let id = short(i.kind().to_str());
+    let model = i.get_component::<ItemModel>().map(|m| m.resource_location.to_string()).filter(|m| short(m) != id);
+    let data = i.get_component::<CustomModelData>().map(|d| json!({ "floats": d.floats, "flags": d.flags, "strings": d.strings, "colors": d.colors }));
+    let wear = i.get_component::<Equippable>().and_then(|e| e.asset_id.as_ref().map(|a| short(&a.to_string()).to_string()));
+    json!({ "id": id, "model": model, "data": data, "dye": i.get_component::<DyedColor>().map(|d| d.rgb), "wear": wear })
 }
 
 fn short(id: &str) -> &str { id.trim_start_matches("minecraft:") }

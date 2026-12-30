@@ -107,7 +107,13 @@ fn worth(i: &ItemStack) -> f64 { tough(i) + if picked(i) { 1000. } else { 0. } }
 /// 這個東西能不能穿在這件鐵甲的位置。伺服器的裝備外型可能是別的東西，所以也看它寫著穿哪裡
 fn worn_as(i: &ItemStack, iron: ItemKind) -> bool {
     if !i.is_present() { return false; }
-    same_place(i.kind(), iron) || i.get_component::<Equippable>().is_some_and(|e| crate::menu::title(i).is_some() && match e.slot { EquipmentSlot::Head => iron == ItemKind::IronHelmet, EquipmentSlot::Chest => iron == ItemKind::IronChestplate, EquipmentSlot::Legs => iron == ItemKind::IronLeggings, EquipmentSlot::Feet => iron == ItemKind::IronBoots, _ => false })
+    let armor = ["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| i.kind().to_str().ends_with(e));
+    same_place(i.kind(), iron) || !armor && crate::menu::title(i).is_some() && i.get_component::<Equippable>().is_some_and(|e| sent(e.slot) == Some(iron))
+}
+/// 伺服器送來的穿戴位置是哪一件。遊戲的編號是手 0、腳 1、腿 2、胸 3、頭 4、左手 5，函式庫卻照手、左手、腳、腿、胸、頭的順序讀，差了一格。
+/// 真的發生過：戰盔被當成胸甲，穿不上去
+fn sent(slot: EquipmentSlot) -> Option<ItemKind> {
+    match slot { EquipmentSlot::Chest => Some(ItemKind::IronHelmet), EquipmentSlot::Legs => Some(ItemKind::IronChestplate), EquipmentSlot::Feet => Some(ItemKind::IronLeggings), EquipmentSlot::Offhand => Some(ItemKind::IronBoots), _ => None }
 }
 /// 伺服器的裝備裡，比身上穿的或背包裡最好的武器還強的：不能收進箱子
 pub fn prized(bot: &Client, i: &ItemStack) -> azalea::Result<bool> {
@@ -304,7 +310,7 @@ pub async fn forge(bot: &Client, w: &World, me: BlockPos, what: ItemKind) -> Try
 
 /// 背包裡有護甲、那個位置又空著，就穿上。有更好的就換掉身上的。回傳穿了幾件
 pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
-    let mut n = 0;
+    let (mut n, mut failed) = (0, vec![]);
     for (iron, ..) in GEAR {
         let Some(to) = worn_at(iron) else { continue };
         let menu = bot.menu()?;
@@ -316,16 +322,44 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
         let what = menu.slot(from).map(|i| crate::menu::title(i).unwrap_or(crate::boxes::name(i.kind()))).unwrap_or_default();
         let (was, good) = (if swap { tough(now) } else { 0. }, if good >= 1000. { good - 1000. } else { good });
         halt(bot, me).await?;
-        let bag = bot.open_inventory()?;
-        bag.left_click(from);
-        bag.left_click(to);
-        if swap { bag.left_click(from); } // 換下來的放回背包
+        let stuck = |bot: &Client| -> Try<bool> { Ok(bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i == now)) };
+        crate::claim::listen();
+        let mut from = from;
+        // 外型不是頭盔的，拿在手上打 /hat 戴，換下來的會回到手上
+        if iron == ItemKind::IronHelmet && menu.slot(from).is_some_and(|i| !same_place(i.kind(), iron)) {
+            let first = *menu.hotbar_slots_range().start();
+            grab(bot, from, first)?;
+            bot.wait_ticks(5).await;
+            from = first + bot.selected_hotbar_slot()? as usize;
+            bot.chat("/hat");
+            bot.wait_ticks(40).await;
+        }
+        if stuck(bot)? && bot.menu()?.slot(from).is_some_and(|i| worn_as(i, iron)) {
+            let bag = bot.open_inventory()?;
+            bag.left_click(from);
+            bag.left_click(to);
+            if swap { bag.left_click(from); } // 換下來的放回背包
+        }
         bot.wait_ticks(10).await; // 伺服器不同意的話，這時會改回去
-        if bot.menu()?.slot(to).is_none_or(|i| i.is_empty() || swap && i == now) { return Err(format!("{what} 穿不上去").into()); }
+        // 外型不是護甲的有時放不進那一格，拿在手上按右鍵也能戴，換下來的會回到手上
+        if stuck(bot)? && bot.menu()?.slot(from).is_some_and(|i| worn_as(i, iron) && !same_place(i.kind(), iron)) {
+            grab(bot, from, *menu.hotbar_slots_range().start())?;
+            bot.wait_ticks(5).await;
+            use_held(bot)?; // 只用手上的，不會點到面前的箱子
+            bot.wait_ticks(20).await;
+        }
+        let said = crate::claim::heard();
+        if stuck(bot)? {
+            println!("        {what} 穿不上去");
+            if let Some(i) = bot.menu()?.slots().iter().find(|i| crate::menu::title(i).as_ref() == Some(&what)) { println!("          它的說明：{}，位置 {:?}", crate::menu::lore(i).join("｜"), i.get_component::<Equippable>().map(|e| e.slot)); }
+            for l in said { println!("          伺服器：{l}"); }
+            failed.push(what);
+            continue; // 一件不行，其他的照樣穿
+        }
         println!("        穿上 {what}，總分 {was:.1} 變 {good:.1}");
         n += 1;
     }
-    Ok(n)
+    if n == 0 && !failed.is_empty() { Err("護甲穿不上去".into()) } else { Ok(n) }
 }
 
 /// 身上穿著金的
@@ -1767,6 +1801,14 @@ pub mod tests {
     }
 
     /// 裝備的鐵錠數要跟遊戲的配方一樣，護甲的四格也要對
+    /// 遊戲的頭是 4、胸是 3、腿是 2、腳是 1，用函式庫真的讀一次
+    #[test]
+    fn reads_where_it_is_worn() {
+        use azalea::buf::AzBuf;
+        for (id, iron) in [(4u8, ItemKind::IronHelmet), (3, ItemKind::IronChestplate), (2, ItemKind::IronLeggings), (1, ItemKind::IronBoots)] {
+            assert_eq!(sent(EquipmentSlot::azalea_read(azalea::buf::Ctx::default(), &mut std::io::Cursor::new(&[id][..])).unwrap()), Some(iron));
+        }
+    }
     #[test]
     fn picks_the_strongest_weapon() {
         use ItemKind::*;
