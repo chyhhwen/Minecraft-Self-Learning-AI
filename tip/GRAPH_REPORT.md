@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 61 個程式檔、1589 個函式、97 個型別、66 節文件。測試不算。
-- 4,795 條找到的關係（程式或文件裡真的寫著），477 條推測的（用名字或用字猜的，可能錯）。
+- 61 個程式檔、1593 個函式、97 個型別、66 節文件。測試不算。
+- 4,812 條找到的關係（程式或文件裡真的寫著），477 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -24,8 +24,8 @@
 |---|--:|---|
 | `see::block_at` | 39 | 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡 |
 | `act::count` | 29 | 背包裡有幾個 |
-| `act::block` | 24 | （沒寫說明） |
-| `act::halt` | 21 | 還在動就回到 me 的正中央停好 |
+| `act::block` | 25 | （沒寫說明） |
+| `act::halt` | 22 | 還在動就回到 me 的正中央停好 |
 | `act::break_block` | 19 | 挖掉一個方塊 |
 | `trial::save` | 17 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
 | `act::face` | 15 | （沒寫說明） |
@@ -44,7 +44,7 @@
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`dragon`、`potion`、`will`、`bow`
 - **act、home、brawl**：`act`、`home`、`brawl`、`soil`、`enchant`、`fell`、`grove`、`grave`
 - **nether、go、dig**：`nether`、`go`、`dig`、`magic`、`hunt`、`reclaim`、`swim`
-- **see、farm、ranch**：`see`、`farm`、`ranch`、`light`、`forage`、`fish`
+- **see、farm、ranch**：`see`、`farm`、`ranch`、`light`、`fish`、`forage`
 - **web、trace、main**：`web`、`trace`、`main`、`again`、`pack`
 - **build、claim、estate**：`build`、`claim`、`estate`
 - **單獨的檔案**：`lib`、`scenes`

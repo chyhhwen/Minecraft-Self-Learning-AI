@@ -293,6 +293,8 @@ pub struct Miner { next: u32, trip: Option<Trip>, /** 下一趟在底下先往�
 const NEAR: i32 = 40;
 /// 至少缺這麼多才值得挖一趟，不然撿地面上的就好
 pub const LOAD: i32 = 64;
+/// 石鎬總共還能用這麼多次才下礦
+pub const DIGS: u32 = 200;
 /// 比這個低的池子是在地底聽到的，要從上面挖下去
 const DEEP: i32 = 40;
 impl Miner {
@@ -320,7 +322,7 @@ impl Miner {
     pub fn unfit(&self, bot: &Client, now: u32) -> azalea::Result<Option<String>> {
         // 真的發生過：只算最好的一把，沒有鐵鎬就永遠不到 200 次，帶了 4 把石鎬還是不去挖
         let picks = see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? + crate::trek::spare(bot)? as u32 * 131;
-        Ok(if self.trip.is_some() { Some("已經在挖了".into()) } else if picks < 200 { Some(format!("鎬只能再用 {picks} 次")) } else if now < self.again { Some("剛挖過，等一下".into()) } else { None })
+        Ok(if self.trip.is_some() { Some("已經在挖了".into()) } else if picks < DIGS { Some(format!("鎬只能再用 {picks} 次")) } else if now < self.again { Some("剛挖過，等一下".into()) } else { None })
     }
     pub fn close(me: BlockPos) -> bool { build::door().is_some_and(|h| apart(h, me) <= NEAR) }
     /// 蓋東西缺 n 個 what，離家近、鎬也夠的話就去地底挖一趟。回傳去不去

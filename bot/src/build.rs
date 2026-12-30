@@ -1558,6 +1558,8 @@ async fn pave(bot: &Client, base: BlockPos, p: BlockPos, k: ItemKind, want: &str
 /// 人在哪一邊：屋裡嗎、外圍籬笆裡嗎。大門拆了或還沒裝，屋裡屋外就是通的。
 /// 真的發生過：主屋拆掉以後還當成有牆，站在原本的屋裡，外面 244 格全部說過不去就放棄
 fn split(walled: bool, fenced: bool, indoors: bool, enclosed: bool) -> (bool, bool) { (walled && indoors, fenced && enclosed) }
+/// 上次蓋的時候一件都做不了嗎。真的發生過：有 7 件材料夠、但是放不到，就一直以為還有得蓋，不去釣魚
+pub static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 照圖蓋，最多蓋 secs 秒。回傳還剩幾件事
 pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
@@ -1730,6 +1732,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             // 整趟連一塊屋頂都放不上去，就不等了
             if !seal && tiles == 0 { (seal, moves) = (true, 0); later.clear(); bad.clear(); continue; }
             give_up(&mut GIVEN.lock().unwrap(), did as usize, later.iter().copied().chain(fails.iter().filter(|f| *f.1 >= 4).map(|f| *f.0)).collect());
+            STUCK.store(did == 0, std::sync::atomic::Ordering::Relaxed);
             println!("        能做的都做了，做了 {did} 件，還剩 {total} 件");
             for (p, need) in queue(|p| bot.world().ok()?.read().get_block_state(p), &plan, from).into_iter().take(8).map(|a| (a.1, a.2)) { println!("          還沒做：{need:?} {} {} {} {}，試了 {} 次", p.x, p.y, p.z, want(p), fails.get(&p).unwrap_or(&0)); }
             return Ok(total);

@@ -115,20 +115,21 @@ async fn buy(bot: &Client, name: &str, price: f64) -> Try {
     Err(format!("裝備商店裡找不到 {name}").into())
 }
 
-/// 可以在系統商店買的小東西：在哪一館、最多幾個、一共最多花多少。只買一次，買過的記在 PAID
-struct Need { what: ItemKind, hall: &'static str, n: i32, most: f64 }
-/// 做魚竿缺的那條線
-const LINE: Need = Need { what: ItemKind::String, hall: "戰利品商店", n: 1, most: 20. };
+/// 可以在系統商店買的小東西：在哪一館、最多幾個、這一次一共最多花多少。once 是只買一次，買過的記在 PAID
+struct Need { what: ItemKind, hall: &'static str, n: i32, most: f64, once: bool }
+/// 做一根魚竿要兩條線。魚竿會壞，所以可以一直買
+const LINE: Need = Need { what: ItemKind::String, hall: "戰利品商店", n: 2, most: 20., once: false };
 /// 西瓜片，做成種子
-const SEED: Need = Need { what: ItemKind::MelonSlice, hall: FARM, n: 4, most: 50. };
+const SEED: Need = Need { what: ItemKind::MelonSlice, hall: FARM, n: 4, most: 50., once: true };
 /// 「購買：59.29」
 fn costs(lines: &[String]) -> Option<f64> { lines.iter().find_map(|l| l.trim().strip_prefix("購買：")?.replace(',', "").split_whitespace().next()?.parse().ok()) }
 /// 站在家裡：缺的小東西買一買
 pub async fn supply(bot: &Client) -> Try {
     if have().is_none() || act::room(bot)? < 3 { return Ok(()); }
     let has = |k: ItemKind| -> azalea::Result<i32> { Ok(act::count(bot, &vec![k].into())? + boxes::holds(&boxes::name(k))) };
-    // 只差一條的時候才買，買了就做得出魚竿
-    if !crate::fish::rod(bot)? && has(ItemKind::String)? == 1 { order(bot, &LINE).await?; }
+    // 魚竿壞了，線不夠做新的才買，缺幾條買幾條
+    let lines = LINE.n - has(ItemKind::String)?;
+    if !crate::fish::rod(bot)? && lines > 0 { order(bot, &Need { n: lines, ..LINE }).await?; }
     // 貨架會輪替，賣小麥的時候剛看到有西瓜片才去買
     let fresh = std::fs::read_to_string(PRICES).unwrap_or_default().lines().any(|l| l.starts_with("melon_slice ") && l.rsplit(' ').next().and_then(|t| t.parse::<u64>().ok()).is_some_and(|t| unix() < t + 600));
     if fresh && has(ItemKind::MelonSeeds)? == 0 { order(bot, &SEED).await?; }
@@ -138,7 +139,7 @@ pub async fn supply(bot: &Client) -> Try {
 static LATER: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 async fn order(bot: &Client, need: &Need) -> Try {
     let name = boxes::name(need.what);
-    if bought().contains(&name) || LATER.lock().unwrap().is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
+    if need.once && bought().contains(&name) || LATER.lock().unwrap().is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
     let did = shop(bot, need).await;
     shut(bot).await;
     if did.is_err() { *LATER.lock().unwrap() = Some(std::time::Instant::now()); }
@@ -174,7 +175,7 @@ async fn shop(bot: &Client, need: &Need) -> Try {
         if spent + price > need.most { return Err(format!("{name} 一個 {price:.2}，超過可以花的 {:.0}，不買", need.most).into()); }
         // 先記再點，寧可少買也不要重複買
         let mut paid = bought();
-        if !paid.contains(&name) { paid.push(name.clone()); crate::trial::save(PAID, paid.join("\n") + "\n")?; }
+        if need.once && !paid.contains(&name) { paid.push(name.clone()); crate::trial::save(PAID, paid.join("\n") + "\n")?; }
         let had = count()?;
         crate::claim::listen();
         bot.get_container()?.left_click(n);

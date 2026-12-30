@@ -54,7 +54,7 @@ pub async fn settle(bot: &Client) -> Try {
     if (!wide || build::razing() || build::hurting()) && let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
-    // 有兩條線就做一根魚竿，只差一條就去買
+    // 沒有魚竿就買線來做一根
     if let Err(e) = crate::coin::supply(bot).await { println!("        小東西沒買成：{e}"); }
     if act::count(bot, &vec![ItemKind::MelonSlice].into())? > 0 && let Err(e) = craft(bot, &[("melon_seeds".to_string(), 4)].into()).await { println!("        西瓜種子沒做成：{e}"); }
     if !crate::fish::rod(bot)? && act::count(bot, &vec![ItemKind::String].into())? + boxes::holds("string") >= 2 && let Err(e) = craft(bot, &[("fishing_rod".to_string(), 1)].into()).await { println!("        魚竿沒做成：{e}"); }
@@ -244,10 +244,11 @@ async fn go_to(bot: &Client, what: azalea::BlockPos) -> Try {
 const BATCH: i32 = 320;
 /// 出門帶幾把石鎬，一把挖 131 塊。快用完就用帶著的材料當場做，見 trek.rs
 pub const PICKS: usize = 2;
-/// 石鎬剩不到一把新的那麼多次，就從箱子拿或再做。
+/// 石鎬剩的次數不夠下礦，就從箱子拿或再做。
 /// 真的發生過：蓋完才補石鎬，身上一把都沒有，拿著樓梯用手拆石頭
 pub async fn picks(bot: &Client) -> Try {
-    if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? >= FRESH { return Ok(()); }
+    // 要夠下礦一趟。真的發生過：剩 185 次，補的標準是 131、下礦的標準是 200，就一直不去挖
+    if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? >= crate::nether::DIGS { return Ok(()); }
     let want = (act::count(bot, &ItemKind::StonePickaxe.into())? + 1).max(PICKS as i32);
     craft(bot, &[("stone_pickaxe".to_string(), want)].into()).await?;
     if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? == 0 { return Err("沒有石鎬".into()); }
@@ -255,8 +256,6 @@ pub async fn picks(bot: &Client) -> Try {
 }
 /// 填洞的時候，箱子裡留幾個鵝卵石蓋房子和做石鎬
 const KEPT: i32 = 256;
-/// 新的石鎬能挖幾次
-const FRESH: u32 = 131;
 /// 身上加箱子裡有這麼多麵包就不再做
 const LOAVES: i32 = 192;
 /// 小麥留幾個不壓，做麵包和餵動物用
@@ -411,7 +410,7 @@ impl Ledger {
         let fine = act::count(bot, &vec![ItemKind::IronPickaxe, ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe].into())? > 0;
         self.gold = if fine && act::lacks(bot)?.is_empty() { crate::smith::gold(&have, crate::smith::left(bot)?.len()) } else { 0 };
         // 蓋帝國優先：手上做得了的都做完了，才特地為了錢去挖
-        self.idle = ready + self.digs == 0 && crate::coin::saving();
+        self.idle = (ready + self.digs == 0 || build::STUCK.load(std::sync::atomic::Ordering::Relaxed)) && crate::coin::saving();
         let raw = |k: &str| self.lack.get(k).copied().unwrap_or(0) as u32;
         let glass = have.get("obsidian").copied().unwrap_or(0);
         let n = |k: ItemKind| act::count(bot, &k.into()).map(|n| n as u32);

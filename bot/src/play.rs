@@ -654,6 +654,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 // 城牆缺的石頭要自己去挖。真的發生過：回家清完背包就忘了，一整晚一塊都沒挖
                 let stone = done && w.ticks >= mason && w.foes.is_empty() && float.is_none() && w.mouth.is_none() && ledger.rock().is_some() && miner.unfit(bot, w.ticks)?.is_none();
                 if stone { mason = w.ticks + HOUR / 6; }
+                // 該去挖卻不去的話，說一次為什麼
+                else if done && w.ticks >= mason && let Some((what, n)) = ledger.rock() && let Some(why) = miner.unfit(bot, w.ticks)? && why != barred { println!("        缺 {n} 個 {}，還沒去地底挖：{why}", what.to_str()); barred = why; }
                 let t = if stone { 1 } else if let Some(t) = (want > 0).then(|| task::outfit(&w, &near, can, want, fed, &stuck)).flatten() { t } else {
                     task::observe(&w, &near, &mut o);
                     sample(&net.forward(&o, legal).p, legal, &mut rng)
