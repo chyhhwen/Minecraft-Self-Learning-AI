@@ -477,8 +477,9 @@ fn earth(s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::GrassB
 /// 有這一邊的就只留這一邊的
 fn here(left: &mut Vec<(BlockPos, Need)>, same: impl Fn(BlockPos) -> bool) { if left.iter().any(|a| same(a.0)) { left.retain(|a| same(a.0)); } }
 /// 整地分批做：挖夠一批土才去填，填到沒土再挖。回傳現在是不是在填。
-/// 真的發生過：撿到一塊土就跑回去填一個洞，四分鐘都在繞圈
-fn hauling(filling: bool, soil: i32, digs: bool, stuffed: bool) -> bool { soil > 0 && (filling || soil >= LOAD || stuffed || !digs) }
+/// 真的發生過：撿到一塊土就跑回去填一個洞，四分鐘都在繞圈。
+/// 也發生過：從屋裡開始，外面的都先跳過，就變成在填；剩的洞填不到，土一直用不掉，335 格一整晚都沒挖。所以沒有洞可以填就回去挖
+fn hauling(filling: bool, soil: i32, digs: bool, fills: bool, stuffed: bool) -> bool { soil > 0 && (fills || !digs) && (filling || soil >= LOAD || stuffed || !digs) }
 /// 整地現在輪不輪得到這件：挖的時候只挖，填的時候只填。不是整地的隨時都可以。
 /// 挑站哪裡和站好以後做哪件都要問這個。真的發生過：只有前面那個問，她撿到土以後站在坡上只想填莊園的洞，
 /// 搆不到就換地方，一整趟都在走路，什麼都沒做
@@ -1609,9 +1610,10 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let world = world.read();
             let at = |p: BlockPos| world.get_block_state(p);
             let all = queue(at, &plan, from);
-            let digs = all.iter().any(|(_, p, need)| *need == Need::Clear && land(*p) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4));
+            let any = |what: Need| all.iter().any(|(_, p, need)| *need == what && land(*p) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4));
+            let (digs, fills) = (any(Need::Clear), any(Need::Put));
             let cobble = (cobble - owed(&plan, from, &all)).max(0);
-            filling = hauling(filling, soil + cobble, digs, stuffed);
+            filling = hauling(filling, soil + cobble, digs, fills, stuffed);
             let wait = if seal { HashSet::new() } else { floors(&plan, from, &all) };
             let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !wait.contains(p) && turn(land(*p), *need, filling) && !later.contains(p) && !given(*p) && fails.get(p).is_none_or(|&n| n < 4) && (*need == Need::Clear && !stuffed || *need == Need::Put && if deep(&plan, from, *p) { rubble } else { own.contains(kind(&want(*p))) || cobble > 0 && paved(&plan, from, *p, beds) })).copied().collect();
             // 被弄壞的先修，都修好或現在修不了，才做別的
@@ -2036,9 +2038,10 @@ mod tests {
     #[test]
     fn hauls_dirt_in_loads() {
         // 撿到一塊不急著填；挖夠一批、背包滿了、沒得挖了才填，填到一塊不剩
-        assert!(!hauling(false, 1, true, false) && !hauling(false, LOAD - 1, true, false));
-        assert!(hauling(false, LOAD, true, false) && hauling(true, 1, true, false) && !hauling(true, 0, true, false));
-        assert!(hauling(false, 5, true, true) && hauling(false, 5, false, false) && !hauling(false, 0, false, true));
+        assert!(!hauling(false, 1, true, true, false) && !hauling(false, LOAD - 1, true, true, false));
+        assert!(!hauling(true, 29, true, false, false) && hauling(true, 29, false, false, false), "洞都填不到就回去挖");
+        assert!(hauling(false, LOAD, true, true, false) && hauling(true, 1, true, true, false) && !hauling(true, 0, true, true, false));
+        assert!(hauling(false, 5, true, true, true) && hauling(false, 5, false, true, false) && !hauling(false, 0, false, true, true));
     }
     /// 整個帝國的地都要一樣高：買下來的地裡，坡要挖、洞要填，連沒蓋東西的地方；沒買的不動；離建築遠的湖留著
     #[test]

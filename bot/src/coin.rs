@@ -1,4 +1,4 @@
-//! 金幣：畫領地不夠付的時候，差多少就是她的目標。賺錢的辦法是到地底挖花崗岩和閃長岩，回家用 /ds shop 賣給系統商店。多的小麥也賣，不管缺不缺錢。
+//! 金幣：畫領地不夠付的時候，差多少就是她的目標。賺錢的辦法是到地底挖花崗岩和閃長岩，回家用 /ds shop 賣給系統商店。多的小麥和乾草塊也賣，不管缺不缺錢。
 //! 要用多少記在 runs/coins.txt。鑽石、鐵錠、黑曜石和蓋房子用得到的石頭不賣。
 use crate::{act::{self, Try}, boxes, build, menu::{lore, title}};
 use azalea::{prelude::*, registry::{builtin::{BlockKind, ItemKind}, item::ItemStack}};
@@ -15,14 +15,14 @@ const LOW: f64 = -40.;
 const LOT: i32 = 16;
 /// 收石頭的那一館
 const SHOP: &str = "底下世界方塊商店";
-/// 收小麥的那一館，和一批最多賣幾個
+/// 收農作物的那一館
 const FARM: &str = "農場品商店";
-const SACK: i32 = 64;
-/// 小麥連箱子裡的留這麼多，做麵包和餵動物用。多出一批才去賣
-const KEEP: i32 = 256;
+/// 種多了的：連箱子裡的留幾個、一批最多賣幾個。小麥做麵包和餵動物，乾草塊蓋房子只要十幾塊。
+/// 乾草塊一塊抵九個小麥，一批少賣一點，價錢才不會一下跌太多
+const CROPS: [(ItemKind, i32, i32); 2] = [(ItemKind::Wheat, 256, 64), (ItemKind::HayBlock, 64, 16)];
 /// 看過價錢太低或沒賣成，隔這麼久才再去看
 const AGAIN: std::time::Duration = std::time::Duration::from_secs(1800);
-static SEEN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static SEEN: Mutex<[Option<std::time::Instant>; 2]> = Mutex::new([None; 2]);
 
 /// 身上有幾個金幣，伺服器一直寫在玩家名單的畫面上
 static HAVE: Mutex<Option<f64>> = Mutex::new(None);
@@ -107,28 +107,35 @@ pub async fn sell(bot: &Client) -> Try {
     if now > begin { println!("        賣石頭，金幣 {begin:.2} → {now:.2}"); crate::trace::mark(&format!("賣石頭賺了 {:.2} 金幣", now - begin)); }
     did
 }
-/// 多出來幾個小麥可以賣。不到一批不算
-fn extra(bag: i32, kept: i32) -> i32 { Some(bag + kept - KEEP).filter(|&n| n >= SACK).unwrap_or(0) }
-/// 站在家裡：小麥超過 KEEP 的分批賣掉。壓好的乾草塊不賣
+/// 多出來幾個可以賣。不到一批不算
+fn extra(all: i32, keep: i32, lot: i32) -> i32 { Some(all - keep).filter(|&n| n >= lot).unwrap_or(0) }
+/// 站在家裡：多的小麥和乾草塊分批賣掉。一種沒賣成，另一種還是照賣
 pub async fn reap(bot: &Client) -> Try {
-    if SEEN.lock().unwrap().is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
-    let count = || act::count(bot, &ItemKind::Wheat.into());
-    let more = extra(count()?, boxes::holds("wheat"));
+    let mut did = Ok(());
+    for n in 0..CROPS.len() { did = did.and(crop(bot, n).await); }
+    did
+}
+async fn crop(bot: &Client, n: usize) -> Try {
+    let (what, keep, lot) = CROPS[n];
+    let name = boxes::name(what);
+    if SEEN.lock().unwrap()[n].is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
+    let count = || act::count(bot, &vec![what].into());
+    let more = extra(count()? + boxes::holds(&name), keep, lot);
     if more == 0 { return Ok(()); }
     // 身上留兩格空的，不夠裝就下次再賣
     let need = (more - count()?).min((act::room(bot)? as i32 - 2).max(0) * 64);
-    if need > 0 && let Some(all) = build::boxes(bot)? { boxes::get(bot, &all, &[("wheat".to_string(), need)].into()).await?; }
+    if need > 0 && let Some(all) = build::boxes(bot)? { boxes::get(bot, &all, &[(name.clone(), need)].into()).await?; }
     let had = count()?;
     let stop = (had - more).max(0);
     if had <= stop { return Ok(()); }
     let begin = have();
-    let did = trade(bot, FARM, &[ItemKind::Wheat], SACK, |_| Ok(Some(count()? - stop).filter(|&n| n > 0))).await;
+    let did = trade(bot, FARM, &[what], lot, |_| Ok(Some(count()? - stop).filter(|&n| n > 0))).await;
     shut(bot).await;
     let left = count()?;
-    if left > stop { *SEEN.lock().unwrap() = Some(std::time::Instant::now()); }
+    if left > stop { SEEN.lock().unwrap()[n] = Some(std::time::Instant::now()); }
     if left < had {
-        println!("        小麥賣了 {} 個，金幣 {begin:.2?} → {:.2?}", had - left, have());
-        crate::trace::mark(&format!("賣掉多的小麥 {} 個", had - left));
+        println!("        {name} 賣了 {} 個，金幣 {begin:.2?} → {:.2?}", had - left, have());
+        crate::trace::mark(&format!("賣掉多的{} {} 個", if what == ItemKind::Wheat { "小麥" } else { "乾草塊" }, had - left));
     }
     did
 }
@@ -188,8 +195,8 @@ mod tests {
         assert_eq!(best(&[(g, 5, (18.6, 30.)), (d, 5, (19.1, 20.))]), Some(d));
         assert_eq!(best(&[(g, 5, (18.6, 30.)), (d, 0, (19.1, 20.))]), Some(g));
         assert_eq!(best(&[(g, 5, (8., -45.)), (d, 5, (7., -41.))]), None);
-        assert_eq!((lot(50, 56, LOT), lot(50, 2, LOT), lot(5, 56, LOT), lot(1, 1, LOT), lot(300, 200, SACK)), (16, 2, 4, 1, 64));
-        assert_eq!((extra(0, 256), extra(10, 300), extra(20, 300), extra(400, 967)), (0, 0, 64, 1111), "留 256 個，多出一批才賣");
+        assert_eq!((lot(50, 56, LOT), lot(50, 2, LOT), lot(5, 56, LOT), lot(1, 1, LOT), lot(300, 200, 64)), (16, 2, 4, 1, 64));
+        assert_eq!((extra(256, 256, 64), extra(310, 256, 64), extra(320, 256, 64), extra(1367, 256, 64), extra(79, 64, 16), extra(756, 64, 16)), (0, 0, 64, 1111, 0, 692), "該留的留著，多出一批才賣");
     }
     #[test]
     fn reads_the_balance() {
