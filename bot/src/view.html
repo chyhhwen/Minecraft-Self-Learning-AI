@@ -17,11 +17,12 @@ body{margin:0;overflow:hidden;background:#8fb8e8;color:var(--ink);font:15px/1.45
 h2{font-size:15px;line-height:1.3;font-weight:600;margin:0 0 4px}
 ul,ol{list-style:none;margin:0;padding:0}#info p{margin:0}.tip{font-size:13px;color:var(--dim)}
 #stat p{color:var(--dim)}#stat p:first-child{color:var(--ink);font-weight:600}
-#rpg:not(:empty),#level:not(:empty),#plans:not(:empty),#nether:not(:empty){margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#rpg:not(:empty),#level:not(:empty),#store:not(:empty),#plans:not(:empty),#nether:not(:empty){margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 #rpg ol{margin-top:6px;display:grid;grid-template-columns:repeat(2,1fr);gap:2px 16px;font-size:13px}#rpg li{color:var(--dim)}#rpg li.set{color:var(--ink)}#rpg li b{margin-right:6px;color:var(--dim);font-weight:400}
-#level li,#plans li,#nether li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}#level li span:first-child,#plans li span:first-child,#nether li span:first-child{color:var(--dim)}
+#level li,#store li,#plans li,#nether li{display:flex;justify-content:space-between;gap:12px;padding:2px 0}#level li span:first-child,#store li span:first-child,#plans li span:first-child,#nether li span:first-child{color:var(--dim)}
 #level .set span:last-child::after,#plans .set span:last-child::after,#nether .set span:last-child::after{content:" ✓";color:var(--good);font-weight:700}
-#nether p,#plans p{margin:4px 0 0;font-size:13px;color:var(--dim)}
+#store .full span:last-child,#bag .full{color:var(--red);font-weight:600}
+#nether p,#plans p,#bag p{margin:4px 0 0;font-size:13px;color:var(--dim)}
 #ctl{display:flex;gap:8px;margin-top:14px}.seg{display:flex;flex:1;background:var(--fill);border-radius:10px;padding:2px}.seg button{flex:1;background:none;border-radius:8px;min-height:30px;padding:0 6px;white-space:nowrap}.seg button.on{background:var(--pill);box-shadow:0 1px 3px #0003;font-weight:600}
 #open.on{background:var(--blue);color:var(--on)}
 #tip{margin-top:6px!important}#note:empty{display:none}
@@ -51,7 +52,7 @@ button:active{background:var(--press)}button:disabled{opacity:.4;cursor:default}
 @media(max-width:760px){#ai{display:none}#left{top:12px;left:12px;bottom:auto;max-height:42dvh;width:auto;right:12px;max-width:none}#hud{left:50%;bottom:12px;max-width:calc(100vw - 24px);padding:12px}.slots{grid-template-columns:repeat(9,34px)}.slot{width:34px;height:34px}#life i{width:14px;height:14px}button{min-height:44px}.seg button{min-height:40px}}
 </style></head><body>
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
-<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div><div id="level"></div><div id="plans"></div><div id="nether"></div>
+<div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div><div id="level"></div><div id="store"></div><div id="plans"></div><div id="nether"></div>
  <div id="ctl"><div class="seg" role="group" aria-label="從哪裡看"><button id="side" class="on" aria-pressed="true">從旁邊看</button><button id="eyes" aria-pressed="false">她的眼睛</button></div><button id="open" class="on" aria-pressed="true">背包</button></div>
  <p class="tip" id="tip">拖曳轉方向，滾輪拉遠近</p><ul id="acts"></ul><p class="tip" id="note"></p></div>
 <div class="box" id="bag"></div></div>
@@ -730,8 +731,9 @@ async function show() {
   put('foes', now.mobs.filter(boss).sort((a, b) => away(a) - away(b)).slice(0, 4).map(m => `<li><span>${plain(m.name)}</span><span>${away(m)} 格</span></li>`).join(''));
   const { lines, skills } = now.rpg;
   put('rpg', lines.length ? `<h2>角色</h2>${lines.map(l => `<p>${plain(l)}</p>`).join('')}${skills.length ? `<ol>${skills.map((s, i) => `<li${s === '－' ? '' : ' class="set"'}><b>${i + 1}</b>${s === '－' ? '空' : plain(s)}</li>`).join('')}</ol>` : ''}` : '');
-  const { chose = [], land = 0, coins = [], pens = [], hell = [], left = [0, 0], fort = false, rods = 0, kills = 0, level, check } = now.plans ?? {};
-  put('level', level || check ? `<h2>蓋帝國</h2><ul>${level ? `<li${level[0] ? '' : ' class="set"'}><span>整地要挖</span><span>${level[0].toLocaleString()} 格</span></li><li${level[1] ? '' : ' class="set"'}><span>整地要填</span><span>${level[1].toLocaleString()} 格</span></li>` : ''}${check ? `<li${check[0] === check[1] ? ' class="set"' : ''}><span>跟設計圖一樣</span><span>${check[0].toLocaleString()} / ${check[1].toLocaleString()}</span></li>` : ''}</ul>` : '');
+  const { chose = [], land = 0, coins = [], pens = [], hell = [], left = [0, 0], fort = false, rods = 0, kills = 0, level, check, building, boxes = [] } = now.plans ?? {};
+  put('level', level || check ? `<h2>蓋帝國</h2><ul>${building ? `<li><span>最新的一樣</span><span>${building}</span></li>` : ''}${level ? `<li${level[0] ? '' : ' class="set"'}><span>整地要挖</span><span>${level[0].toLocaleString()} 格</span></li><li${level[1] ? '' : ' class="set"'}><span>整地要填</span><span>${level[1].toLocaleString()} 格</span></li>` : ''}${check ? `<li${check[0] === check[1] ? ' class="set"' : ''}><span>跟設計圖一樣</span><span>${check[0].toLocaleString()} / ${check[1].toLocaleString()}</span></li>` : ''}</ul>` : '');
+  put('store', boxes.length ? `<h2>箱子</h2><ul>${boxes.map(([what, used, all]) => `<li${used >= all ? ' class="full"' : ''}><span>${what}</span><span>${used >= all ? '滿了 ' : ''}${used} / ${all} 格</span></li>`).join('')}</ul>` : '');
   put('plans', hell.length ? `<h2>進地獄的準備${hell.every(h => h[1] >= h[2]) ? '：都好了' : ''}</h2>${hell.every(h => h[1] >= h[2]) ? '' : `<ul>${hell.map(([what, have, need]) => `<li${have >= need ? ' class="set"' : ''}><span>${what}</span><span>${need > 1 ? `${have} / ${need}` : have ? '有了' : '還沒'}</span></li>`).join('')}</ul>`}${pens.length ? `<p>柵欄裡：${pens.map(([what, n]) => `${BEAST[what] ?? what} ${n} 隻`).join('、')}</p>` : ''}` : '');
   put('nether', now.plans ? `<h2>${now.hell ? '人在地獄' : '烈焰棒'}</h2><ul><li${fort ? ' class="set"' : ''}><span>堡壘</span><span>${fort ? '找到了' : '還沒找到'}</span></li><li${rods ? ' class="set"' : ''}><span>烈焰棒</span><span>${rods} 根</span></li><li${kills ? ' class="set"' : ''}><span>地底打倒</span><span>${kills} 隻</span></li></ul>${left[0] + left[1] ? `<p>還沒收回的工作台和熔爐：地面 ${left[0]}、地底 ${left[1]}</p>` : ''}${land || coins[0] != null ? `<p>${[land && `領地：${land} 塊`, coins[0] != null && `金幣：${coins[0].toLocaleString()}${coins[1] > coins[0] ? `，存到 ${coins[1].toLocaleString()} 就能買地` : ''}`].filter(Boolean).join('　')}</p>` : ''}${chose.length ? `<h2>她自己決定的</h2><ul>${chose.map(([what, n]) => `<li class="set"><span>${what}</span><span>${n} 次</span></li>`).join('')}</ul>` : ''}` : '');
   const g = $('grid').getContext('2d'), kinds = [...view].map(c => parseInt(c, 16)), n = Math.sqrt(kinds.length), s = 198 / n, mid = (n - 1) / 2 * s;
@@ -740,11 +742,11 @@ async function show() {
   const [dx, dy] = [[0, 1], [-1, 0], [0, -1], [1, 0]][way]; g.fillStyle = '#fff'; g.fillRect(mid + dx * s + s / 4, mid + dy * s + s / 4, s / 2, s / 2);
   put('key', [...new Set(kinds)].sort((a, b) => a - b).map(k => `<span><i style="background:${COL[k]}"></i>${KEY[k]}</span>`).join('') + '<span><i style="background:#ff4d3d"></i>她</span>');
   put('life', (await Promise.all([row(+now.hp.toFixed(1), '血量', ['heart/container', 'heart/half', 'heart/full'], Math.max(+(now.most ?? 20).toFixed(1), 20)), row(now.food, '飽食', ['food_empty', 'food_half', 'food_full'])])).join('') + (now.burning ? '<span class="hot">著火了！</span>' : '') + (now.mana ? `<span>法力<span class="mana"><i style="width:${Math.min(100, now.mana[0] / now.mana[1] * 100)}%"></i></span>${now.mana.join(' / ')}（技能模式）</span>` : ''));
-  const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], used = bag.filter(Boolean).length;
+  const main = bag.slice(0, 27), hot = bag.slice(27), hand = hot[held], empty = bag.filter(s => !s).length;
   put('bar', await cells(hot, held));
   const wearing = await Promise.all([[hand, '右手'], ...PLACES.map(([where, none], i) => [worn[i], where, none])].map(async ([s, where, none]) =>
     `<li>${await cell(s, false, none)}<span>${where}：${s ? titled(s) : '沒有'}${s?.most ? `<br><small>剩 ${s.left} / ${s.most} 次</small>` : ''}</span></li>`));
-  put('bag', `<h2>穿的和拿的</h2><ul id="wear">${wearing.join('')}</ul><h2>背包（用了 ${used} / 36 格）</h2><div class="slots">${await cells(main)}</div><div class="slots" style="margin-top:6px">${await cells(hot, held)}</div>`);
+  put('bag', `<h2>穿的和拿的</h2><ul id="wear">${wearing.join('')}</ul><h2>背包（空 ${empty} / 36 格）</h2>${empty < 4 ? `<p class="full">${empty ? '快滿了，會先回家放箱子' : '滿了，要回家放箱子'}</p>` : ''}<div class="slots">${await cells(main)}</div><div class="slots" style="margin-top:6px">${await cells(hot, held)}</div>`);
 }
 
 // ---------- 操作

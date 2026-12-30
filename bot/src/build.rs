@@ -865,6 +865,8 @@ fn stuff(bot: &Client, plan: &Plan, from: BlockPos, p: BlockPos) -> Option<ItemK
 }
 fn have(bot: &Client, k: ItemKind) -> azalea::Result<i32> { act::count(bot, &vec![k].into()) }
 
+/// 最後決定要蓋的那一樣，給畫面看
+pub fn newest() -> Option<&'static str> { Site::load()?.done.last().map(|p| p.name()) }
 /// 新家的分類箱，一層六個，還沒放好的是 None。離新家太遠，或一個都還沒有，就是沒有
 pub fn boxes(bot: &Client) -> Try<Option<Vec<Option<BlockPos>>>> {
     let Some(site) = Site::load() else { return Ok(None) };

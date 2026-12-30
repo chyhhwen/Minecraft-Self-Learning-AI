@@ -34,13 +34,19 @@ const result = k => {
   return [s && (s.includes('過關') ? '過關' : '滿 1 小時，沒過關'), e && e.replace('這場結束：', '')].filter(Boolean).join('，') || '沒有寫結果';
 };
 // 她去做的大事。回過家才算下一趟
-const WENT = { 地底狩獵: '去地底狩獵', 探險: '去探險', 往地底找岩漿: '往地底找岩漿', 做黑曜石: '去做黑曜石', 挖蓋東西的石頭: '到地底挖石頭', 挖沙子: '去挖沙子', 挖土: '去外面挖土', 整地: '去整地', 砍木頭: '去砍木頭' };
+const WENT = { 地底狩獵: '去地底狩獵', 探險: '去探險', 往地底找岩漿: '往地底找岩漿', 做黑曜石: '去做黑曜石', 挖蓋東西的石頭: '到地底挖石頭', 挖沙子: '去挖沙子', 挖土: '去外面挖土', 砍木頭: '去砍木頭', 回收工作台和熔爐: '去收以前放的工作台和熔爐' };
+const went = doing => WENT[doing] ?? (/^去(地獄|終界)/.test(doing) ? doing : undefined);
 // 事情：成績和結束、躲怪物、血很少。連在一起的合成一件。bad 是危險
 function events(P, marks) {
-  const E = marks.map(m => ({ ...m, bad: /死了/.test(m.what) })); let was = -99, low = false, did = '';
+  // 每次回家都會記還差幾格，跟上一次一樣就不再列
+  let same = '';
+  const news = marks.filter(m => { if (!m.what.startsWith('蓋房子：')) return true; const again = m.what === same; same = m.what; return !again; });
+  const E = news.map(m => ({ ...m, bad: /死了/.test(m.what) })); let was = -99, built = -999, low = false, did = '';
   P.forEach((p, i) => {
     if (/^(保命|逃離)/.test(p.doing)) { if (p.t - was > 20) E.push({ t: p.t, what: p.doing.replace('保命：', '') }); was = p.t; }
-    const what = WENT[p.doing]; if (what && p.doing !== did) E.push({ t: p.t, what }); if (what || p.doing === '回家') did = p.doing;
+    // 蓋莊園、蓋城鎮、整地會一直輪流，十分鐘內都算同一件
+    if (/^(蓋莊園|蓋城鎮|整地)$/.test(p.doing)) { if (p.t - built > 600) E.push({ t: p.t, what: '蓋房子和整地' }); built = p.t; }
+    const what = went(p.doing); if (what && p.doing !== did) E.push({ t: p.t, what }); if (what || p.doing === '回家') did = p.doing;
     const l = p.hp <= 8; if (l && !low) E.push({ t: p.t, what: `血只剩 ${p.hp}`, bad: true }); low = l;
     const old = P[i - 1]?.hell; if (p.hell && !old) E.push({ t: p.t, what: '進地獄' }); if (!p.hell && old) E.push({ t: p.t, what: '從地獄回來' });
   });
@@ -146,6 +152,8 @@ function Table({ g, close }) {
   return html`<dialog ref=${ref} onClose=${close} onClick=${e => e.target === ref.current && ref.current.close()} aria-label="每分鐘一筆"><header><h2>每分鐘一筆</h2><button className="text" onClick=${() => ref.current.close()}>完成</button></header>
     <div tabIndex="0"><table className="num"><thead><tr>${['時間', '座標', '血量', '飽食', '在做什麼'].map(h => html`<th key=${h} scope="col">${h}</th>`)}</tr></thead><tbody>${Array.from({ length: Math.floor(g.end / 60) + 1 }, (_, m) => { const p = g.P[at(g.P, m * 60)]; return html`<tr key=${m}><td>${clock(m * 60)}</td><td>${p.x} ${p.y} ${p.z}</td><td>${p.hp}</td><td>${p.food ?? '—'}</td><td>${p.doing}</td></tr>`; })}</tbody></table></div></dialog>`;
 }
+/** 到現在打了幾場、打倒幾隻，精英怪另外算 */
+const fights = (marks, now) => { const all = marks.filter(m => m.t <= now && m.what.startsWith('打架：')), won = all.filter(m => m.what.endsWith('打倒了')), elite = won.filter(m => m.what.startsWith('打架：精英')).length; return all.length ? `${all.length} 場，打倒 ${won.length} 隻${elite ? `（精英怪 ${elite}）` : ''}` : ''; };
 /** 上一次回家時算的：莊園和外面還差幾格 */
 const owed = (marks, now) => marks.filter(m => m.t <= now).map(m => m.what.match(/要挖 (\d+) 格、放 (\d+) 格，外面還有 (\d+) 格/)).filter(Boolean).at(-1);
 function Replay({ n, pick, tabs, start }) {
@@ -165,7 +173,7 @@ function Replay({ n, pick, tabs, start }) {
     if (e && z.hell === p.hell) { const a = sx(z.x), b = sz(z.z); cross(a, b); word(e.t - z.t > 5 ? '最後記到這裡，之後死了' : '死在這裡', a, b + 14); }
     dot(sx(p.x), sz(p.z), col('blue'));
   };
-  const left = g && owed(g.marks, now), G = D.games;
+  const left = g && owed(g.marks, now), fought = g && fights(g.marks, now), G = D.games;
   return html`<${Map_} name="她走過的路線" paint=${paint} spots=${spots} fresh=${g ? `${g.n} ${start} ${p.hell}` : ''} lock=${follow && p ? [p.x, p.z] : null} free=${() => setFollow(false)} foot=${178} tools=${html`<${Icon} name="跟著她" d="M20 4 4 11l7 2 2 7z" on=${follow} onClick=${() => setFollow(!follow)} />`} />
     <p className="where"><span><i></i>走過的</span><span><i className="later"></i>之後會走的</span><span><i className="jump"></i>傳送</span>${p?.hell && html`<span>這裡是地獄</span>`}</p>
     ${g && html`<section className="play card" aria-label="播放"><div className="bar">
@@ -178,7 +186,7 @@ function Replay({ n, pick, tabs, start }) {
         <select value=${n} aria-label="哪一場" onChange=${e => pick(+e.target.value)}>${G.map((a, k) => html`<option key=${a.start} value=${k}>${date(a.start)}　${Math.round(a.secs / 60)} 分鐘　${result(a.marks)}</option>`)}</select>
         <${Icon} name="後一場" d="M9 5l7 7-7 7" disabled=${n <= 0} onClick=${() => pick(n - 1)} /></div></div>
       ${bad ? html`<p className="now" role="status">${bad}</p>` : !g ? html`<p className="now" role="status">讀取中…</p>` : html`<div className="now"><h1>${p.doing || '沒有記'}</h1><p className="mind">${p.mind && `「${p.mind}」`}</p>
-        <${Facts} all=${[['飽食', p.food === null ? '這時沒記' : `${p.food} / 20`], ['座標', `${p.x} / ${p.y} / ${p.z}`], left && ['莊園還差', `${+left[1] + +left[2]} 格`], left && ['外面還差', `${(+left[3]).toLocaleString()} 格`], ['這場結果', result(g.marks.map(m => m.what))]]} /></div>
+        <${Facts} all=${[['飽食', p.food === null ? '這時沒記' : `${p.food} / 20`], ['座標', `${p.x} / ${p.y} / ${p.z}`], left && ['莊園還差', `${+left[1] + +left[2]} 格`], left && ['外面還差', `${(+left[3]).toLocaleString()} 格`], fought && ['打架', fought], ['這場結果', result(g.marks.map(m => m.what))]]} /></div>
       <${Events} all=${g.events} near=${near} go=${go} />`}</aside>
     ${table && html`<${Table} g=${g} close=${() => setTable(false)} />`}`;
 }

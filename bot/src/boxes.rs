@@ -49,6 +49,11 @@ fn homes(n: usize, there: impl Fn(usize) -> String) -> Vec<usize> {
     let (mine, rest): (Vec<usize>, Vec<usize>) = (0..ALL).partition(|&b| owner(b, &there(b)) == n);
     mine.into_iter().chain(rest.into_iter().rev().filter(|&b| b >= KINDS.len() && there(b).trim().is_empty())).collect()
 }
+/// 給畫面看：每一類用了幾格、一共幾格。照上次開箱子的紀錄
+pub fn shelf() -> Vec<(&'static str, i32, i32)> {
+    let whose: Vec<usize> = (0..ALL).map(|b| owner(b, &there(b))).collect();
+    KINDS.iter().enumerate().map(|(n, k)| { let mine: Vec<usize> = (0..ALL).filter(|&b| whose[b] == n).collect(); (*k, mine.iter().map(|&b| used(b)).sum(), mine.len() as i32 * 27) }).collect()
+}
 /// 把放錯類的搬回自己的箱子。那一類還有位子才搬，不然會一直搬來搬去
 pub async fn resort(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     let mut room = act::room(bot)?.saturating_sub(6);
