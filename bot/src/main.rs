@@ -3,9 +3,8 @@
 //! play 斷線會自己連回來，見 again.rs；其他的斷線就結束。
 mod act;
 mod again;
-#[allow(dead_code)] // 還沒接上：先看過設計再動工
+#[allow(dead_code)] // 有幾個函式只有測試在用
 mod estate;
-#[allow(dead_code)]
 mod blaze;
 mod bow;
 mod boxes;

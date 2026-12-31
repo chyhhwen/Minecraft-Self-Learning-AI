@@ -522,8 +522,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Err(e) => { println!("        養動物：{e}"); roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
             }
         }
-        // 沒東西可蓋就去釣魚，釣到的回家賣
-        if done && !weak && ledger.idle && w.ticks >= angling && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks) && crate::fish::rod(bot)? {
+        // 沒東西可蓋就去釣魚，釣到的回家賣。已經決定要做別的就不去。真的發生過：剛說要去挖石頭，就先跑去釣魚 10 分鐘，石頭也忘了挖
+        if done && !weak && ledger.idle && job.is_none() && w.ticks >= angling && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks) && crate::fish::rod(bot)? {
             state.0.lock().unwrap().doing = "釣魚".into();
             mood::think(bot, "釣魚");
             angling = w.ticks + HOUR / 4;
@@ -948,7 +948,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         }
         if bench.is_none() && want > 0 { stuck.note(&w, t); }
         if a == DOWN { w.mouth.get_or_insert(w.z); }
-        job = (!last).then_some((t, left - 1));
+        job = (!last).then(|| (t, left - 1));
         {
             let mut log = state.0.lock().unwrap();
             let swim = a < 4 && w.swims(w.front_of(a).0, w.front_of(a).1, w.z).is_some();

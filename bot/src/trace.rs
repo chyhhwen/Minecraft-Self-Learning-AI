@@ -46,11 +46,19 @@ pub fn plain(why: Option<String>) -> String {
 }
 /// 網址和 IP 遮掉
 fn mask(s: &str) -> String {
-    let words: Vec<String> = s.split_whitespace().map(|w| {
-        let dots = w.split(['.', ':', '/']).filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())).count();
-        if w.contains("://") || w.contains("www.") || dots >= 4 || w.contains('.') && w.split('.').all(|p| !p.is_empty()) && w.is_ascii() && w.split('.').count() > 1 && w.chars().any(|c| c.is_ascii_alphabetic()) { "…".into() } else { w.to_string() }
-    }).collect();
-    words.join(" ")
+    // 中文字中間沒有空格，所以碰到空格和中文都要切開
+    s.split_whitespace().collect::<Vec<_>>().join(" ").split_inclusive(|c: char| !c.is_ascii_graphic()).map(|w| {
+        let end = w.trim_end_matches(|c: char| !c.is_ascii_graphic()).len();
+        if address(&w[..end]) { format!("…{}", &w[end..]) } else { w.into() }
+    }).collect()
+}
+/// 一串英文、數字和符號裡面有沒有網址或 IP。IP 有四段，網址最後一段都是字母，所以版本號和 Lv.91 不會被遮掉
+fn address(w: &str) -> bool {
+    w.contains("://") || w.contains("::") || w.matches(':').count() > 6 || w.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c)).any(|p| {
+        let all: Vec<&str> = p.trim_matches('.').split('.').collect();
+        let end = all[all.len() - 1];
+        all.iter().all(|a| !a.is_empty()) && (all.len() > 3 || all.len() > 1 && end.len() > 1 && end.chars().all(|c| c.is_ascii_alphabetic()))
+    })
 }
 /// 她現在穿的和帶的，給網頁看附魔和加成。只留要看的，會公開所以網址遮掉
 const GEAR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/gear.js");
@@ -148,6 +156,12 @@ mod tests {
         assert_eq!(plain(Some("Server closed".into())), "斷線（Server closed）");
         assert_eq!(plain(Some("Kicked for flying\nby 10.0.0.1:25565 see https://a.example.com/x or mc.example.net".into())), "斷線（Kicked for flying by … see … or …）");
         assert!(plain(Some("字".repeat(200))).chars().count() < 70);
+        // 中文裡面沒有空格、後面接標點、IPv6 也要遮
+        for (said, shown) in [
+            ("請使用mc.example.com重新連線", "請使用…重新連線"), ("你的IP是192.0.2.7，已被封鎖", "你的IP是…，已被封鎖"), ("Please join play.example.org.", "Please join …"),
+            ("Banned IP (192.0.2.7).", "Banned IP …"), ("from [2001:db8::1]:25565", "from …"), ("from 2001:db8:0:0:0:0:0:1 again", "from … again"),
+            ("請用 v26.4.1 版，12:30:05 後再試... Timed out.", "請用 v26.4.1 版，12:30:05 後再試... Timed out."), ("要到 Lv.91 才能進", "要到 Lv.91 才能進"),
+        ] { assert_eq!(plain(Some(said.into())), format!("斷線（{shown}）")); }
     }
     /// 一樣的字不重複寫，換行不會把一筆拆成兩筆
     #[test]

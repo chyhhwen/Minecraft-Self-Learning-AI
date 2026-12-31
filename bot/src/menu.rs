@@ -3,7 +3,7 @@
 //! cast1 是在技能模式裡對最近的怪物放第 1 格 20 秒，fight 是打 30 秒怪物，wait 是等 10 秒，grave 是拿回身邊墓碑裡的東西，
 //! build 是蓋家，store 是放東西進箱子，leave 是出門，magic 是用魔法打看到的怪物，visit 是回家修理、放東西再出門，grow 是回家想下一樣要蓋什麼並開始蓋，kindle 是點著傳送門，peek 是進地獄看一眼就回來，rods:分鐘 是進地獄找要塞、拿烈焰棒，最多待這麼久，debris:分鐘 是進地獄挖遠古遺骸，loot:分鐘 是去堡壘遺跡開箱子找升級模板，
 //! ? 加指令是問後面可以接什麼，lock 是試物品欄有沒有鎖住，dig 是往下挖一格，手上才有東西，
-//! delve:幾 是從家旁邊往地底挖、找岩漿做黑曜石，最多做幾段，loot:幾 是傳送到第幾個墓碑拿回東西。例如 menu sf 11 /rpgshop
+//! delve:幾 是從家旁邊往地底挖、找岩漿做黑曜石，最多做幾段，grave:幾 是傳送到第幾個墓碑拿回東西。例如 menu sf 11 /rpgshop
 use crate::act::Try;
 use azalea::{BlockPos, core::direction::Direction, prelude::*, registry::item::{ItemComponentsExt, ItemStack, components::{CustomName, ItemName, Lore}}, protocol::packets::game::{ClientboundGamePacket, ServerboundPlayerAction, ServerboundCommandSuggestion, s_player_action::Action}};
 
@@ -116,15 +116,15 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             println!("  回來了，血 {:.1}", bot.health()?);
             continue;
         }
-        // 從家往地底挖狩獵點，躲在石頭裡用火球打普通怪練等級，最多幾分鐘
         // aim:小的角落和大的角落，六個數字用逗號隔開。只選領地範圍、看價錢，不買
         if let Some(n) = what.strip_prefix("aim:") {
             let n: Vec<i32> = n.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>()?;
             crate::claim::aim(bot, &n.try_into().map_err(|_| "要六個數字")?).await?;
             continue;
         }
-        // merge:2 是把 estate2 併進 estate，會刪掉再加回來，只退一半的錢
+        // merge:2 是把 estate2 併進 estate，會刪掉再加回來，刪掉不退錢
         if let Some(n) = what.strip_prefix("merge:") { println!("  {:?}", crate::claim::merge(bot, n.parse()?).await.map_err(|e| e.to_string())); continue; }
+        // 從家往地底挖狩獵點，躲在石頭裡用火球打普通怪練等級，最多幾分鐘
         if let Some(m) = what.strip_prefix("hunt:") {
             let exp = || crate::menu::RPG.lock().unwrap().lines.join("　");
             read(bot).await?;
@@ -205,8 +205,8 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             }
             continue;
         }
-        // loot:幾 是快速拿回第幾個墓碑（從 0 算），旁邊有精英怪就等 15 秒再試，最多 4 次
-        if let Some(n) = what.strip_prefix("loot:").and_then(|n| n.parse().ok()) {
+        // grave:幾 是快速拿回第幾個墓碑（從 0 算），旁邊有精英怪就等 15 秒再試，最多 4 次
+        if let Some(n) = what.strip_prefix("grave:").and_then(|n| n.parse().ok()) {
             for _ in 0..4 { match loot(bot, n).await { Ok(()) => break, Err(e) => { println!("  {e}"); bot.wait_ticks(300).await; } } }
             continue;
         }

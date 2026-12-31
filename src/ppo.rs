@@ -186,7 +186,7 @@ pub fn train(net: &mut Net, total: u64, seed: u64, threads: usize, mut report: i
 /// 後面四個是裝備齊了以後才有的：蓋好幾塊、本來有幾塊可以蓋、看過幾個新區塊、獎勵一共幾分
 pub struct Score { pub rate: [f32; GOALS], pub mean: f32, pub secs: f32, pub alive: f32, pub built: f32, pub left: f32, pub seen: f32, pub got: f32 }
 
-/// 在訓練沒看過的世界（編號 0 開始）測試。net 給 None 就是亂按。later 是從裝備齊了以後開始
+/// 在訓練沒看過的世界（編號 0 開始）測試。net 給 None 就是亂選任務。later 是從裝備齊了以後開始
 pub fn evaluate(net: Option<&Net>, games: u64, later: bool) -> Score {
     let mut s = Score { rate: [0.0; GOALS], mean: 0.0, secs: 0.0, alive: 0.0, built: 0.0, left: 0.0, seen: 0.0, got: 0.0 };
     let start = |seed: u64| { let s = Sim::new(seed); if later { s.settled(seed, NOW) } else { s } };

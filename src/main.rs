@@ -14,7 +14,7 @@ fn main() -> std::io::Result<()> {
         Some("replay") => replay(num(2, 0)),
         _ => {
             println!("train [百萬步=20] [種子=1]  從零開始練（會先備份舊模型），練完產生 runs/replay.html 和 replay.mp4");
-            println!("eval [場數=300]            跟亂按的比較");
+            println!("eval [場數=300]            跟亂選的比較");
             println!("replay [世界編號=0]        產生 runs/replay.html 和 replay.mp4");
             Ok(())
         }
@@ -47,7 +47,7 @@ fn train(millions: u64, seed: u64) -> std::io::Result<()> {
 fn eval(games: u64) -> std::io::Result<()> {
     let net = Net::load(MODEL)?;
     let (r, n) = (ppo::evaluate(None, games, false), ppo::evaluate(Some(&net), games, false));
-    println!("{games} 個訓練沒看過的世界\n亂按     練過");
+    println!("{games} 個訓練沒看過的世界\n亂選     練過");
     for g in 0..GOALS { println!("{:5.1}%  {:5.1}%  {}", r.rate[g] * 100.0, n.rate[g] * 100.0, GOAL_NAMES[g]); }
     println!("{:5.2}   {:5.2}   平均里程碑（滿分 {GOALS}）", r.mean, n.mean);
     println!("{:5.0}   {:5.0}   平均活了幾秒（上限 {}）", r.secs, n.secs, MAX_TICKS / 20);

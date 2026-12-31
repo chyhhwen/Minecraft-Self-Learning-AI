@@ -953,12 +953,12 @@ pub async fn sink(bot: &Client) -> Try {
     Ok(())
 }
 
-/// 拿著要墊的東西，跟迷你世界一樣先用土
 /// 這次連線自己放過的土和鵝卵石在哪裡，之後才知道可以挖開
 static OWN: std::sync::Mutex<std::collections::BTreeSet<(i32, i32, i32)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 pub fn mark_own(p: BlockPos) { OWN.lock().unwrap().insert((p.x, p.y, p.z)); }
 /// p 這塊鵝卵石是自己放的
 pub fn own(p: BlockPos, s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Cobblestone | BlockKind::CobbledDeepslate | BlockKind::Blackstone | BlockKind::Netherrack) && OWN.lock().unwrap().contains(&(p.x, p.y, p.z)) }
+/// 拿著要墊的東西，跟迷你世界一樣先用土
 fn hold_fill(bot: &Client) -> Try {
     if bot.hold(dirt()).is_err() && bot.hold(items::STONE_TOOL_MATERIALS).is_err() { bot.hold(ItemKind::Netherrack)?; }
     Ok(())

@@ -156,7 +156,7 @@ async fn ready(bot: &Client, a: &Area) -> Try {
     if crate::coin::have().is_none_or(|n| n < cost + 1.) { return Err(format!("金幣不夠 {cost:.2}").into()); }
     Ok(())
 }
-/// 把已經畫好的第 n 塊（從 1 數，第 1 塊就是 MAIN）併進帝國的領地。刪掉只退一半的錢。
+/// 把已經畫好的第 n 塊（從 1 數，第 1 塊就是 MAIN）併進帝國的領地。刪掉不退錢。
 /// 不能先加再刪，會疊在一起。所以刪以前先真的加一格試試，確定加得進去、錢也夠，選好範圍才刪，刪完馬上加；加不回去就用原本的名字畫回來
 pub async fn merge(bot: &Client, n: usize) -> Try {
     let name = format!("{MAIN}{n}");

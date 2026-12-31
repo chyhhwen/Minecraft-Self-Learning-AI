@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::SystemTime;
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/will.txt");
-/// 成功以後隔幾秒再去；失敗一次隔這麼久，連續失敗每次加倍，最多 LONG
+/// 成功以後隔幾秒再去；失敗一次隔兩倍，連續失敗每次再加倍，最多 LONG
 const REST: u64 = 1800;
 const LONG: u64 = 4 * 3600;
 /// 一趟多看這麼多區塊就算有進展，大約是走 200 格

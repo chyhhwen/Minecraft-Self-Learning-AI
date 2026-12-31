@@ -16,7 +16,7 @@ cargo run --release -- replay 0
 ```
 
 - `train`：後面是百萬步，從零重練。舊模型改名成 `runs/model.N.bin`。
-- `eval`：在沒看過的世界測試，跟亂按比較。
+- `eval`：在沒看過的世界測試，跟亂選比較。
 - `replay`：後面是世界編號，產生 `runs/replay.html`；有裝 [ffmpeg](https://ffmpeg.org/) 就也做影片。
 
 ## bot
@@ -67,6 +67,7 @@ cargo test --release                   # 不用連伺服器
 - `src/life.rs`：裝備齊了以後的事：AI 知道什麼（bot 也用）、她在意什麼、訓練用的家和外面
 - `src/net.rs`：神經網路（正向、反向、存讀檔）
 - `src/ppo.rs`：自己玩 → 訓練的迴圈、評估
+- `src/rng.rs`：亂數，同一個種子一定得到同一個結果
 - `src/replay.html`：重播頁面的樣板
 - `src/video.rs`：把重播做成影片
 - `src/lib.rs`：讓 `bot/` 共用上面這些
@@ -102,7 +103,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/stock.rs`：配方表，算出要拿什麼、先做什麼、還缺什麼原料
 - `bot/src/claim.rs`：自己畫領地，會花金幣
 - `bot/src/fish.rs`：釣魚，釣到的賣掉
-- `bot/src/coin.rs`：存錢買地和神話套裝，自己賣多的作物和石頭
+- `bot/src/coin.rs`：賣石頭、魚、肉和多的農作物存金幣，用來買地和神話套裝
 - `bot/src/build.rs`：量地、整地、照設計圖蓋、驗收
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，什麼時候講
 - `bot/src/words.rs`：她會講的句子，要加就加在這裡

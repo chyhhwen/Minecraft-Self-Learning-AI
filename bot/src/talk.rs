@@ -129,6 +129,8 @@ fn note(text: &str) {
 
 /// 線上真的有這個玩家嗎。伺服器的公告有時候長得像有人在講話
 pub fn real(bot: &Client, who: &str) -> bool { bot.tab_list().is_ok_and(|l| l.values().any(|p| p.profile.name == who)) }
+/// 回了什麼，給畫面和重播看的。重播會公開，所以對方的名字換掉，回話裡面的也要
+fn shown(who: &str, line: &str) -> String { format!("回玩家：{}", line.replace(who, "玩家")) }
 /// 聊天室有人講話。伺服器的公告和自己講的不理；悄悄話就用悄悄話回
 pub fn hear(bot: &Client, who: &str, text: &str, doing: &str, whisper: bool) {
     static TIMES: Mutex<Vec<Instant>> = Mutex::new(vec![]);
@@ -157,7 +159,7 @@ pub fn hear(bot: &Client, who: &str, text: &str, doing: &str, whisper: bool) {
     times.push(Instant::now());
     println!("        回話：{line}");
     if whisper { bot.chat(format!("/msg {who} {line}")); return; } // 悄悄話不寫進重播
-    mood::spoke(format!("回 {who}：{line}"));
+    mood::spoke(shown(who, &line));
     bot.chat(line);
 }
 
