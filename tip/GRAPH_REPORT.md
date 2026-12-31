@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 69 個程式檔、1737 個函式、102 個型別、66 節文件。測試不算。
-- 5,323 條找到的關係（程式或文件裡真的寫著），487 條推測的（用名字或用字猜的，可能錯）。
+- 69 個程式檔、1748 個函式、102 個型別、66 節文件。測試不算。
+- 5,362 條找到的關係（程式或文件裡真的寫著），486 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -16,8 +16,8 @@
 | `build` | 40 | 量地、整地、照設計圖蓋、驗收 |
 | `trial` | 38 | 在本機測試伺服器上自己試 30 項 |
 | `play` | 35 | 讓 AI 玩一場，每一步印「任務：動作」 |
-| `boxes` | 30 | 新家的分類箱，放東西和拿東西 |
-| `go` | 29 | 走到指定的座標、游泳、掉進水裡游上岸 |
+| `boxes` | 31 | 新家的分類箱，放東西和拿東西 |
+| `go` | 30 | 走到指定的座標、游泳、掉進水裡游上岸 |
 | `menu` | 29 | 讀伺服器外掛的選單，筆記在 classes.md |
 
 | 函式 | 幾個檔在用 | 做什麼 |
@@ -30,22 +30,22 @@
 | `act::face` | 20 | （沒寫說明） |
 | `trial::save` | 18 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
 | `act::aim` | 18 | 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面 |
+| `see::solid` | 16 | 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好 |
+| `boxes::holds` | 16 | 照上次的紀錄，箱子裡有幾個這種東西 |
+| `act::room` | 16 | 背包還空幾格 |
 | `build::door` | 16 | 主屋蓋好了的話，大門在哪裡 |
-| `see::solid` | 15 | 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好 |
-| `menu::title` | 15 | 外掛給的東西叫什麼，普通的東西沒有 |
-| `boxes::holds` | 15 | 照上次的紀錄，箱子裡有幾個這種東西 |
 
 ## 分成幾群
 
 呼叫越多的檔案越會分在同一群，群名是裡面連最多的三個檔。
 
-- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`bed`、`talk`、`words`、`again`
+- **boxes、manor、mood**：`boxes`、`manor`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`bed`、`talk`、`words`、`again`
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
 - **act、home、grove**：`act`、`home`、`grove`、`brawl`、`soil`、`light`、`fell`、`beacon`、`grave`
 - **menu、coin、web**：`menu`、`coin`、`web`、`trace`、`lucky`、`claim`、`ticket`、`points`、`pack`
 - **go、nether、magic**：`go`、`nether`、`magic`、`dig`、`hunt`、`reclaim`、`swim`
-- **see、farm、ranch**：`see`、`farm`、`ranch`、`forage`、`fish`、`villager`
+- **see、farm、ranch**：`see`、`farm`、`ranch`、`fish`、`forage`、`villager`
 - **build、estate**：`build`、`estate`
 - **單獨的檔案**：`lib`、`scenes`
 
@@ -68,10 +68,10 @@
 
 - `act` 和 `see`：64 條
 - `act` 和 `build`：56 條
-- `go` 和 `see`：52 條
+- `go` 和 `see`：56 條
 - `farm` 和 `see`：51 條
-- `act` 和 `nether`：39 條
-- `build` 和 `manor`：38 條
+- `act` 和 `nether`：38 條
+- `build` 和 `manor`：37 條
 
 ## 規則和程式的對應（推測）
 
@@ -79,16 +79,16 @@
 
 - 每一步的順序：`ticket`、`play`
 - 保命：`magic`、`brawl`、`act`
-- 裝備：`act`
 - 火把和木炭：`light`
 - 練等級：`points`
 - 地底狩獵點：`hunt`
 - 養動物：`ranch`
 - 進地獄的準備：`nether`、`dig`
 - 地獄和終界：`blaze`
-- 種田：`farm`
+- 種田：`farm`、`coin`
 - 帝國：`build`、`coin`、`act`
 - OS 和心情：`mood`、`talk`
+- 走路和游泳：`go`
 - 還做不到的事：`pack`
 
 ## 可以問的問題

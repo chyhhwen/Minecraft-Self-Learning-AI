@@ -34,8 +34,21 @@ const LAYERS: usize = crate::estate::LAYERS as usize;
 const ALL: usize = KINDS.len() * LAYERS;
 /// 這一類的箱子是哪幾個，從下往上
 fn column(n: usize) -> impl Iterator<Item = usize> { (0..LAYERS).map(move |l| n + l * KINDS.len()) }
-/// 照紀錄，第 n 個箱子用掉幾格。工具一格只能放一個，所以是最少
-fn used(n: usize) -> i32 { std::fs::read_to_string(file(n)).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')?.0.parse::<i32>().ok()).map(|n| (n + 63) / 64).sum() }
+/// 這次開箱子看到真的占了幾格。紀錄只寫每種幾個，旗幟和書這種疊不滿的算不準。
+/// 真的發生過：兩個滿的雜物箱算成還有空，每次回家都白開一次
+static TAKEN: std::sync::Mutex<std::collections::BTreeMap<usize, i32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// 記下第 n 個箱子裡現在有什麼
+fn note(n: usize, slots: &[azalea::registry::item::ItemStack]) -> std::io::Result<String> {
+    TAKEN.lock().unwrap().insert(n, slots.iter().filter(|s| s.is_present()).count() as i32);
+    let now = home::listed(slots);
+    crate::trial::save(file(n), &now)?;
+    Ok(now)
+}
+/// 第 n 個箱子用掉幾格。還沒開過的照紀錄算，工具一格只能放一個，所以是最少
+fn used(n: usize) -> i32 {
+    if let Some(&k) = TAKEN.lock().unwrap().get(&n) { return k; }
+    std::fs::read_to_string(file(n)).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')?.0.parse::<i32>().ok()).map(|n| (n + 63) / 64).sum()
+}
 /// 第 b 個箱子照紀錄是放哪一類的。一個箱子只放一類：平常是自己那一排的，
 /// 上面幾層的空箱子可以給滿了的那一類用，裡面全是那一類就算那一類的
 fn owner(b: usize, there: &str) -> usize {
@@ -76,7 +89,7 @@ pub async fn resort(bot: &Client, all: &[Option<BlockPos>]) -> Try {
             bot.wait_ticks(3).await;
         }
         bot.wait_ticks(10).await;
-        crate::trial::save(file(b), home::listed(&chest.menu()?.slots()[..size]))?;
+        note(b, &chest.menu()?.slots()[..size])?;
         chest.close();
         bot.wait_ticks(10).await;
         room -= n;
@@ -125,13 +138,13 @@ pub async fn swap(bot: &Client) -> Try {
             last = full.len();
             for &i in full.iter().take(room) { chest.shift_click(i); bot.wait_ticks(3).await; }
             bot.wait_ticks(10).await;
-            let left = home::listed(&chest.menu()?.slots()[..size]);
-            crate::trial::save(file(n), &left)?;
+            let left = note(n, &chest.menu()?.slots()[..size])?;
             chest.close();
             bot.wait_ticks(10).await;
             if left.trim().is_empty() {
                 act::break_block(bot, at).await?;
                 let _ = crate::trial::remove(&file(n));
+                TAKEN.lock().unwrap().remove(&n);
                 gone += 1;
                 if again(n) { bot.wait_ticks(10).await; if let Err(e) = rack(bot, at).await { println!("        {} {} {} 沒放上箱子：{e}", at.x, at.y, at.z); } }
                 lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
@@ -162,7 +175,7 @@ pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
             if act::prized(bot, s, true)? && act::room(bot)? > 0 { println!("        從箱子拿出 {title}"); chest.shift_click(i); bot.wait_ticks(5).await; } else { SEEN.lock().unwrap().push(title); }
         }
         bot.wait_ticks(10).await;
-        crate::trial::save(file(b), home::listed(&chest.menu()?.slots()[..size]))?;
+        note(b, &chest.menu()?.slots()[..size])?;
         chest.close();
         bot.wait_ticks(10).await;
     }
@@ -286,8 +299,7 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
         bot.wait_ticks(10).await;
         let menu = chest.menu()?;
         let stay: Vec<usize> = mine.iter().copied().filter(|&i| menu.slot(first + i).is_some_and(|s| s.is_present())).collect();
-        let now = home::listed(&menu.slots()[..size]);
-        crate::trial::save(file(b), &now)?;
+        let now = note(b, &menu.slots()[..size])?;
         println!("        {}箱放了 {} 格，裡面：{}", KINDS[n], mine.len() - stay.len(), now.trim_end().replace('\n', "、"));
         if !stay.is_empty() { println!("        {}箱滿了，還有 {} 格放不下", KINDS[n], stay.len()); }
         chest.close();
@@ -321,7 +333,7 @@ pub async fn some(bot: &Client, all: &[Option<BlockPos>], what: &str, mut most: 
         let size = menu.slots().len() - 36;
         for i in 0..size { if most > 0 && menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k) { chest.shift_click(i); most -= 1; bot.wait_ticks(3).await; } }
         bot.wait_ticks(10).await;
-        crate::trial::save(file(n), home::listed(&chest.menu()?.slots()[..size]))?; // 自己拿的，下次不要當成被偷
+        note(n, &chest.menu()?.slots()[..size])?; // 自己拿的，下次不要當成被偷
         chest.close();
         bot.wait_ticks(10).await;
     }
@@ -353,10 +365,12 @@ pub async fn get(bot: &Client, all: &[Option<BlockPos>], want: &crate::stock::Pi
         let now = chest.menu()?;
         let stay: Vec<String> = hit.into_iter().filter_map(|i| now.slot(i).filter(|s| s.is_present())).map(|s| format!("{} {}", s.count(), name(s.kind()))).collect();
         if !stay.is_empty() { println!("        背包裝不下，沒拿到：{}", stay.join("、")); }
-        crate::trial::save(file(n), home::listed(&now.slots()[..size]))?;
+        note(n, &now.slots()[..size])?;
         chest.close();
         bot.wait_ticks(10).await;
     }
+    let none: Vec<String> = want.iter().filter(|a| *a.1 > 0).map(|(k, n)| format!("{n} {k}")).collect();
+    if !none.is_empty() { println!("        箱子裡沒找到：{}", none.join("、")); }
     Ok(())
 }
 

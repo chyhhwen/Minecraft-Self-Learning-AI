@@ -432,7 +432,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
         }
         // 鎬快用完了就先補一把，不然會困在地底用手挖。往地底找岩漿時有鑽石鎬可以用，不為了這個爬出去砍樹
-        if !weak && !(busy && see::lasts(bot, ItemKind::DiamondPickaxe)? > act::KEEP) && w.foes.is_empty() && float.is_none() {
+        // 去挖石頭的話材料都帶著，剩最後一把時會自己當場做，見 trek.rs。
+        // 真的發生過：石鎬還能用 124 次就插隊補鎬，補完重新選，選了回家，230 個只挖到 81 個
+        let own = busy && miner.digs() && crate::trek::spare(bot)? > 0;
+        if !weak && !own && !(busy && see::lasts(bot, ItemKind::DiamondPickaxe)? > act::KEEP) && w.foes.is_empty() && float.is_none() {
             match task::spare(&w, &Near::new(&w), can, patching) {
                 // 領地裡不能放工作台，回家做比較快。真的發生過：在領地裡一直來回走，等著放工作台
                 Some(_) if tidy != 0 && house && !busy && w.ticks >= gemmed && !w.near(Block::Table) => { println!("        鎬快用完了，這裡不能放工作台，回家做"); back = w.ticks; continue; }
@@ -702,6 +705,12 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let (t, left, (a, last)) = match (bench, more) {
             (Some(a), _) => (0, 0, (a, true)),
             (_, Some(m)) => m,
+            // 挖石頭挖到一半被打斷，沒事了就接著挖，不重新選。條件要跟上面往地底挖的一樣，不然會一直空轉
+            _ if busy && miner.digs() && healthy && w.foes.is_empty() && float.is_none() => {
+                job = Some((DIG, QUARRY));
+                bot.wait_ticks(1).await;
+                continue;
+            }
             _ => {
                 let near = Near::new(&w);
                 w.life = if done { Some(ledger.life(bot, &farmer, &miner, course.fresh(me, crate::build::door().unwrap_or(me), &scout.seen), w.ticks)?) } else { None };
@@ -774,16 +783,6 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 if t == task::AFTER { miner.quit(w.ticks); (back, job) = (w.ticks, None); }
                 // 真的發生過：在水裡選了回家，水裡不能回家，卻跳過上岸又馬上再選，選了 473 次，淹死了。
                 // 現在回不去就照常往下走，先上岸、逃跑或打怪
-                // 旁邊有怪物也試試傳送，沒在戰鬥就傳得走。
-                // 真的發生過：躲在兩格深的洞裡，怪物在 3 格外看不到，站著等了 10 分鐘
-                if t == task::AFTER && float.is_none() && !calm && step >= plead {
-                    plead = step + 8;
-                    if crate::go::retreat(bot).await? {
-                        println!("        怪物還在旁邊，先傳送回家，血 {:.1}", bot.health()?);
-                        (roamed, no) = (true, 0);
-                        continue;
-                    }
-                }
                 if t == task::AFTER && stuck_out(float.is_some(), calm) { (t, 0, (WAIT, true)) }
                 else if t >= task::AFTER {
                     if t > task::AFTER { job = Some((t, task::limit(t))); }
@@ -987,6 +986,16 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
             (job, no) = (None, 0);
             continue;
+        }
+        // 想回家，怪物在旁邊又沒得打：試試傳送，沒在戰鬥就傳得走。
+        // 真的發生過：躲在兩格深的洞裡，怪物在 3 格外看不到，站著等了 10 分鐘
+        if done && t == task::AFTER && a == WAIT && float.is_none() && step >= plead {
+            plead = step + 8;
+            if crate::go::retreat(bot).await? {
+                println!("        怪物在旁邊又打不到，先傳送回家，血 {:.1}", bot.health()?);
+                (roamed, job, no) = (true, None, 0);
+                continue;
+            }
         }
         // 這幾件事前面沒做成，多半是有怪物在旁邊，先等一下
         let a = if a >= VISIT { WAIT } else { a };

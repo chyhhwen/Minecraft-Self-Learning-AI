@@ -105,7 +105,15 @@ pub async fn trip(bot: &Client) -> Try {
     let spots = { let world = bot.world()?; let world = world.read(); banks(|p| world.get_block_state(p), home) };
     // 人站在自己的領地裡。河在領地外幾格，往外甩不會動到別人的東西
     let land = build::land();
-    let Some(&Bank(stand, pool)) = spots.iter().find(|b| land.as_ref().is_some_and(|l| l.holds(b.0))) else { return Err(format!("站在領地裡釣不到水（外面有 {} 處）", spots.len()).into()) };
+    let mine: Vec<&Bank> = spots.iter().filter(|b| land.as_ref().is_some_and(|l| l.holds(b.0))).collect();
+    if mine.is_empty() { return Err(format!("站在領地裡釣不到水（外面有 {} 處）", spots.len()).into()); }
+    // 好接魚的先，但是要走得到。真的發生過：選到東城牆外面的河邊，走不過去
+    let mut good: Vec<BlockPos> = vec![];
+    for b in &mine { if !good.contains(&b.0) { good.push(b.0); } if good.len() >= 32 { break; } }
+    let mut near = None;
+    for some in good.chunks(8) { near = crate::go::nearest(bot, &fence, some)?; if near.is_some() { break; } }
+    let near = near.ok_or("沒有一處水邊走得到")?;
+    let &&Bank(stand, pool) = mine.iter().find(|b| b.0 == near).unwrap();
     println!("        去 {} {} {} 釣魚", stand.x, stand.y, stand.z);
     walk_to(bot, &fence, stand).await?;
     let count = || CATCH.iter().try_fold(0, |n, &k| azalea::Result::Ok(n + act::count(bot, &vec![k].into())?));

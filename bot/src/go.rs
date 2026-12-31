@@ -15,6 +15,8 @@ use std::time::Duration;
 const DIG: i32 = 12;
 /// 找路的時候，離起點和終點最遠看到幾格外
 const ROOM: i32 = 24;
+/// 要繞過城牆的時候看多遠。帝國約 95 格寬，人在一頭、出口在另一頭也找得到
+const WIDE: i32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way { Walk, Down, Up, Swim }
@@ -87,16 +89,13 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
     let me = see::block_at(bot.position()?);
     let doors = ways();
     let path = {
-        let world = bot.world()?;
-        let world = world.read();
-        doors.iter().find_map(|doors| {
-            let doors = floored(|p| world.get_block_state(p), doors);
-            let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors) };
-            tries(turn, far).into_iter().find_map(|(turn, far)| {
-                let mid = leg(me, me + BlockPos::new(100, 0, 0), turn, far);
-                plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
-            })
-        }).ok_or(BOXED)?
+        let chunks = bot.world()?.read().chunks.clone();
+        doors.iter().find_map(|doors| tries(turn, far).into_iter().enumerate().find_map(|(n, (turn, far))| {
+            let mid = leg(me, me + BlockPos::new(100, 0, 0), turn, far);
+            // 想去的那個方向隔著城牆的話，繞遠一點也去。別的方向只看附近
+            let room = if n == 0 && far >= 20. { WIDE } else { ROOM };
+            scout(|p| chunks.get_block_state(p), fence, doors, me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3, room)
+        })).ok_or(BOXED)?
     };
     // 邊走邊看，精英怪靠近就停。真的發生過：一次走 20 格不看四周，走完才發現精英怪在 4 格外，被打死了。
     // 出發時就在附近、還不算近的，只要沒有更靠近就繼續走開，不然會走一步停一步
@@ -280,11 +279,45 @@ pub fn route(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: 
     reach(at, fence, doors, me, to, |p| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by)
 }
 /// 同上，走到 done 說可以的地方。to 只用來決定找多遠
-pub fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> {
+pub fn reach(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> { scout(at, fence, doors, me, to, done, ROOM) }
+/// 同上，但是看整片地圖，繞得過城牆。
+/// 真的發生過：水在東城牆外面，一次只往前看 14 格，在牆邊來回走了 3 分鐘
+pub fn tour(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool) -> Option<Vec<Move>> { scout(at, fence, doors, me, to, done, WIDE) }
+fn scout(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, doors: &[BlockPos], me: BlockPos, to: BlockPos, done: impl Fn(BlockPos) -> bool, room: i32) -> Option<Vec<Move>> {
     let doors = &floored(&at, doors);
     let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(at(p), p, doors).map(railing) };
     // 只有起點附近可以挖，把起點說成很遠的地方就都不挖
-    plan(get, me + BlockPos::new(1000, 0, 1000), me, to, done)
+    seek(get, me + BlockPos::new(1000, 0, 1000), me, to, done, &Rules { dig: DIG, room, cave: 0, mouth: 0, shun: &|_, _| false })
+}
+/// 這些地方裡面，走過去最近的是哪一個。都走不到就是 None
+pub fn nearest(bot: &Client, fence: &Fence, all: &[BlockPos]) -> azalea::Result<Option<BlockPos>> {
+    let (me, chunks) = (see::block_at(bot.position()?), bot.world()?.read().chunks.clone());
+    Ok(ways().iter().find_map(|doors| tour(|p| chunks.get_block_state(p), fence, doors, me, me, |p| all.contains(&p))).map(|path| path.last().map_or(me, |m| m.to)))
+}
+/// 正在走的長路，和要去哪裡。走到一半不用重找
+static TRAIL: std::sync::Mutex<Option<(BlockPos, Vec<Move>)>> = std::sync::Mutex::new(None);
+/// 沒有路的話，這時候以前先不要再找。整片找一次要花一點時間
+static LATER: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// 照 path 走到一半，現在在 me：剩下哪些。不在路上就是 None
+fn rest(path: &[Move], me: BlockPos) -> Option<&[Move]> { path.iter().rposition(|m| m.to == me).map(|n| &path[n + 1..]).filter(|p| !p.is_empty()) }
+/// 看整片地圖，往 to 走最多 most 步，走到離它 by 格以內就好。沒有路或沒走成是 false
+pub async fn hop_wide(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> azalea::Result<bool> {
+    let me = see::block_at(bot.position()?);
+    let old = TRAIL.lock().unwrap().take().filter(|t| t.0 == to).and_then(|t| rest(&t.1, me).map(<[Move]>::to_vec));
+    let path = if let Some(p) = old { p } else {
+        let begin = std::time::Instant::now();
+        if LATER.lock().unwrap().is_some_and(|t| begin < t) { return Ok(false); }
+        let chunks = bot.world()?.read().chunks.clone();
+        let near = |p: BlockPos| (p.x - to.x).abs().max((p.z - to.z).abs()) <= by && (p.y - to.y).abs() <= by;
+        let Some(p) = ways().iter().find_map(|doors| tour(|p| chunks.get_block_state(p), fence, doors, me, to, near)) else {
+            *LATER.lock().unwrap() = Some(std::time::Instant::now() + begin.elapsed() * 10);
+            return Ok(false);
+        };
+        p
+    };
+    let went = tread(bot, &path[..most.min(path.len())], false).await.is_ok();
+    if went { *TRAIL.lock().unwrap() = Some((to, path)); }
+    Ok(went)
 }
 async fn leap(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32, swim: bool, doors: &[BlockPos]) -> act::Try {
     let me = see::block_at(bot.position()?);
@@ -464,7 +497,7 @@ pub fn clear(at: impl Fn(BlockPos) -> Option<BlockState>, cells: &[BlockPos], ow
 }
 
 /// 找路最多記住幾格方塊
-const MEMO: i64 = 1_000_000;
+const MEMO: i64 = 4_000_000;
 /// 站在 from 挖開 dig 以後，旁邊本來就空著的格子，也就是通到洞穴的口。同一格可能出現兩次
 fn holes(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, dig: &[BlockPos]) -> impl Iterator<Item = BlockPos> {
     dig.iter().flat_map(|&p| [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)]).filter(move |q| *q != from && *q != from.up(1) && !dig.contains(q) && at(*q).is_some_and(|s| see::solid(s).is_none()))
@@ -495,8 +528,10 @@ fn plan(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: Bloc
 pub fn seek(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: BlockPos, goal: BlockPos, done: impl Fn(BlockPos) -> bool, rules: &Rules) -> Option<Vec<Move>> {
     use BlockKind::*;
     // 同一格會問很多次，問過的記下來。目標太遠的話格子太多，就不記
-    let edge = |a: i32, b: i32| (a.min(b) - rules.room - 3, (a - b).abs() + 2 * rules.room + 7);
-    let [(x0, w), (y0, h), (z0, d)] = [edge(from.x, goal.x), edge(from.y, goal.y), edge(from.z, goal.z)];
+    // 看得再遠，上下也只看 ROOM 格，不然格子太多
+    let tall = rules.room.min(ROOM);
+    let edge = |a: i32, b: i32, room: i32| (a.min(b) - room - 3, (a - b).abs() + 2 * room + 7);
+    let [(x0, w), (y0, h), (z0, d)] = [edge(from.x, goal.x, rules.room), edge(from.y, goal.y, tall), edge(from.z, goal.z, rules.room)];
     let size = w as i64 * h as i64 * d as i64;
     let seen = std::cell::RefCell::new(vec![None; if size <= MEMO { size as usize } else { 0 }]);
     let at = |p: BlockPos| {
@@ -515,7 +550,7 @@ pub fn seek(at: impl Fn(BlockPos) -> Option<BlockState>, start: BlockPos, from: 
     // 水面：身體在水裡，頭在外面
     let float = |p: BlockPos| at(p).is_some_and(wet) && kind(p.up(1)).is_none();
     let from = (0..4).map(|n| from.up(n)).find(|&p| float(p)).filter(|_| at(from).is_some_and(wet)).unwrap_or(from);
-    let inside = |p: BlockPos| [(p.x, from.x, goal.x), (p.y, from.y, goal.y), (p.z, from.z, goal.z)].iter().all(|&(v, a, b)| (a.min(b) - rules.room..=a.max(b) + rules.room).contains(&v));
+    let inside = |p: BlockPos| [(p.x, from.x, goal.x, rules.room), (p.y, from.y, goal.y, tall), (p.z, from.z, goal.z, rules.room)].iter().all(|&(v, a, b, room)| (a.min(b) - room..=a.max(b) + room).contains(&v));
 
     let mut best: HashMap<BlockPos, (u32, Option<(BlockPos, Move)>)> = HashMap::from([(from, (0, None))]);
     let mut todo = BinaryHeap::from([Reverse((0u32, (from.x, from.y, from.z)))]);
@@ -570,6 +605,18 @@ mod tests {
     }
     fn at(x: i32, y: i32, z: i32) -> BlockPos { BlockPos::new(x, y, z) }
 
+    /// 目標在一道 80 格長的牆外面，只有另一頭有缺口：附近找不到路，看整片地圖就繞得過去。走到一半不用重找
+    #[test]
+    fn walks_around_a_long_wall() {
+        let land = |p: BlockPos| Some(if p.y < 0 || p.x == 10 && (-60..=20).contains(&p.z) && p.y < 7 || p.z == -61 && p.y < 7 { BlockKind::Stone } else { BlockKind::Air }.into());
+        let (me, to) = (at(0, 0, -40), at(12, 0, -40));
+        let near = |p: BlockPos| p == to;
+        assert!(reach(land, &Fence::default(), &[], me, to, near).is_none(), "24 格內繞不過去");
+        let path = tour(land, &Fence::default(), &[], me, to, near).expect("從南邊繞");
+        assert!((130..=140).contains(&path.len()) && path.iter().any(|m| m.to.z == 21), "走 {} 步", path.len());
+        assert_eq!(rest(&path, path[9].to).map(<[Move]>::len), Some(path.len() - 10));
+        assert!(rest(&path, me).is_none() && rest(&path, to).is_none() && rest(&path, at(5, 5, 5)).is_none());
+    }
     #[test]
     fn a_long_way_goes_in_legs() {
         assert_eq!(leg(at(0, 70, 0), at(-300, 64, 0), 0., LEG), at(-32, 70, 0));

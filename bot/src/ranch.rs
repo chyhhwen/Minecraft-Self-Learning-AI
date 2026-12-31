@@ -166,6 +166,8 @@ fn aside(inside: impl Fn(BlockPos) -> bool, me: BlockPos, to: BlockPos, mid: Blo
 pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
     let me = see::block_at(bot.position()?);
     if far(me, to) <= 20 && go::hop_by(bot, fence, to, most, by).await.is_ok() { return Ok(()); }
+    // 看整片地圖找一條完整的路，繞得過城牆。沒有的話，多半是那邊還沒載入，才一段一段試
+    if go::hop_wide(bot, fence, to, most, by).await? { return Ok(()); }
     let long = if far(me, to) <= 20 { 7. } else { 14. };
     let turn = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64);
     // 小屋裡面不當半路的落腳處；人就在小屋裡、別的都走不通才開小屋的門

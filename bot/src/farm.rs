@@ -278,7 +278,7 @@ impl Farmer {
             let at = |p| world.get_block_state(p);
             let Some(well) = well(at, fence, land, &self.bad) else { return Ok(None) };
             if full { (beside(at, well), well) } else {
-                let Some(dip) = dip(at, land, &self.bad) else { return Ok(None) };
+                let Some(&dip) = dip(at, land, &self.bad).first() else { return Ok(None) };
                 dip
             }
         };
@@ -622,7 +622,11 @@ static DRY: std::sync::Mutex<Vec<BlockPos>> = std::sync::Mutex::new(vec![]);
 async fn shore(bot: &Client, fence: &Fence) -> Try<BlockPos> {
     let land = build::land().ok_or("沒有領地")?;
     let dry = DRY.lock().unwrap().clone();
-    let (stand, spot) = { let world = bot.world()?; let world = world.read(); dip(|p| world.get_block_state(p), &land, &dry) }.ok_or("看不到湖或河")?;
+    let all = { let world = bot.world()?; let world = world.read(); dip(|p| world.get_block_state(p), &land, &dry) };
+    if all.is_empty() { return Err("看不到湖或河".into()); }
+    // 走過去最近的那個。真的發生過：離家最近的河隔著東城牆，走不到，換的下一個還是在牆外面
+    let near = crate::go::nearest(bot, fence, &all.iter().map(|a| a.0).collect::<Vec<_>>())?.ok_or("沒有一處水邊走得到")?;
+    let (stand, spot) = *all.iter().find(|a| a.0 == near).unwrap();
     let went = async {
         for _ in 0..60 {
             if see::block_at(bot.position()?) == stand { return act::halt(bot, stand).await; }
@@ -711,27 +715,31 @@ fn near_built(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos, land: &L
     built.retain(|p| !land.mine.contains(p));
     built
 }
-/// 去哪裡打水：站的地方，和要撈的那格水。湖邊離領地中間近的先。
+/// 可以去哪些地方打水：站的地方，和要撈的那格水。一段岸只挑一個，離領地中間近的先。
 /// 地面旁邊沒有湖的話，領地和外面 6 格內高一點、低一點的水也算，站在旁邊看得到就好。
 /// 真的發生過：領地整平以後湖都鋪掉了，外面的河比地面低一格，水桶空了一百多趟都說看不到湖
-fn dip(at: impl Fn(BlockPos) -> Option<BlockState>, land: &Land, bad: &[BlockPos]) -> Option<(BlockPos, BlockPos)> {
+fn dip(at: impl Fn(BlockPos) -> Option<BlockState>, land: &Land, bad: &[BlockPos]) -> Vec<(BlockPos, BlockPos)> {
     let at = &at;
     let source = |q: BlockPos| at(q).is_some_and(|s| BlockKind::from(s) == BlockKind::Water && s.to_trait().property_map().get("level").is_some_and(|l| *l == "0")) && at(q.up(1)).is_some_and(|s| s.is_air());
     // 自己挖的水坑只有一格，撈了就沒了。旁邊至少還有兩格水的才撈
     let lake = |q: BlockPos| source(q) && DIRS.iter().filter(|&&(a, b)| source(q + BlockPos::new(a, 0, b))).count() >= 2;
-    land.spots(1).into_iter().flat_map(|p| (-3..=3).map(move |y| p.up(y))).filter(|&p| ground(&at, p))
-        .flat_map(|p| DIRS.map(|(a, b)| (p, p + BlockPos::new(a, -1, b)))).filter(|&(_, q)| !bad.contains(&q) && lake(q)).min_by_key(|&(p, q)| (land.far(p), p.x, p.z, q.x, q.z))
-        .or_else(|| {
-            let base = land.spots(LOOK).first()?.y;
-            let mut all: Vec<BlockPos> = land.around(6).into_iter().filter_map(|(x, z)| (base - 3..=base + 1).rev().map(|y| BlockPos::new(x, y, z)).find(|&q| lake(q))).filter(|q| bad.iter().all(|b| (b.x - q.x).abs().max((b.z - q.z).abs()) > 6)).collect();
-            all.sort_by_key(|q| (land.far(*q), q.x, q.z));
-            let open = |p: BlockPos| at(p).is_some_and(|s| see::solid(s).is_none() && FluidState::from(s).kind == FluidKind::Empty);
-            all.into_iter().find_map(|q| {
-                let mut by: Vec<BlockPos> = (-3..=3).flat_map(|x| (-3..=3).flat_map(move |z| (0..=2).map(move |y| q + BlockPos::new(x, y, z)))).filter(|&p| open(p) && open(p.up(1)) && at(p.down(1)).is_some_and(|s| s.is_collision_shape_full())).collect();
-                by.sort_by_key(|p| (!land.holds(*p), p.distance_squared_to(q), p.x, p.z));
-                by.into_iter().find(|p| build::dips(at, p.center_bottom().up(1.62), q).is_some()).map(|p| (p, q))
-            })
-        })
+    let mut found: Vec<(BlockPos, BlockPos)> = vec![];
+    let new = |found: &[(BlockPos, BlockPos)], q: BlockPos| found.iter().all(|f| (f.1.x - q.x).abs().max((f.1.z - q.z).abs()) > 6);
+    let mut lakes: Vec<(BlockPos, BlockPos)> = land.spots(1).into_iter().flat_map(|p| (-3..=3).map(move |y| p.up(y))).filter(|&p| ground(&at, p))
+        .flat_map(|p| DIRS.map(|(a, b)| (p, p + BlockPos::new(a, -1, b)))).filter(|&(_, q)| !bad.contains(&q) && lake(q)).collect();
+    lakes.sort_by_key(|&(p, q)| (land.far(p), p.x, p.z, q.x, q.z));
+    for (p, q) in lakes { if new(&found, q) { found.push((p, q)); } }
+    let Some(base) = land.spots(LOOK).first().map(|p| p.y) else { return found };
+    let mut all: Vec<BlockPos> = land.around(6).into_iter().filter_map(|(x, z)| (base - 3..=base + 1).rev().map(|y| BlockPos::new(x, y, z)).find(|&q| lake(q))).filter(|q| bad.iter().all(|b| (b.x - q.x).abs().max((b.z - q.z).abs()) > 6)).collect();
+    all.sort_by_key(|q| (land.far(*q), q.x, q.z));
+    let open = |p: BlockPos| at(p).is_some_and(|s| see::solid(s).is_none() && FluidState::from(s).kind == FluidKind::Empty);
+    for q in all {
+        if !new(&found, q) { continue; }
+        let mut by: Vec<BlockPos> = (-3..=3).flat_map(|x| (-3..=3).flat_map(move |z| (0..=2).map(move |y| q + BlockPos::new(x, y, z)))).filter(|&p| open(p) && open(p.up(1)) && at(p.down(1)).is_some_and(|s| s.is_collision_shape_full())).collect();
+        by.sort_by_key(|p| (!land.holds(*p), p.distance_squared_to(q), p.x, p.z));
+        found.extend(by.into_iter().find(|p| build::dips(at, p.center_bottom().up(1.62), q).is_some()).map(|p| (p, q)));
+    }
+    found
 }
 
 /// 領地裡最適合開田的地方，離中間近的先
@@ -916,29 +924,37 @@ mod tests {
             fence.farms.push(f);
         }
         assert!(fence.farms.len() >= had + 4, "只多開了 {} 塊", fence.farms.len() - had);
-        let (stand, q) = dip(world(&put), &land, &[]).expect("湖邊可以打水");
+        let (stand, q) = dip(world(&put), &land, &[])[0];
         assert!(q.x >= 10 && q.z >= 8 && stand.down(1).y == q.y, "撈到 {q:?}");
-        assert!(dip(world(&[(0, -1, 0, BlockKind::Water)]), &land, &[]).is_none(), "一格的水坑不能撈");
+        assert!(dip(world(&[(0, -1, 0, BlockKind::Water)]), &land, &[]).is_empty(), "一格的水坑不能撈");
     }
     /// 領地整平以後，外面的河比地面低一格，也撈得到；四面都是牆的水池看不到就不去
     #[test]
     fn dips_into_the_river_outside() {
         let land = Land::plain([-6, -9, -6, 6, 7, 6]);
         let river: Vec<_> = (7..=9).flat_map(|x| (-9..=9).flat_map(move |z| [(x, -1, z, BlockKind::Air), (x, -2, z, BlockKind::Water)])).collect();
-        let (stand, q) = dip(world(&river), &land, &[]).expect("河邊可以打水");
+        let all = dip(world(&river), &land, &[]);
+        let (stand, q) = all[0];
+        assert!(all.len() >= 2, "一段岸挑一個，不能只有一個可以選：{all:?}");
         assert!(q.y == -2 && land.holds(stand) && stand.y == 0, "站 {stand:?} 撈 {q:?}");
-        let next = dip(world(&river), &land, &[q]).unwrap().1;
+        let next = dip(world(&river), &land, &[q])[0].1;
         assert!((next.z - q.z).abs() > 6, "撈不到的換遠一點，不要在旁邊一格一格試：{q:?} {next:?}");
         let roofed: Vec<_> = river.iter().copied().chain((7..=9).flat_map(|x| (-9..=9).map(move |z| (x, 0, z, BlockKind::Stone)))).chain((-9..=9).map(|z| (7, -1, z, BlockKind::Stone))).collect();
-        assert!(dip(world(&roofed), &land, &[]).is_none(), "蓋住的看不到");
+        assert!(dip(world(&roofed), &land, &[]).is_empty(), "蓋住的看不到");
     }
     /// 現在的領地去哪裡打水：NOW=網頁 /blocks 存下來的檔 cargo test recorded_land
     #[test]
     fn recorded_land_has_water() {
         let Some((_near, chunks, by)) = build::recorded() else { return };
-        let got = dip(|p| chunks.get_block_state(p), &Land::moved(by).unwrap(), &[]);
-        println!("打水：{:?}", got.map(|(p, q)| (p + by, q + by)));
-        assert!(got.is_some());
+        let all = dip(|p| chunks.get_block_state(p), &Land::moved(by).unwrap(), &[]);
+        println!("打水：{:?}", all.iter().map(|&(p, q)| (p + by, q + by)).collect::<Vec<_>>());
+        assert!(!all.is_empty());
+        // 從家門口和東城牆裡面走過去，要多少步、找多久
+        for from in [BlockPos::new(-294, 64, -38), BlockPos::new(-256, 64, -5), BlockPos::new(-266, 64, -40)] {
+            let begin = std::time::Instant::now();
+            let path = go::tour(|p| chunks.get_block_state(p), &Fence::default(), &[], from - by, from - by, |p| all.iter().any(|a| a.0 == p));
+            println!("從 {from:?}：{:?} 步，到 {:?}，找了 {:?}", path.as_ref().map(Vec::len), path.as_ref().and_then(|p| p.last()).map(|m| m.to + by), begin.elapsed());
+        }
     }
     /// 種子夠多就一塊接一塊開，每一塊都走得進去，也都澆得到水
     #[test]

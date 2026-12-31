@@ -312,12 +312,18 @@ async fn prepare(bot: &Client) -> Try {
     println!("        還差 {} 塊，這趟先準備：{}", all.len(), need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
     craft(bot, &need).await
 }
+/// 要拿東西的箱子。離家超過 16 格就看不到，先走回來。
+/// 真的發生過：從鐵匠鋪直接做石鎬，箱子一個都看不到，什麼都沒拿也不會說，每次都說材料不夠，箱子裡其實有七百多個原木
+async fn stores(bot: &Client) -> Try<Vec<Option<azalea::BlockPos>>> {
+    if build::boxes(bot)?.is_none() { bench(bot).await?; }
+    Ok(build::boxes(bot)?.ok_or("看不到箱子")?)
+}
 /// 把 need 湊齊帶在身上：先從箱子拿原料，再照配方一樣一樣做
 pub async fn craft(bot: &Client, need: &Pile) -> Try {
     let bag = stock::bag(bot)?;
     let plan = stock::plan(need, &stock::with(&bag, &boxes::all()));
     let short: Pile = plan.take.iter().map(|(k, n)| (k.clone(), n - bag.get(k).copied().unwrap_or(0))).filter(|a| a.1 > 0).collect();
-    if !short.is_empty() { boxes::get(bot, &build::boxes(bot)?.unwrap_or_default(), &short).await?; }
+    if !short.is_empty() { boxes::get(bot, &stores(bot).await?, &short).await?; }
     if plan.make.is_empty() { return Ok(()); }
     go_to(bot, build::table().ok_or("沒有工作台")?).await?;
     for (k, n) in plan.make { if let Err(e) = stock::make(bot, k, n).await { println!("        {k} 沒做夠：{e}"); } }
@@ -337,6 +343,14 @@ fn loads(lack: &Pile, have: &Pile, free: usize) -> Vec<(&'static str, i32)> {
     }
     out
 }
+/// 這趟要走去哪幾個熔爐：full 是裡面有東西要拿的，一定去；還有要放的，再挑離 me 近的空爐子。
+/// 真的發生過：只有 4 個金礦要燒，家裡放好了，還是把鐵匠鋪的也走一趟，來回花了 100 秒
+fn stops(mut idle: Vec<azalea::BlockPos>, full: impl Fn(azalea::BlockPos) -> bool, loads: usize, me: azalea::BlockPos) -> Vec<azalea::BlockPos> {
+    let must = idle.iter().filter(|p| full(**p)).count();
+    idle.sort_by_key(|&p| (!full(p), p.distance_squared_to(me)));
+    idle.truncate(must.max(loads));
+    idle
+}
 /// 用家裡和鐵匠鋪的熔爐燒玻璃、石頭、鐵錠和金錠：每個熔爐放一爐，下次回家再拿，人不用等
 async fn kiln(bot: &Client, lack: &Pile) -> Try {
     // 上次放了哪幾個熔爐，一行一個
@@ -350,11 +364,11 @@ async fn kiln(bot: &Client, lack: &Pile) -> Try {
     let have = stock::with(&stock::bag(bot)?, &boxes::all());
     let mut todo = loads(lack, &have, idle.len());
     // 什麼都沒在燒、也沒有要燒的，就不用過去
-    idle.retain(|p| baking.is_empty() || baking.contains(&key(*p)) || !todo.is_empty());
     if todo.is_empty() && baking.is_empty() { return Ok(()); }
+    let idle = stops(idle, |p| baking.contains(&key(p)), todo.len(), see::block_at(bot.position()?));
     let mut need = Pile::new();
     for (k, n) in &todo { *need.entry(k.to_string()).or_default() += n; *need.entry("coal".to_string()).or_default() += (n + 7) / 8; }
-    if !need.is_empty() { boxes::get(bot, &build::boxes(bot)?.unwrap_or_default(), &need).await?; }
+    if !need.is_empty() { boxes::get(bot, &stores(bot).await?, &need).await?; }
     todo.reverse();
     let mut now: Vec<String> = baking.into_iter().filter(|b| !idle.iter().any(|p| key(*p) == *b)).collect();
     for at in idle {
@@ -515,6 +529,17 @@ mod tests {
         let iron = pile(&[("raw_iron", 39), ("coal", 64)]);
         assert_eq!(loads(&crate::smith::smelts(&iron), &iron, 2), [("raw_iron", 39)], "箱子裡的生鐵也要燒");
         assert!(loads(&pile(&[]), &pile(&[("cobblestone", 999), ("coal", 9)]), 5).is_empty());
+    }
+    /// 只去有東西要拿和要放的熔爐，空的不用走一趟
+    #[test]
+    fn visits_only_the_furnaces_it_needs() {
+        let [home, smith, far] = [(0, 0), (35, 30), (60, 30)].map(|(x, z)| azalea::BlockPos::new(x, 64, z));
+        let go = |full: Option<azalea::BlockPos>, loads| stops(vec![far, smith, home], |p| full == Some(p), loads, home.south(1));
+        assert_eq!(go(None, 1), [home]);
+        assert_eq!(go(Some(smith), 1), [smith], "去拿的時候順便放");
+        assert_eq!(go(Some(smith), 2), [smith, home]);
+        assert_eq!(go(Some(smith), 0), [smith], "只拿不放");
+        assert_eq!(go(None, 3).len(), 3);
     }
     /// 種子丟到剩 512 顆以上，不會丟過頭；落葉全丟
     #[test]
