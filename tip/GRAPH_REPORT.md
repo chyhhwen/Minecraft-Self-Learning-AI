@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 70 個程式檔、1777 個函式、102 個型別、66 節文件。測試不算。
-- 5,459 條找到的關係（程式或文件裡真的寫著），491 條推測的（用名字或用字猜的，可能錯）。
+- 71 個程式檔、1793 個函式、104 個型別、66 節文件。測試不算。
+- 5,482 條找到的關係（程式或文件裡真的寫著），492 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -12,7 +12,7 @@
 | 檔案 | 連到幾個檔 | 做什麼 |
 |---|--:|---|
 | `act` | 52 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
-| `see` | 49 | 把真的方塊分成迷你世界的種類 |
+| `see` | 50 | 把真的方塊分成迷你世界的種類 |
 | `build` | 40 | 量地、整地、照設計圖蓋、驗收 |
 | `trial` | 38 | 在本機測試伺服器上自己試 30 項 |
 | `play` | 36 | 讓 AI 玩一場，每一步印「任務：動作」 |
@@ -22,7 +22,7 @@
 
 | 函式 | 幾個檔在用 | 做什麼 |
 |---|--:|---|
-| `see::block_at` | 45 | 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡 |
+| `see::block_at` | 46 | 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡 |
 | `act::count` | 34 | 背包裡有幾個 |
 | `act::block` | 30 | （沒寫說明） |
 | `act::halt` | 24 | 還在動就回到 me 的正中央停好 |
@@ -39,13 +39,13 @@
 
 呼叫越多的檔案越會分在同一群，群名是裡面連最多的三個檔。
 
-- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`bed`、`talk`、`words`、`again`
+- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`enchant`、`anvil`、`main`、`villager`、`bed`、`talk`、`words`、`again`
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
+- **menu、coin、web**：`menu`、`coin`、`web`、`trace`、`claim`、`lucky`、`ticket`、`points`、`chart`、`daily`、`pack`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
-- **menu、coin、web**：`menu`、`coin`、`web`、`trace`、`lucky`、`claim`、`ticket`、`points`、`daily`、`pack`
-- **act、home、grove**：`act`、`home`、`grove`、`brawl`、`soil`、`light`、`fell`、`beacon`、`grave`
+- **see、farm、ranch**：`see`、`farm`、`ranch`、`brawl`、`forage`、`soil`、`fish`、`light`
+- **act、home、grove**：`act`、`home`、`grove`、`bloom`、`fell`、`beacon`、`grave`
 - **go、nether、magic**：`go`、`nether`、`magic`、`dig`、`hunt`、`reclaim`、`swim`
-- **see、farm、ranch**：`see`、`farm`、`ranch`、`forage`、`fish`、`villager`
 - **build、estate**：`build`、`estate`
 - **單獨的檔案**：`lib`、`scenes`
 
@@ -90,6 +90,7 @@
 - OS 和心情：`mood`、`talk`
 - 走路和游泳：`go`
 - 還做不到的事：`pack`
+- 一場怎麼算：`chart`
 
 ## 可以問的問題
 
@@ -97,5 +98,5 @@
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `manor::settle` 為什麼要用 `daily::claim`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 148 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 149 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`anvil`、`beacon`、`bed`、`bloom` 對不到規則的哪一節，規則漏寫了嗎？

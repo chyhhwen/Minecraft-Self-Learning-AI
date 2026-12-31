@@ -95,6 +95,8 @@ pub async fn record(bot: Client, state: State, trip: Option<&'static str>) {
         mood::drift(&bot, &doing);
         crate::brawl::rest(&bot, false);
         if let Ok(new) = spot(&bot, doing) && new != old { add(&line(begun.elapsed().as_secs(), &old, &new)); old = new; }
+        // 重播的底圖。剛上線附近還沒送來，等 20 秒
+        if n >= 10 && n.is_multiple_of(5) { let _ = crate::chart::update(&bot).await; }
         // 剛上線背包還沒送來，等一分鐘
         if n % 150 == 30 { let _ = gear(&bot); }
         if n.is_multiple_of(150) { let _ = tokio::task::spawn_blocking(make).await; }

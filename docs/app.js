@@ -83,15 +83,16 @@ function Map_({ name, paint, spots, fresh, lock, free, foot, tools, tap, hover, 
     const mx = (m.l + m.r) / 2, mz = (m.t + m.b) / 2, sx = n => (n - v.x) * v.k + mx, sz = n => (n - v.z) * v.k + mz;
     x.setTransform(d, 0, 0, d, 0, 0); x.fillStyle = col('land'); x.fillRect(0, 0, W, H); x.font = '12px ' + getComputedStyle(document.body).fontFamily;
     const step = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find(s => s * v.k >= 90) ?? 10000;
-    const lines = () => {
-      x.lineWidth = 1; x.strokeStyle = col('grid'); x.fillStyle = col('dim');
-      for (let n = Math.ceil((v.x - mx / v.k) / step) * step; sx(n) < W; n += step) { x.beginPath(); x.moveTo(sx(n), 0); x.lineTo(sx(n), H); x.stroke(); if (sx(n) > m.l && sx(n) < m.r - 20) x.fillText(n, sx(n) + 4, m.b - 4); }
-      for (let n = Math.ceil((v.z - mz / v.k) / step) * step; sz(n) < H; n += step) { x.beginPath(); x.moveTo(0, sz(n)); x.lineTo(W, sz(n)); x.stroke(); if (sz(n) > m.t + 12 && sz(n) < m.b - 24) x.fillText(n, m.l + 4, sz(n) - 4); }
+    const lines = map => {
+      x.lineWidth = 1; x.strokeStyle = map ? '#0000001f' : col('grid'); x.fillStyle = map ? col('ink') : col('dim');
+      const mark = (n, a, b) => { if (map) { x.save(); x.lineJoin = 'round'; x.lineWidth = 3; x.strokeStyle = col('land'); x.strokeText(n, a, b); x.restore(); } x.fillText(n, a, b); };
+      for (let n = Math.ceil((v.x - mx / v.k) / step) * step; sx(n) < W; n += step) { x.beginPath(); x.moveTo(sx(n), 0); x.lineTo(sx(n), H); x.stroke(); if (sx(n) > m.l && sx(n) < m.r - 20) mark(n, sx(n) + 4, m.b - 4); }
+      for (let n = Math.ceil((v.z - mz / v.k) / step) * step; sz(n) < H; n += step) { x.beginPath(); x.moveTo(0, sz(n)); x.lineTo(W, sz(n)); x.stroke(); if (sz(n) > m.t + 12 && sz(n) < m.b - 24) mark(n, m.l + 4, sz(n) - 4); }
     };
     const word = (s, a, b, left = a > m.r - 110) => { x.textAlign = left ? 'right' : 'left'; const o = left ? -12 : 12; x.font = '600 ' + x.font.replace('600 ', ''); x.lineJoin = 'round'; x.lineWidth = 4; x.strokeStyle = col('land'); x.strokeText(s, a + o, b + 4); x.fillStyle = col('ink'); x.fillText(s, a + o, b + 4); x.textAlign = 'left'; };
     const dot = (a, b, c, r = 7) => { x.beginPath(); x.arc(a, b, r + 3, 0, 7); x.fillStyle = '#fff'; x.shadowColor = '#0006'; x.shadowBlur = 6; x.fill(); x.shadowBlur = 0; x.beginPath(); x.arc(a, b, r, 0, 7); x.fillStyle = c; x.fill(); };
     const cross = (a, b) => { x.lineCap = 'round'; for (const [c, w] of [[col('land'), 7], [col('red'), 3.5]]) { x.strokeStyle = c; x.lineWidth = w; x.beginPath(); x.moveTo(a - 6, b - 6); x.lineTo(a + 6, b + 6); x.moveTo(a + 6, b - 6); x.lineTo(a - 6, b + 6); x.stroke(); } x.lineCap = 'butt'; };
-    paint({ x, sx, sz, k: v.k, col, lines, word, dot, cross });
+    paint({ x, sx, sz, k: v.k, W, H, col, lines, word, dot, cross, again: () => draw.current() });
   };
   useLayoutEffect(() => { fit(); draw.current(); }, [fresh]);
   // 移到指定的地方：to 是 [x, z, 至少放多大]
@@ -178,25 +179,31 @@ const fights = (marks, now) => { const all = marks.filter(m => m.t <= now && m.w
 /** 上一次回家時算的：莊園和外面還差幾格 */
 const owed = (marks, now) => marks.filter(m => m.t <= now).map(m => m.what.match(/要挖 (\d+) 格、放 (\d+) 格，外面還有 (\d+) 格/)).filter(Boolean).at(-1);
 function Replay({ n, pick, tabs, start }) {
-  const [g, setG] = useState(null), [bad, setBad] = useState(''), [now, setNow] = useState(0), [on, setOn] = useState(false), [fast, setFast] = useState(60), [follow, setFollow] = useState(false), [table, setTable] = useState(false);
+  const [g, setG] = useState(null), [bad, setBad] = useState(''), [now, setNow] = useState(0), [on, setOn] = useState(false), [fast, setFast] = useState(60), [follow, setFollow] = useState(false), [table, setTable] = useState(false), [map, setMap] = useState(true);
   useEffect(() => { let live = true; setOn(false); setBad(''); game(n).then(a => { if (!live) return; if (a.P.length < 2) return setBad('這場太短，沒有路線可以看'); setG({ ...a, n }); setNow(Math.min(start ?? 0, a.end)); }, e => live && setBad(e.message)); return () => { live = false; }; }, [n, start]);
   useEffect(() => { if (!on || !g) return; let last = performance.now(), id; const tick = t => { const d = Math.min(t - last, 100); last = t; setNow(v => Math.min(g.end, v + d / 1000 * fast)); id = requestAnimationFrame(tick); }; id = requestAnimationFrame(tick); return () => cancelAnimationFrame(id); }, [on, fast, g]);
   useEffect(() => { if (g && now >= g.end) setOn(false); }, [now, g]);
   const go = useCallback(t => { setNow(t); setOn(false); }, []), i = g ? at(g.P, now) : 0, p = g?.P[i];
   const spots = useMemo(() => g ? g.P.filter(q => q.hell === p.hell).map(q => [q.x, q.z]) : [], [g, p?.hell]);
   const near = useMemo(() => g ? g.events.findLastIndex(e => e.t <= now) : -1, [g, now | 0]);
-  const paint = ({ x, sx, sz, col, lines, word, dot, cross }) => {
-    lines(); if (!g) return;
+  // 在地底就把地面壓暗，上面畫她那一層
+  const deep = !!p && !p.hell && p.y < 56, land = map && ground.any() && !!g, layer = p?.hell ? 'n' : deep ? 'u' : 'o', when = g ? D.games[g.n].start + now : 0;
+  const paint = ({ x, sx, sz, k, W, H, col, lines, word, dot, cross, again }) => {
+    if (land) {
+      const at = { x, sx, sz, k, W, H, again }; if (!p.hell) ground.show(at, 'o', when);
+      if (layer !== 'o') { if (deep) { x.fillStyle = '#000000a6'; x.fillRect(0, 0, W, H); } ground.show(at, layer, when); }
+    }
+    lines(land); if (!g) return;
     const path = (from, to, color, w) => { for (const jump of [false, true]) { x.beginPath(); x.strokeStyle = color; x.lineWidth = jump ? 1.5 : w; x.setLineDash(jump ? [4, 6] : []); x.lineJoin = 'round'; for (let n = from + 1; n <= to; n++) { const a = g.P[n - 1], b = g.P[n]; if (a.hell !== p.hell || b.hell !== p.hell || b.jump !== jump) continue; x.moveTo(sx(a.x), sz(a.z)); x.lineTo(sx(b.x), sz(b.z)); } x.stroke(); } x.setLineDash([]); };
-    path(i, g.P.length - 1, col('soon'), 1.5); path(0, i, col('blue'), 2.5);
+    if (land) { path(i, g.P.length - 1, '#ffffffb3', 1.5); path(0, i, '#fff', 5); path(0, i, '#0a60c9', 2.5); } else { path(i, g.P.length - 1, col('soon'), 1.5); path(0, i, col('blue'), 2.5); }
     if (D.home && !p.hell) { const a = sx(D.home[0]), b = sz(D.home[2]); x.fillStyle = col('ink'); x.strokeStyle = col('land'); x.lineWidth = 3; x.beginPath(); x.moveTo(a - 9, b - 1); x.lineTo(a, b - 10); x.lineTo(a + 9, b - 1); x.lineTo(a + 6, b - 1); x.lineTo(a + 6, b + 7); x.lineTo(a - 6, b + 7); x.lineTo(a - 6, b - 1); x.closePath(); x.stroke(); x.fill(); word('現在的家', a, b); }
     const e = g.marks.find(m => /死了/.test(m.what)), z = g.P.at(-1);
     if (e && z.hell === p.hell) { const a = sx(z.x), b = sz(z.z); cross(a, b); word(e.t - z.t > 5 ? '最後記到這裡，之後死了' : '死在這裡', a, b + 14); }
     dot(sx(p.x), sz(p.z), col('blue'));
   };
   const left = g && owed(g.marks, now), fought = g && fights(g.marks, now), G = D.games;
-  return html`<${Map_} name="她走過的路線" paint=${paint} spots=${spots} fresh=${g ? `${g.n} ${start} ${p.hell}` : ''} lock=${follow && p ? [p.x, p.z] : null} free=${() => setFollow(false)} foot=${178} tools=${html`<${Icon} name="跟著她" d="M20 4 4 11l7 2 2 7z" on=${follow} onClick=${() => setFollow(!follow)} />`} />
-    <p className="where"><span><i></i>走過的</span><span><i className="later"></i>之後會走的</span><span><i className="jump"></i>傳送</span>${p?.hell && html`<span>這裡是地獄</span>`}</p>
+  return html`<${Map_} name="她走過的路線" paint=${paint} spots=${spots} fresh=${g ? `${g.n} ${start} ${p.hell}` : ''} lock=${follow && p ? [p.x, p.z] : null} free=${() => setFollow(false)} foot=${178} tools=${html`<${Icon} name="跟著她" d="M20 4 4 11l7 2 2 7z" on=${follow} onClick=${() => setFollow(!follow)} />${ground.any() && html`<${Icon} name="底圖" d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" on=${map} onClick=${() => setMap(!map)} />`}`} />
+    <p className=${`where${land ? ' on land' : ''}`}><span><i></i>走過的</span><span><i className="later"></i>之後會走的</span><span><i className="jump"></i>傳送</span>${p?.hell && html`<span>這裡是地獄</span>`}${land && html`<span>${deep ? '在地底，' : ''}${ground.from(layer, p.x, p.z, when) ? `地圖是 ${ground.from(layer, p.x, p.z, when)} 的樣子` : '這裡還沒有地圖'}</span>`}</p>
     ${g && html`<section className="play card" aria-label="播放"><div className="bar">
       <${Icon} className="go" name=${on ? '暫停' : '播放'} d=${on ? 'M8 5v14M16 5v14' : 'M8 5l11 7-11 7z'} onClick=${() => { if (!on && now >= g.end) setNow(0); setOn(!on); }} />
       <p className="clock num">${clock(now)} <small>/ ${clock(g.end)}</small></p><span className="space"></span><button className="text" onClick=${() => { setOn(false); setTable(true); }}>用表格看</button>
@@ -216,8 +223,8 @@ function Replay({ n, pick, tabs, start }) {
 function Nether({ tabs, watch }) {
   const N = D.nether, T = N.trips, [one, setOne] = useState(0), t = T[one], n = D.games.findIndex(g => g.start === t.start);
   const spots = useMemo(() => [...T.flatMap(t => t.path.map(p => [p[1], p[3]])), ...(N.fort ? [[N.fort[0], N.fort[2]]] : [])], []);
-  const paint = ({ x, sx, sz, k, col, lines, word, dot, cross }) => {
-    x.fillStyle = col('seen'); for (const [a, b] of N.seen) x.fillRect(sx(a * 16), sz(b * 16), 16 * k + .5, 16 * k + .5); lines();
+  const paint = ({ x, sx, sz, k, W, H, col, lines, word, dot, cross, again }) => {
+    x.fillStyle = col('seen'); for (const [a, b] of N.seen) x.fillRect(sx(a * 16), sz(b * 16), 16 * k + .5, 16 * k + .5); ground.show({ x, sx, sz, k, W, H, again }, 'n', Date.now() / 1000); lines(ground.has('n'));
     const path = (t, c, w) => { x.beginPath(); x.strokeStyle = c; x.lineWidth = w; x.lineJoin = 'round'; t.path.forEach((p, n) => x[n ? 'lineTo' : 'moveTo'](sx(p[1]), sz(p[3]))); x.stroke(); };
     T.forEach((t, n) => { if (n !== one) path(t, col('soon'), 1.5); }); path(t, col('blue'), 3);
     const e = t.path.at(-1), a = sx(e[1]), b = sz(e[3]), o = N.gate && [sx(N.gate[0]), sz(N.gate[2])];
@@ -241,4 +248,4 @@ function App() {
   return html`<main className="app">${tab === 2 ? html`<${Code} tabs=${tabs} />` : tab ? html`<${Nether} tabs=${tabs} watch=${(n, start) => { setWhat({ n, start }); turn(0); }} />` : html`<${Replay} ...${what} pick=${n => setWhat({ n, start: 0 })} tabs=${tabs} />`}${plan === 'plan' && html`<${Progress} close=${() => setPlan(false)} />`}${plan === 'gear' && html`<${Gear} close=${() => setPlan(false)} />`}</main>`;
 }
 // 沒有場次紀錄還是看得到程式關聯圖
-Promise.all(['list.js', 'progress.js', 'gear.js'].map(f => load(f + '?' + Date.now()).catch(() => {}))).then(() => ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`));
+Promise.all(['list.js', 'progress.js', 'gear.js'].map(f => load(f + '?' + Date.now()).catch(() => {})).concat(ground.start())).then(() => ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`));

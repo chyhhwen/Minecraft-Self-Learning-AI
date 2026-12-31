@@ -1,3 +1,5 @@
 target/
 runs/
 bot/.cargo/
+# 遊戲和伺服器的材質圖，有版權，只放在自己的電腦
+docs/tiles.js

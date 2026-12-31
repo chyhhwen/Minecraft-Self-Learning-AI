@@ -14,6 +14,7 @@ mod bow;
 mod boxes;
 mod brawl;
 mod build;
+mod chart;
 mod claim;
 mod coin;
 mod daily;

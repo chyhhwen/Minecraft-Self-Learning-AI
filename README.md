@@ -58,7 +58,7 @@ cargo test --release                   # 不用連伺服器
 ## 看畫面
 
 - **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、蓋到哪裡和還缺什麼、存了多少錢、開過的工單。只有這台電腦連得到，只能看。
-- **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。
+- **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。底圖是從上面看下來的方塊：網站用代表色；想在自己的電腦看真的材質，跑一次 `node tip/tiles.js`（材質圖有版權，不進 git）。
 - **程式關聯圖**：開 `tip/graph.html`，或重播網頁的「程式關聯圖」。重點在 [GRAPH_REPORT.md](tip/GRAPH_REPORT.md)，程式改了用 `node tip/graph.js` 更新。
 - **迷你世界重播**：`runs/replay.html`。
 
@@ -134,6 +134,9 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/view.html`：看畫面的網頁
 - `bot/src/pack.rs`：下載伺服器的材質包給網頁用
 - `bot/src/trace.rs`：記錄真伺服器的場次，做成重播
+- `bot/src/chart.rs`：記錄重播的底圖，存在 `docs/map/`
+- `docs/ground.js`：在重播裡畫底圖
+- `tip/tiles.js`：產生底圖的顏色和材質
 - `gpu/`：把訓練搬到顯示卡，還沒做完，見 [gpu/README.md](gpu/README.md)
 - `docs/index.html`、`app.js`、`style.css`：真伺服器重播和地獄追蹤的網頁，用 React 寫，不用編譯；`docs/vendor/` 是 React 和 htm
 - `docs/`：網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址。`games/`、`list.js`、`gear.js` 是 bot 寫的，`progress.js` 是照 `plan.md` 產生的
