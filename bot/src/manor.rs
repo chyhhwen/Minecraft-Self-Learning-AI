@@ -148,7 +148,7 @@ const PADS: [&str; 4] = ["netherrack", "dirt", "cobblestone", "cobbled_deepslate
 const PAD: i32 = 64;
 /// 箱子和身上的墊腳方塊太少的話，還要去挖幾個圓石
 fn thin(have: &Pile) -> i32 { if PADS.iter().filter_map(|k| have.get(*k)).sum::<i32>() < PAD { 2 * PAD } else { 0 } }
-/// 箱子裡太多的東西，和總共要留幾個。使用者決定的：種子留 512 顆，落葉全丟
+/// 箱子裡太多的東西，和總共要留幾個。種子留 512 顆，落葉全丟
 const PILES: [(ItemKind, i32); 2] = [(ItemKind::LeafLitter, 0), (ItemKind::WheatSeeds, 512)];
 /// 背包裡的 stacks 丟哪幾格，丟完總共還有 keep 個以上。there 是箱子裡有幾個
 fn extra(stacks: &[(usize, i32)], there: i32, keep: i32) -> Vec<usize> {

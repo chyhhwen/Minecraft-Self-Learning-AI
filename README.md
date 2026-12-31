@@ -52,6 +52,7 @@ cargo test --release                   # 不用連伺服器
 | `end:90`、`dragon:120`、`wings:120` | 找終界傳送門、打終界龍、去終界城拿鞘翅（未驗） |
 | `/指令 數字` | 開伺服器的選單再點第幾格，**可能會花錢**，見 [classes.md](tip/classes.md) |
 | `ticket` | 前面的指令被說沒有權限的話，開工單請管理員開放。例如 `menu /trash ticket`。`ticket:test` 是開一張寫明是測試的 |
+| `crate` | 走到領地裡的抽獎箱點一下，看伺服器怎麼說。身上有鑰匙就真的抽 |
 | `trial`、`trial:5`、`trial:long` | 只在本機測試伺服器：自己試 30 項功能，結果在 `runs/trial.txt`。設了 `MC_ACCOUNT` 就不跑，才不會在真伺服器上試 |
 
 ## 看畫面
@@ -97,6 +98,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/swim.rs`：趴平快泳
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](tip/classes.md)
 - `bot/src/ticket.rs`：指令沒有權限就開工單，請管理員開放
+- `bot/src/lucky.rs`：身上有抽獎鑰匙，就去抽自己領地裡的抽獎箱
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
 - `bot/src/grove.rs`：自己的橡樹園和甘蔗，自己種、自己收，水邊不夠就自己挖水坑
 - `bot/src/fell.rs`：砍完整棵樹，高的墊上去砍

@@ -97,8 +97,11 @@ pub async fn swap(bot: &Client) -> Try {
     gaps.retain(fresh);
     if old.is_empty() && gaps.is_empty() { return Ok(()); }
     mood::topic("換箱子", 0);
-    let need = gaps.len() + old.iter().filter(|a| a.0 < ALL || a.0 >= 100).count();
-    if act::count(bot, &ItemKind::Chest.into())? < need as i32 && let Err(e) = crate::manor::craft(bot, &[("chest".to_string(), need as i32)].into()).await { println!("        箱子沒做夠：{e}"); }
+    // 背包先空出來才拿得到新箱子。真的發生過：背包滿的，一個都沒拿到，四個木桶照樣拆了，沒有箱子放回去
+    lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
+    let need = gaps.len() + old.iter().filter(|a| again(a.0)).count();
+    let new = || act::count(bot, &ItemKind::Chest.into());
+    if new()? < need as i32 && let Err(e) = crate::manor::craft(bot, &[("chest".to_string(), need as i32)].into()).await { println!("        箱子沒做夠：{e}"); }
     // 真的發生過：箱子前面的地上多了一排土，底層的看不到
     for at in build::boxes(bot)?.unwrap_or_default().into_iter().take(KINDS.len()).flatten() {
         let p = at.south(1);
@@ -108,6 +111,7 @@ pub async fn swap(bot: &Client) -> Try {
     lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
     let mut gone = 0;
     'next: for &(n, at) in &old {
+        if again(n) && new()? == 0 { println!("        沒有新箱子可以換，舊的先不拆"); break; }
         let mut last = usize::MAX;
         loop {
             let room = act::room(bot)?.saturating_sub(2);
@@ -129,7 +133,7 @@ pub async fn swap(bot: &Client) -> Try {
                 act::break_block(bot, at).await?;
                 let _ = crate::trial::remove(&file(n));
                 gone += 1;
-                if n < ALL || n >= 100 { bot.wait_ticks(10).await; if let Err(e) = rack(bot, at).await { println!("        {} {} {} 沒放上箱子：{e}", at.x, at.y, at.z); } }
+                if again(n) { bot.wait_ticks(10).await; if let Err(e) = rack(bot, at).await { println!("        {} {} {} 沒放上箱子：{e}", at.x, at.y, at.z); } }
                 lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await?;
                 continue 'next;
             }
@@ -139,6 +143,8 @@ pub async fn swap(bot: &Client) -> Try {
     println!("        換箱子：拆了 {gone} 個舊的，還有 {} 個", old.len() - gone);
     build::remember(bot)
 }
+/// 拆掉以後要放一個新的回去的：最高那格不用，別的地方的（編號從 100 開始）要
+fn again(n: usize) -> bool { !(ALL..100).contains(&n) }
 /// 箱子裡有伺服器的裝備就拿出來比，比較好的帶走。看過不好的不再看。
 /// 真的發生過：新春戰盔的外型不是頭盔，被當成雜物收走
 pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
@@ -226,21 +232,30 @@ pub async fn disarm(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     println!("        多的裝備 {} 件放箱子", extra.len());
     put(bot, all, |_| usize::MAX, &extra).await
 }
-/// 只把這幾種全部放進箱子，其他的照樣帶著
-pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> Try { put(bot, all, |k| if what.contains(&k) { 0 } else { usize::MAX }, &[]).await }
-/// 每種東西前 keep 格留在身上，多的分類放好。extra 那幾格一定要放
-async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> usize, extra: &[usize]) -> Try {
-    let (mut seen, mut spare) = (std::collections::HashMap::<ItemKind, usize>::new(), vec![]);
-    let menu = bot.menu()?;
-    for i in menu.player_slots_range() {
-        let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
-        let k = s.kind();
-        if extra.contains(&i) { spare.push((i - menu.player_slots_range().start(), sort(k))); continue; }
-        if act::prized(bot, s, false)? { continue; }
+/// 只把這幾種全部放進箱子，其他的照樣帶著。伺服器的好武器平常不收，這裡也要收。
+/// 真的發生過：神話重錘不收進箱子，去地獄又要重錘收好了才出發，連續六趟都沒去成
+pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> Try {
+    let extra = { let menu = bot.menu()?; let first = menu.player_slots_range(); first.filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && what.contains(&s.kind()))).collect::<Vec<_>>() };
+    put(bot, all, |_| usize::MAX, &extra).await
+}
+/// bag 是背包每一格：第幾格、是什麼、平常收不收（好裝備和抽獎鑰匙不收）。回傳哪幾格要放進箱子
+fn extras(bag: &[(usize, ItemKind, bool)], keep: impl Fn(ItemKind) -> usize, extra: &[usize]) -> Vec<(usize, ItemKind)> {
+    let mut seen = std::collections::HashMap::<ItemKind, usize>::new();
+    bag.iter().filter(|&&(i, k, dear)| {
+        if extra.contains(&i) { return true; }
+        if dear { return false; }
         let n = seen.entry(k).or_default();
         *n += 1;
-        if *n > keep(k) { spare.push((i - menu.player_slots_range().start(), sort(k))); }
-    }
+        *n > keep(k)
+    }).map(|a| (a.0, a.1)).collect()
+}
+/// 每種東西前 keep 格留在身上，多的分類放好。extra 那幾格一定要放
+async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> usize, extra: &[usize]) -> Try {
+    let menu = bot.menu()?;
+    let first = *menu.player_slots_range().start();
+    let mut bag = vec![];
+    for i in menu.player_slots_range() { if let Some(s) = menu.slot(i).filter(|s| s.is_present()) { bag.push((i, s.kind(), act::prized(bot, s, false)? || crate::lucky::needed(bot, s)?)); } }
+    let spare: Vec<(usize, usize)> = extras(&bag, keep, extra).into_iter().map(|(i, k)| (i - first, sort(k))).collect();
     // 要換掉的舊箱子最後才放，不然永遠搬不空
     let old: Vec<usize> = build::relics(bot)?.into_iter().map(|a| a.0).collect();
     let mut left: Vec<usize> = vec![]; // 自己的箱子放不下的，最後放雜物箱
@@ -262,6 +277,8 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
         }
         let first = *menu.player_slots_range().start();
         for &i in &mine { chest.shift_click(first + i); bot.wait_ticks(3).await; }
+        // 箱子裡有抽獎鑰匙就拿出來用
+        for i in 0..size { if let Some(s) = menu.slot(i) && crate::lucky::needed(bot, s)? { chest.shift_click(i); bot.wait_ticks(3).await; } }
         bot.wait_ticks(10).await;
         let menu = chest.menu()?;
         let stay: Vec<usize> = mine.iter().copied().filter(|&i| menu.slot(first + i).is_some_and(|s| s.is_present())).collect();
@@ -319,15 +336,20 @@ pub async fn get(bot: &Client, all: &[Option<BlockPos>], want: &crate::stock::Pi
         let chest = open(bot, at).await?;
         let menu = chest.menu()?;
         let size = menu.slots().len() - 36;
+        let mut hit = vec![];
         for i in 0..size {
             let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
             let Some(left) = want.get_mut(&what(&name(s.kind()))).filter(|n| **n > 0) else { continue };
             chest.shift_click(i);
+            hit.push(i);
             *left -= s.count();
             bot.wait_ticks(3).await;
         }
         bot.wait_ticks(10).await;
-        crate::trial::save(file(n), home::listed(&chest.menu()?.slots()[..size]))?;
+        let now = chest.menu()?;
+        let stay: Vec<String> = hit.into_iter().filter_map(|i| now.slot(i).filter(|s| s.is_present())).map(|s| format!("{} {}", s.count(), name(s.kind()))).collect();
+        if !stay.is_empty() { println!("        背包裝不下，沒拿到：{}", stay.join("、")); }
+        crate::trial::save(file(n), home::listed(&now.slots()[..size]))?;
         chest.close();
         bot.wait_ticks(10).await;
     }
@@ -360,6 +382,16 @@ mod tests {
         for k in [StonePickaxe, DiamondSword, Mace, Bread, IronIngot, Diamond, Cobblestone, WaterBucket] { assert!(kept.contains(&k), "{k:?}"); }
         for k in [Bucket, Shield, IronHelmet, DiamondChestplate, IronLeggings, IronBoots, StoneShovel] { assert_eq!(needed(k), 1, "裝備和鏟子不能收走：{k:?}"); }
         assert_eq!(kept.iter().filter(|k| **k == StonePickaxe).count(), crate::manor::PICKS);
+    }
+    /// 好裝備平常留在身上；去地獄前指定要收的，好裝備也要收，不然永遠出不了門
+    #[test]
+    fn stores_special_gear_only_when_told_to() {
+        use ItemKind::*;
+        let bag = [(9, Mace, true), (10, DiamondAxe, true), (11, IronSword, false), (12, Bread, false), (13, Bread, false), (14, Diamond, false)];
+        assert_eq!(extras(&bag, |_| 0, &[]), [(11, IronSword), (12, Bread), (13, Bread), (14, Diamond)], "全部收，好裝備不算");
+        assert_eq!(extras(&bag, |k| if k == Bread { 1 } else { 9 }, &[]), [(13, Bread)]);
+        assert_eq!(extras(&bag, |_| usize::MAX, &[9, 10, 14]), [(9, Mace), (10, DiamondAxe), (14, Diamond)], "指定的一定收");
+        assert_eq!(extras(&bag, |_| 0, &[12]).iter().filter(|a| a.1 == Bread).count(), 2);
     }
     #[test]
     fn sorts_things() {

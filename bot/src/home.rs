@@ -316,8 +316,11 @@ pub async fn visit(bot: &Client) -> Try<bool> {
         leave(bot).await?;
         { let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
           if let Err(e) = crate::potion::visit(bot, &fence, gear, potion).await { println!("        附魔區：{e}"); } }
-        if let Err(e) = crate::farm::plough(bot, 240).await { println!("        大田：{e}"); }
         let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+        // 收成會塞滿背包，所以先抽獎
+        if let Err(e) = crate::lucky::draw(bot, &fence).await { println!("        抽獎：{e}"); }
+        if let Err(e) = crate::farm::plough(bot, 240).await { println!("        大田：{e}"); }
+        let fence = Fence { farms: crate::farm::load(), ..fence };
         for (crop, secs) in [(Crop::Oak, 180), (Crop::Cane, 120)] { if let Err(e) = crate::grove::tend(bot, &fence, crop, secs).await { println!("        橡樹園和甘蔗：{e}"); } }
         if beacon && let Err(e) = crate::beacon::raise(bot, &fence).await { println!("        烽火台：{e}"); }
         if bloom && let Err(e) = crate::bloom::tend(bot, &fence).await { println!("        骨粉催花：{e}"); }

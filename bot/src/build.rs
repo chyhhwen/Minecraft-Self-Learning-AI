@@ -34,7 +34,7 @@ impl Draft {
         let had: HashSet<(i32, i32)> = self.level.iter().copied().collect();
         for c in yard { if !had.contains(&c) { self.level.push(c); } if !near.contains(&c) { self.ponds.insert(c); } }
     }
-    /// 整個帝國的地都跟主屋一樣高（2026-12-29 使用者決定），連建築中間的空地。只動自己領地裡的，別人可能也在用外面的地
+    /// 整個帝國的地都跟主屋一樣高，連建築中間的空地。只動自己領地裡的，別人可能也在用外面的地
     fn spread(&mut self, seed: u32, east: bool, from: BlockPos, claims: &[Area]) {
         let whole = whole(seed, east);
         let had: HashSet<(i32, i32)> = self.level.iter().copied().collect();
@@ -1646,7 +1646,7 @@ pub async fn glass(bot: &Client, want: i32) -> Try {
 /// 走到定點最多差 0.11 格，所以算的時候手短一點。真的發生過：剛好搆不到，同一片樹葉每次回家都試 4 次
 const SLACK: f64 = 0.15;
 /// 走到 to 站好，遠的先走到附近
-async fn near(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
+pub async fn near(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     for _ in 0..30 { if crate::nether::apart(see::block_at(bot.position()?), to) <= 8 { break; } crate::home::guard(bot).await?; crate::ranch::toward(bot, fence, to, 8, 2).await?; }
     crate::home::stand(bot, fence, to).await
 }
@@ -2340,7 +2340,10 @@ mod tests {
         let open = |p: BlockPos| at(p).is_some_and(|s| s.is_collision_shape_empty());
         let way = |c: BlockPos, doors: &[BlockPos]| [c.south(1), c.north(1), c.east(1), c.west(1)].into_iter().flat_map(|p| (0..estate::LAYERS).map(move |n| p.down(n))).filter(|&p| open(p) && open(p.up(1)) && !open(p.down(1))).find_map(|p| crate::go::route(at, &Fence::default(), doors, start, p, 0));
         println!("{} 扇門，{} 個舊木桶，只認得籬笆的門就有 {} 個到不了", doors.len(), casks.len(), casks.iter().filter(|c| way(**c, &gates).is_none()).count());
-        for c in casks { let real = c + by; println!("{} {} {}：走 {} 步", real.x, real.y, real.z, way(c, &doors).expect("走得到").len()); }
+        let all: Vec<_> = casks.iter().map(|&c| (c + by, way(c, &doors).map(|w| w.len()))).collect();
+        for (p, n) in all.iter().filter_map(|a| Some((a.0, a.1?))) { println!("{} {} {}：走 {n} 步", p.x, p.y, p.z); }
+        let lost: Vec<_> = all.iter().filter(|a| a.1.is_none()).map(|a| (a.0.x, a.0.y, a.0.z)).collect();
+        assert!(lost.is_empty(), "走不到 {lost:?}");
     }
     /// 把現在的圖和整個帝國的圖寫成檔案，給外面的腳本看：PLAN=檔案 cargo test writes_the_plan
     #[test]

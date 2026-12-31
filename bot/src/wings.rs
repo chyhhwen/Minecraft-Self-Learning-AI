@@ -24,8 +24,8 @@ static PUSH: AtomicU32 = AtomicU32::new(0);
 /// 飛行時間 1 的煙火大約推這麼久
 const BURN: u32 = 22;
 
-/// 要排在「鞘翅張開了沒」後面、算這一 tick 怎麼動的前面，每次的結果才會一樣
-pub fn plugin(app: &mut App) { app.add_systems(GameTick, thrust.in_set(azalea::physics::PhysicsSystems).after(azalea::movement::process_fall_flying_activation).before(azalea::physics::ai_step)); }
+/// 要排在水的推力和快泳後面、算這一 tick 怎麼動的前面，每次的結果才會一樣。鞘翅張開了沒，在更前面就算好了
+pub fn plugin(app: &mut App) { app.add_systems(GameTick, thrust.in_set(azalea::physics::PhysicsSystems).after(azalea::physics::fluids::update_swimming).after(crate::swim::paddle).before(azalea::physics::ai_step)); }
 fn thrust(mut all: Query<(&LookDirection, &FallFlying, &mut Physics), With<LocalEntity>>) {
     if PUSH.load(Relaxed) == 0 { return; }
     PUSH.fetch_sub(1, Relaxed);
@@ -274,6 +274,23 @@ pub async fn fetch(bot: &Client, until: Instant) -> Try {
 mod tests {
     use super::*;
     use azalea::entity::LookDirection;
+    #[test]
+    fn has_a_fixed_place_in_the_tick() {
+        use azalea::ecs::schedule::{LogLevel, ScheduleBuildSettings};
+        // 自己加的系統跟遊戲的動作改同一個東西，先後不固定的話，每次飛的結果都不一樣。回傳哪些先後不固定
+        let loose = |ours: &[fn(&mut App)]| {
+            let mut app = App::new();
+            app.add_plugins((azalea::physics::PhysicsPlugin, azalea::movement::MovementPlugin));
+            for add in ours { add(&mut app); }
+            app.edit_schedule(GameTick, |s| { s.set_build_settings(ScheduleBuildSettings { ambiguity_detection: LogLevel::Error, ..Default::default() }); });
+            app.world_mut().schedule_scope(GameTick, |w, s| match s.initialize(w) { Ok(_) => String::new(), Err(e) => e.to_string(s.graph(), w) })
+        };
+        // 函式庫自己有兩組，不是我們的
+        let bad = loose(&[crate::swim::plugin, plugin]);
+        assert!(!bad.contains("thrust") && !bad.contains("paddle"), "{bad}");
+        // 沒排好的真的抓得到
+        assert!(loose(&[crate::swim::plugin, |app| { app.add_systems(GameTick, thrust.in_set(azalea::physics::PhysicsSystems).before(azalea::physics::ai_step)); }]).contains("thrust"));
+    }
     /// 遊戲的滑翔公式，跟 Azalea 的一樣
     fn soar(v: Vec3, pitch: f32, look: Vec3) -> Vec3 {
         let (lean, flat, speed) = ((pitch as f64).to_radians(), look.x.hypot(look.z), v.x.hypot(v.z));

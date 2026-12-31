@@ -67,17 +67,28 @@ impl Past {
     }
     fn text(&self) -> String { self.did.iter().map(|d| format!("{d}\n")).chain(self.rest.iter().map(|(k, t, n)| format!("{k} {t} {n}\n"))).collect() }
     fn save(&self) { if let Err(e) = crate::trial::save(FILE, self.text()) { println!("        記不下來：{e}"); } }
-    fn due(&self, t: Trip, now: u64) -> bool { self.rest.iter().find(|r| r.0 == t.info().0).is_none_or(|r| now >= r.1) }
-    /// 記下這趟的結果
-    fn went(&mut self, t: Trip, ok: bool, now: u64) {
-        let fails = if ok { 0 } else { self.rest.iter().find(|r| r.0 == t.info().0).map_or(0, |r| r.2) + 1 };
-        self.rest.retain(|r| r.0 != t.info().0);
-        self.rest.push((t.info().0.into(), now + if ok { REST } else { (REST << fails.min(8)).min(LONG) }, fails));
+    fn due(&self, what: &str, now: u64) -> bool { self.rest.iter().find(|r| r.0 == what).is_none_or(|r| now >= r.1) }
+    /// 記下這趟的結果，回傳什麼時候以後再去
+    fn went(&mut self, what: &str, ok: bool, now: u64) -> u64 {
+        let fails = if ok { 0 } else { self.rest.iter().find(|r| r.0 == what).map_or(0, |r| r.2) + 1 };
+        let next = now + if ok { REST } else { (REST << fails.min(8)).min(LONG) };
+        self.rest.retain(|r| r.0 != what);
+        self.rest.push((what.into(), next, fails));
+        next
     }
 }
 fn now() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 /// 記一件大事：end 是進過終界，won 是龍倒了
 pub fn mark(what: &str) { let mut p = Past::load(); if !p.did.iter().any(|d| d == what) { p.did.push(what.into()); p.save(); } }
+/// 別的事也用這一套：做成了隔半小時，白跑一趟就一次比一次晚，重開程式也記得
+pub fn due(what: &str) -> bool { Past::load().due(what, now()) }
+/// 記下結果，回傳幾分鐘後再去
+pub fn went(what: &str, ok: bool) -> u64 {
+    let (mut p, now) = (Past::load(), now());
+    let next = p.went(what, ok, now);
+    p.save();
+    (next - now) / 60
+}
 
 fn know(bot: &Client) -> azalea::Result<Know> {
     let (have, did) = (stock::with(&stock::bag(bot)?, &boxes::all()), Past::load().did);
@@ -96,14 +107,14 @@ fn know(bot: &Client) -> azalea::Result<Know> {
 pub fn pick(bot: &Client, left: u64) -> azalea::Result<Option<Trip>> {
     if !build::settled(bot)? { return Ok(None); }
     let (past, now) = (Past::load(), now());
-    Ok(wants(&know(bot)?).into_iter().find(|&t| past.due(t, now) && t.info().2 + 10 <= left))
+    Ok(wants(&know(bot)?).into_iter().find(|&t| past.due(t.info().0, now) && t.info().2 + 10 <= left))
 }
 /// 回家準備好就去，做完會傳送回家。一出發就先記成失敗，中途斷線或死了，下一場才不會馬上又去
 pub async fn go(bot: &Client, t: Trip) -> Try {
     if !home::warp(bot).await? { return Err("現在回不了家，先不去".into()); }
     let mut past = Past::load();
     let mut dead = past.clone();
-    dead.went(t, false, now());
+    dead.went(t.info().0, false, now());
     dead.save();
     let looked = || match t { Rods => blaze::looked(Goal::Rods), Pearls => blaze::looked(Goal::Pearls), Loot => blaze::looked(Goal::Loot), _ => 0 };
     let before = looked();
@@ -119,7 +130,7 @@ pub async fn go(bot: &Client, t: Trip) -> Try {
     // 沒拿到，但是看了很多新的地方、活著回來，就不算失敗，半小時後接著找
     let new = looked().saturating_sub(before);
     if new >= NEW { println!("        多看了 {new} 個區塊，下次接著找"); }
-    past.went(t, did.is_ok() || new >= NEW && bot.health()? > 0., now());
+    past.went(t.info().0, did.is_ok() || new >= NEW && bot.health()? > 0., now());
     past.save();
     if let Some(r) = past.rest.last() { println!("        下次最快 {} 分鐘後再去", r.1.saturating_sub(now()) / 60); }
     did
@@ -179,11 +190,11 @@ mod tests {
     #[test]
     fn waits_longer_after_each_failure() {
         let mut p = Past::default();
-        assert!(p.due(Rods, 0));
-        let waits: Vec<u64> = (0..5).map(|_| { p.went(Rods, false, 1000); p.rest[0].1 - 1000 }).collect();
+        assert!(p.due("rods", 0));
+        let waits: Vec<u64> = (0..5).map(|_| p.went("rods", false, 1000) - 1000).collect();
         assert_eq!(waits, [3600, 7200, 14400, 14400, 14400]);
-        assert!(!p.due(Rods, 1000 + LONG - 1) && p.due(Rods, 1000 + LONG) && p.due(Pearls, 1000));
-        p.went(Rods, true, 1000);
+        assert!(!p.due("rods", 1000 + LONG - 1) && p.due("rods", 1000 + LONG) && p.due("pearls", 1000) && p.due("hunt", 1000));
+        p.went("rods", true, 1000);
         assert_eq!(p.rest, [("rods".to_string(), 1000 + REST, 0)]);
         p.did.push("end".into());
         assert_eq!(Past::read(&p.text()), p);

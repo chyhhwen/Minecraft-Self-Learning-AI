@@ -272,7 +272,7 @@ fn ready(bot: &Client) -> Try {
 pub static KILLED: AtomicU32 = AtomicU32::new(0);
 /// 平常玩的時候，一次狩獵幾分鐘
 pub const LONG: u64 = 10;
-/// 隔幾 tick 再去：平常 30 分鐘；沒去成 10 分鐘；受傷回來的 60 分鐘
+/// 隔幾 tick 再去：平常 30 分鐘；沒去成 10 分鐘；受傷回來的 60 分鐘。一隻都沒打到的另外記在 will.txt，一次比一次晚去
 const EVERY: u32 = 36_000;
 /// 平常什麼時候去狩獵
 #[derive(Default)]

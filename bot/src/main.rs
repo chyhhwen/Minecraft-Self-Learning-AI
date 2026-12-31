@@ -31,6 +31,7 @@ mod hell;
 mod home;
 mod hunt;
 mod light;
+mod lucky;
 mod magic;
 mod manor;
 mod menu;
@@ -205,7 +206,7 @@ async fn handle(bot: Client, event: Event, state: State) {
         }
     }
     // 玩家打的字不算伺服器的回答，不然有人剛好打數字，會被當成領地的價錢
-    if let Event::Chat(c) = &event && !c.sender().is_some_and(|who| talk::real(&bot, &who)) { let l = c.message().to_string(); ticket::hear(&l); claim::hear(l); }
+    if let Event::Chat(c) = &event && !c.sender().is_some_and(|who| talk::real(&bot, &who)) { let l = c.message().to_string(); ticket::hear(&l); lucky::hear(&l); claim::hear(l); }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {

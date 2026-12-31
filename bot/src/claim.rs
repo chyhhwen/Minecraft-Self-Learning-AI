@@ -138,7 +138,7 @@ pub async fn aim(bot: &Client, a: &Area) -> Try {
     println!("  要選 {a:?}：座標{}，價錢{}", if described(&said, a) { "對" } else { "不對" }, if priced(&said, size(a)) { "對" } else { "不對" });
     Ok(())
 }
-/// 帝國只有一個領地，每一塊都是它底下的一個區域（2026-12-29 使用者要合併）。
+/// 帝國只有一個領地，每一塊都是它底下的一個區域。
 /// 伺服器一個人最多 10 個領地，舊家佔一個，一塊一個領地的話最後會差一個名額
 const MAIN: &str = "estate";
 /// 伺服器說區域加好了嗎

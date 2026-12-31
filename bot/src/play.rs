@@ -80,6 +80,18 @@ async fn levels(bot: &Client) -> act::Try {
     tokio::time::timeout(Duration::from_secs(90), async { crate::menu::read(bot).await?; crate::points::spend(bot).await?; Ok(()) }).await.unwrap_or_else(|_| Err("90 秒內沒點完".into()))
 }
 
+/// 背包太滿，先回家放東西再出門。回傳有沒有回到家
+async fn unload(bot: &Client, then: &str) -> act::Try<bool> {
+    println!("        背包只剩 {} 格，先回家放東西再{then}", act::room(bot)?);
+    if !crate::home::warp(bot).await? { return Ok(false); }
+    if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
+    // 真的發生過：留下兩把快壞的石鎬，新的收進箱子，出門就說鎬不夠，跑去釣魚
+    if let Err(e) = crate::manor::picks(bot).await { println!("        石鎬沒補好：{e}"); }
+    println!("        背包空出 {} 格", act::room(bot)?);
+    crate::home::leave(bot).await?;
+    Ok(true)
+}
+
 /// 玩完就離線
 pub async fn play(bot: Client, state: State) {
     let why = tokio::select! {
@@ -582,19 +594,38 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             all = crate::bag(bot)?;
             continue;
         }
+        // 身上有抽獎鑰匙，人在領地裡就去抽
+        if done && !weak && healthy && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::lucky::ready(bot)? {
+            println!("[{}] 第 {} 步  拿鑰匙去抽獎", online(&state.0.lock().unwrap()), step + 1);
+            state.0.lock().unwrap().doing = "抽獎".into();
+            mood::think(bot, "抽獎");
+            if let Err(e) = crate::lucky::draw(bot, &fence).await { println!("        抽獎：{e}"); }
+            (roamed, no, all) = (true, 0, crate::bag(bot)?);
+            continue;
+        }
         // 地面幾乎沒有普通怪，在家的時候隔一陣子就去地底狩獵點練等級。這是習慣，不用 AI 選
-        if done && !weak && healthy && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::magic::learned() && hunter.due(w.ticks) && land.as_ref().is_some_and(|l| l.holds(me)) {
+        if done && !weak && healthy && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::magic::learned() && hunter.due(w.ticks) && land.as_ref().is_some_and(|l| l.holds(me)) && crate::will::due("hunt") {
+            // 真的發生過：收完田 36 格全滿就去狩獵，打到的東西一樣都撿不起來
+            if w.ticks >= emptied && act::room(bot)? < SPACE && crate::hunt::able(bot).is_ok() {
+                emptied = w.ticks + HOUR / 6;
+                if unload(bot, "去狩獵").await? { (roamed, no, all) = (true, 0, crate::bag(bot)?); continue; }
+            }
             println!("[{}] 第 {} 步  地底狩獵  血 {:.1} 座標 {} {} {}", online(&state.0.lock().unwrap()), step + 1, bot.health()?, me.x, me.y, me.z);
             state.0.lock().unwrap().doing = "地底狩獵".into();
             mood::think(bot, "練等級");
             let went = crate::hunt::able(bot);
-            let could = went.is_ok();
+            let (could, before) = (went.is_ok(), crate::hunt::KILLED.load(Relaxed));
             let did = match went { Ok(()) => crate::hunt::trip(bot, &fence, crate::hunt::LONG).await, e => e };
             if let Err(e) = did { println!("        狩獵：{e}"); }
             // 挖到一半沒回到家的話，照平常在地底的規則處理
             let hp = bot.health()? / *crate::MOST.lock().unwrap();
             hunter.done(TICKS.load(Relaxed) - begin, could, hp);
-            if could { fought = true; back = TICKS.load(Relaxed) - begin; }
+            if could {
+                (fought, back) = (true, TICKS.load(Relaxed) - begin);
+                // 真的發生過：51 趟一共 185 分鐘，一隻都沒打到，還是每半小時就去一次
+                let won = crate::hunt::KILLED.load(Relaxed) > before;
+                println!("        {}，下次狩獵最快 {} 分鐘後", if won { "有打到" } else { "空手回來" }, crate::will::went("hunt", won));
+            }
             (roamed, job, no) = (true, None, 0);
             all = crate::bag(bot)?;
             continue;
@@ -709,16 +740,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         // 背包太滿就先回家放東西，不然挖沒幾格就滿了
                         if miner.unfit(bot, w.ticks)?.is_none() && w.ticks >= emptied && act::room(bot)? < SPACE {
                             (emptied, mason, packed) = (w.ticks + HOUR / 6, 0, true); // 出門以後接著挖
-                            println!("        背包只剩 {} 格，先回家放東西再去挖石頭", act::room(bot)?);
-                            if crate::home::warp(bot).await? {
-                                if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
-                                // 真的發生過：留下兩把快壞的石鎬，新的收進箱子，出門就說鎬不夠，跑去釣魚
-                                if let Err(e) = crate::manor::picks(bot).await { println!("        石鎬沒補好：{e}"); }
-                                println!("        背包空出 {} 格", act::room(bot)?);
-                                crate::home::leave(bot).await?;
-                                (roamed, no, all) = (true, 0, crate::bag(bot)?);
-                                continue;
-                            }
+                            if unload(bot, "去挖石頭").await? { (roamed, no, all) = (true, 0, crate::bag(bot)?); continue; }
                         }
                         if safe && miner.quarry(bot, what, n, w.ticks)? {
                             job = Some((DIG, QUARRY));

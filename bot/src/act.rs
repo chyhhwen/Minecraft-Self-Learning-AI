@@ -164,8 +164,8 @@ fn outfit(bot: &Client, more: Option<&ItemStack>) -> azalea::Result<(f64, f64, V
     let menu = bot.menu()?;
     let mut all: Vec<(ItemKind, Vec<Option<ItemStack>>)> = vec![];
     for (iron, ..) in GEAR {
-        let Some(now) = worn_at(iron).filter(|_| iron != ItemKind::Shield).and_then(|to| menu.slot(to)) else { continue };
-        let mut can = vec![Some(now.clone()).filter(|i| i.is_present())];
+        if iron == ItemKind::Shield || worn_at(iron).is_none() { continue; }
+        let mut can = vec![Some(on(bot, iron)?).filter(|i| i.is_present())];
         can.extend(menu.player_slots_range().filter_map(|n| menu.slot(n)).chain(more).filter(|i| worn_as(i, iron) && !(iron == ItemKind::IronHelmet && NOHAT.lock().unwrap().contains(&called(i)))).map(|i| Some(i.clone())));
         // 太多件的話，只比單件看起來最好的幾件，不然搭配太多算不完
         can[1..].sort_by(|a, b| b.as_ref().map_or(0., tough).total_cmp(&a.as_ref().map_or(0., tough)));
@@ -189,10 +189,9 @@ fn outfit(bot: &Client, more: Option<&ItemStack>) -> azalea::Result<(f64, f64, V
 }
 /// 只換這一件的話，會不會比現在穿的耐打
 fn beats(bot: &Client, iron: ItemKind, i: &ItemStack) -> azalea::Result<bool> {
-    let menu = bot.menu()?;
-    let worn = |k: ItemKind| worn_at(k).and_then(|to| menu.slot(to)).filter(|i| i.is_present());
-    if worn(iron).is_none() { return Ok(true); }
-    let of = |new: bool| GEAR.iter().map(|g| g.0).filter(|&k| k != ItemKind::Shield).filter_map(|k| if new && k == iron { Some(i) } else { worn(k) }).collect::<Vec<_>>();
+    let worn = GEAR.iter().map(|g| g.0).filter(|&k| k != ItemKind::Shield && worn_at(k).is_some()).map(|k| Ok((k, on(bot, k)?))).collect::<azalea::Result<Vec<_>>>()?;
+    if worn.iter().all(|w| w.0 != iron || w.1.is_empty()) { return Ok(true); }
+    let of = |new: bool| worn.iter().map(|w| if new && w.0 == iron { i } else { &w.1 }).filter(|i| i.is_present()).collect::<Vec<_>>();
     let body = crate::BODY.lock().unwrap().clone();
     let off = of(false);
     Ok(suited(&body, &off, &of(true)) > suited(&body, &off, &off) * BETTER)
@@ -228,7 +227,7 @@ pub fn spares(bot: &Client) -> azalea::Result<Vec<usize>> {
     let menu = bot.menu()?;
     let bag = || menu.player_slots_range().filter_map(|n| menu.slot(n).filter(|i| i.is_present()).map(|i| (n, i)));
     let mut out = extra_arms(&bag().filter(|a| arm(a.1)).map(|(n, i)| (n, power(i), i.kind().to_str().ends_with("_axe"))).collect::<Vec<_>>());
-    out.extend(bag().filter(|(_, i)| GEAR.iter().any(|&(iron, ..)| iron != ItemKind::Shield && worn_as(i, iron) && worn_at(iron).and_then(|to| menu.slot(to)).is_some_and(|now| now.is_present()))).map(|a| a.0));
+    out.extend(bag().filter(|(_, i)| GEAR.iter().any(|&(iron, ..)| iron != ItemKind::Shield && worn_as(i, iron) && on(bot, iron).is_ok_and(|now| now.is_present()))).map(|a| a.0));
     Ok(out)
 }
 /// 伺服器的裝備裡，比身上穿的還好，或排得進最強兩把武器的：不能收進箱子。boxed 是它現在在箱子裡，一樣強就不用換
@@ -274,7 +273,7 @@ pub async fn parry(bot: &Client, at: BlockPos) -> Try<u32> {
     did
 }
 /// 把背包第 slot 格拿到手上
-fn grab(bot: &Client, slot: usize, hotbar: usize) -> Try {
+pub fn grab(bot: &Client, slot: usize, hotbar: usize) -> Try {
     if slot >= hotbar { bot.set_selected_hotbar_slot((slot - hotbar) as u8); }
     else { bot.open_inventory()?.hotbar_swap(slot, bot.selected_hotbar_slot()?); }
     Ok(())
@@ -362,6 +361,11 @@ fn worn_at(what: ItemKind) -> Option<usize> {
     })
 }
 
+/// 現在穿著的這件，沒穿就是空的。開著箱子的時候，Client::menu 前幾格是箱子的東西，所以一定要看背包畫面。
+/// 真的發生過：把箱子裡的當成身上穿的，同一頂頭盔每次回家都拿出來又收回去
+fn on(bot: &Client, what: ItemKind) -> azalea::Result<ItemStack> {
+    bot.query_self::<&azalea::entity::inventory::Inventory, _>(|i| worn_at(what).and_then(|n| i.inventory_menu.slot(n)).cloned().unwrap_or(ItemStack::Empty))
+}
 /// 打架要的都齊了：劍、盾牌和四件護甲。水桶不算，少一個水桶不用躲怪物
 pub fn armored(bot: &Client) -> azalea::Result<bool> { Ok(lacks(bot)?.iter().all(|l| l.0 == ItemKind::Bucket)) }
 /// 用最好的武器，一秒大約打多少。邊退邊打的時候跳砍比較少，就不多算
@@ -375,7 +379,7 @@ fn absent(bot: &Client) -> azalea::Result<Vec<(ItemKind, ItemKind, u32)>> {
     let has = |&(iron, gem, _): &(ItemKind, ItemKind, u32)| {
         // 商店買的或撿到的，不比鐵的差就不用再做
         let good = |i: &ItemStack| i.is_present() && (i.kind() == iron || i.kind() == gem || iron == ItemKind::IronSword && arm(i) && power(i) >= power(&iron));
-        menu.slots()[menu.player_slots_range()].iter().any(good) || worn_at(iron).is_some_and(|s| menu.slot(s).is_some_and(|i| good(i) || worn_as(i, iron) && !beats(bot, iron, &ItemStack::from(iron)).unwrap_or(true)))
+        menu.slots()[menu.player_slots_range()].iter().any(good) || on(bot, iron).is_ok_and(|i| good(&i) || worn_as(&i, iron) && !beats(bot, iron, &ItemStack::from(iron)).unwrap_or(true))
     };
     Ok(GEAR.into_iter().filter(|g| !has(g)).collect())
 }
@@ -524,7 +528,7 @@ async fn put_on(bot: &Client, me: BlockPos, all: Vec<(ItemKind, ItemStack)>) -> 
 }
 
 /// 身上穿著金的
-pub fn gilded(bot: &Client) -> azalea::Result<bool> { let m = bot.menu()?; Ok(Player::ARMOR_SLOTS.into_iter().any(|n| m.slot(n).is_some_and(|i| i.kind().to_str().contains("golden_")))) }
+pub fn gilded(bot: &Client) -> azalea::Result<bool> { Ok(GEAR.iter().filter(|g| g.0 != ItemKind::Shield).any(|g| on(bot, g.0).is_ok_and(|i| i.kind().to_str().contains("golden_")))) }
 /// 把背包裡的這件護甲穿上，換下來的放回背包。不管好不好
 pub async fn don(bot: &Client, what: ItemKind) -> Try {
     let iron = GEAR.iter().map(|g| g.0).find(|&g| same_place(what, g)).ok_or("那不是護甲")?;
@@ -1345,7 +1349,7 @@ fn sweeps(bot: &Client) -> azalea::Result<bool> {
 async fn bout(bot: &Client, at: BlockPos, up: &mut bool) -> Try<u32> {
     let ready = wield(bot)?;
     let wait = if ready { 0 } else { 13 }; // 剛換成劍，伺服器會重新算冷卻，太早打沒力
-    let shield = bot.menu()?.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.kind() == ItemKind::Shield);
+    let shield = on(bot, ItemKind::Shield)?.kind() == ItemKind::Shield;
     let (mut hits, mut calm) = (0, 0);
     let mut leapt = false; // 這一下已經跳過了
     let mut last: Option<(EntityRef, f32, bool)> = None; // 剛打的那隻、打之前的血、是不是跳砍

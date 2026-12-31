@@ -60,6 +60,8 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // 前面的指令被說沒有權限的話，開工單請管理員開放
         if what == "ticket:test" { crate::ticket::test(bot).await?; continue; }
         if what == "ticket" { crate::ticket::file(bot).await; continue; }
+        // 走到抽獎箱前面點一下，看伺服器怎麼說。身上有鑰匙就真的抽
+        if what == "crate" { crate::lucky::probe(bot, &crate::see::Fence { farms: crate::farm::load(), ..Default::default() }).await?; continue; }
         if what == "estate" { crate::build::choose(bot).await?; continue; }
         if let Some((cmd, arg)) = what.split_once(':') {
             use azalea::registry::builtin::{BlockKind, ItemKind};

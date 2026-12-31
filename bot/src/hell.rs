@@ -38,6 +38,8 @@ pub async fn redeem(bot: &Client) -> Try {
 pub fn owed() -> bool { !stashed(&std::fs::read_to_string(STASH).unwrap_or_default()).is_empty() }
 /// 死在地獄很難撿回來，這些先放在家裡
 const DEAR: [ItemKind; 8] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe, ItemKind::DiamondSword, ItemKind::NetheriteSword, ItemKind::NetheriteIngot, ItemKind::Mace];
+/// 出發前要做工具，背包至少空這麼多格
+const ROOM: usize = 10;
 /// 怪物來到幾格內就不看了
 const NEAR: f64 = 12.;
 
@@ -54,6 +56,8 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     // 真的發生過：從墓碑拿回來的護甲和盾牌還在背包裡，沒穿就收進箱子，盾牌不在手上就去不成
     act::wear(bot, see::block_at(bot.position()?)).await?;
     let all = build::boxes(bot)?.ok_or("沒有箱子可以放捨不得的東西")?;
+    // 真的發生過：背包滿的，石鎬做好了放不進來，到要出發才說不夠
+    if act::room(bot)? < ROOM { boxes::lighten(bot, &all).await?; }
     // 石鎬不夠就先做滿。真的發生過：箱子裡沒有石鎬，以為會自己做，結果第一趟只帶了 3 把，後來剩 1 把就去不成
     if find.is_some_and(|f| f.0 != Goal::Gate) && let Err(e) = crate::manor::craft(bot, &[("stone_pickaxe".to_string(), blaze::PICKS), ("stick".to_string(), crate::trek::STICKS), ("crafting_table".to_string(), 1)].into()).await { println!("        石鎬沒做成：{e}"); }
     // 穿一件金的，豬布林就不會打人。放在記清單以前，換下來的靴子才會收進箱子

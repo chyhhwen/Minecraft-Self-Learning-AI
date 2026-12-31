@@ -26,7 +26,7 @@ pub fn plugin(app: &mut App) {
 }
 
 /// 每個 tick 在移動之前：該趴平游就設成衝刺，照看的方向上浮或下潛
-fn paddle(mut on: Local<HashSet<Entity>>, mut all: Query<(Entity, &ClientMovementState, &Position, &LookDirection, &WorldHolder, &mut Physics, &mut Sprinting), With<LocalEntity>>) {
+pub fn paddle(mut on: Local<HashSet<Entity>>, mut all: Query<(Entity, &ClientMovementState, &Position, &LookDirection, &WorldHolder, &mut Physics, &mut Sprinting), With<LocalEntity>>) {
     for (me, keys, pos, look, world, mut body, mut sprint) in &mut all {
         if !(keys.trying_to_sprint && keys.move_direction == WalkDirection::Forward && body.is_in_water()) { on.remove(&me); continue; }
         let world = world.shared.read();
