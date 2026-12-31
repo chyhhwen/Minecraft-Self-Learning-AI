@@ -33,6 +33,10 @@ const CLOSED: i32 = 16;
 const WELLS: u32 = 3;
 /// 做一個麵包要幾個小麥
 const BREAD: i32 = 3;
+/// 乾草塊存到幾塊，大田就先不收，留時間蓋帝國。賣掉一些就會再收
+const PILE: i32 = 1024;
+/// 小麥剩不到幾個，存再多乾草塊也要收，麵包和動物要吃
+const FLOUR: i32 = 64;
 /// 種得了的：拿什麼種、長在田裡叫什麼、收到什麼
 const KINDS: [(ItemKind, BlockKind, ItemKind); 3] = [(ItemKind::WheatSeeds, BlockKind::Wheat, ItemKind::Wheat), (ItemKind::Carrot, BlockKind::Carrots, ItemKind::Carrot), (ItemKind::Potato, BlockKind::Potatoes, ItemKind::Potato)];
 /// 胡蘿蔔和馬鈴薯留幾個當種的，多的才燒來吃和賣
@@ -464,6 +468,8 @@ fn stroll(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
 fn unpaved(at: impl Fn(BlockPos) -> Option<BlockState>, water: BlockPos) -> Vec<BlockPos> {
     big(water).iter().flat_map(|f| f.plots()).map(|p| p.down(1)).filter(|&p| !at(p).is_some_and(|s| tillable(s) || BlockKind::from(s) == BlockKind::Farmland)).collect()
 }
+/// 乾草塊存夠了，小麥也還夠吃
+fn piled(hay: i32, wheat: i32) -> bool { hay >= PILE && wheat >= FLOUR }
 /// 大田還有什麼要做：熟了幾株、幾格空著可以翻土或種、一共幾株
 struct Chores { ripe: usize, gaps: usize, grown: usize }
 fn chores(bot: &Client, water: BlockPos, can: bool) -> azalea::Result<Chores> {
@@ -482,9 +488,17 @@ fn chores(bot: &Client, water: BlockPos, can: bool) -> azalea::Result<Chores> {
 /// 大田的木框和土鋪好了，就倒水、翻土、種下去；熟了就收。以前開的小田被大田蓋掉的就不再記。最多做 secs 秒
 pub async fn plough(bot: &Client, secs: u64) -> Try {
     let begin = std::time::Instant::now();
+    let have = |k: ItemKind| act::count(bot, &k.into()).map(|n| n + crate::boxes::holds(&crate::boxes::name(k)));
+    let (hay, seeds) = (have(ItemKind::HayBlock)?, act::count(bot, &ItemKind::WheatSeeds.into())?);
+    let full = piled(hay, have(ItemKind::Wheat)?);
     for water in build::fields() {
         let left = secs.saturating_sub(begin.elapsed().as_secs());
         if left == 0 { return Ok(()); }
+        // 真的發生過：商店整天不收乾草塊，她還是一直收，三分之一的時間都在田裡，一千多塊堆著。種滿了就先放著
+        if full && let Ok(c) = chores(bot, water, seeds > 0) && c.grown > 0 && c.gaps == 0 {
+            if c.ripe > 0 { println!("        大田 {} {} 熟了 {} 株，乾草塊已經存了 {hay} 塊，先不收", water.x, water.z, c.ripe); }
+            continue;
+        }
         if let Err(e) = sow(bot, water, left).await { println!("        大田 {} {}：{e}", water.x, water.z); }
     }
     // 噴水池蓋好了就倒水
@@ -542,6 +556,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
         for i in 0..4 {
             if begin.elapsed().as_secs() >= secs { println!("        時間到，大田剩下的下次再弄"); break; }
             let c = STANDS[(first + i) % 4];
+            crate::mood::topic("收成大田", 0);
             // 這一角負責的格子，中間那排兩邊都算
             let mine: Vec<BlockPos> = cells.iter().copied().filter(|p| { let d = *p - water; d.x * c.0.signum() >= 0 && d.z * c.1.signum() >= 0 }).collect();
             if !mine.iter().any(|&p| due(bot, p).unwrap_or(false)) { continue; }
@@ -810,6 +825,11 @@ mod tests {
     }
     const ME: BlockPos = BlockPos { x: 0, y: 0, z: 0 };
 
+    /// 乾草塊存夠了就先不收，小麥快吃完了還是要收
+    #[test]
+    fn rests_the_big_fields_when_hay_piles_up() {
+        assert_eq!((piled(PILE, FLOUR), piled(PILE - 1, 256), piled(1190, FLOUR - 1)), (true, false, false));
+    }
     /// 四周的小麥不管多高，站在中間每一株都收得到；空的站在中間或走到那格上面，都種得到
     #[test]
     fn reaches_every_plot_from_the_middle() {

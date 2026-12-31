@@ -183,6 +183,8 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
                 let me = see::block_at(bot.position()?);
                 let stuck = { let world = bot.world()?; let world = world.read(); pit(|p| world.get_block_state(p), me) };
                 if stuck { for _ in 0..2 { let _ = act::up(bot).await; } }
+                // 不是坑，就是被水或別人的地圍住，回家從別邊出去
+                else if e.to_string() == crate::go::BOXED && warp(bot).await.unwrap_or(false) { println!("        換個方向重新出門"); leave(bot).await?; }
             }
             continue;
         };

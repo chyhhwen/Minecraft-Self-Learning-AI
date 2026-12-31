@@ -75,6 +75,14 @@ pub const SPOTTED: &str = "看到怪物，先停";
 pub async fn detour(bot: &Client, fence: &Fence, turn: f64, far: f64) -> act::Try { stray(bot, fence, turn, far, 0.).await }
 /// 同上，但是看得到 alert 格內有普通怪物也先停下來，換成用魔法打
 pub async fn patrol(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> act::Try { stray(bot, fence, turn, far, alert).await }
+/// 要試的方向和距離：先八個方向都走 far 格，都不通才試一半遠和 12 格。
+/// 真的發生過：在河邊的轉角，40 格外八個方向都是水或別人的地，近一點其實有路
+fn tries(turn: f64, far: f64) -> Vec<(f64, f64)> {
+    let mut all = vec![far];
+    all.extend([far / 2., 12.].into_iter().filter(|&d| d >= 12. && d < far));
+    all.dedup();
+    all.into_iter().flat_map(|d| (0..8).map(move |n| (turn + n as f64 * 45., d))).collect()
+}
 async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> act::Try {
     let me = see::block_at(bot.position()?);
     let doors = ways();
@@ -84,8 +92,8 @@ async fn stray(bot: &Client, fence: &Fence, turn: f64, far: f64, alert: f64) -> 
         doors.iter().find_map(|doors| {
             let doors = floored(|p| world.get_block_state(p), doors);
             let get = |p| if fence.out(p) || fence.crop(p, me) { Some(BlockKind::Cactus.into()) } else { ajar(world.get_block_state(p), p, &doors) };
-            (0..8).find_map(|n| {
-                let mid = leg(me, me + BlockPos::new(100, 0, 0), turn + n as f64 * 45., far);
+            tries(turn, far).into_iter().find_map(|(turn, far)| {
+                let mid = leg(me, me + BlockPos::new(100, 0, 0), turn, far);
                 plan(get, me + BlockPos::new(1000, 0, 1000), me, mid, |p| (p.x - mid.x).abs().max((p.z - mid.z).abs()) <= 3)
             })
         }).ok_or(BOXED)?
@@ -568,6 +576,14 @@ mod tests {
         assert_eq!(leg(at(0, 70, 0), at(0, 64, 300), 90., LEG), at(-32, 70, 0));
     }
 
+    /// 遠的八個方向都不通才試近的，不會比原本更遠
+    #[test]
+    fn tries_a_shorter_way_before_giving_up() {
+        let far = |d: f64| { let mut all: Vec<f64> = tries(30., d).iter().map(|a| a.1).collect(); all.dedup(); all };
+        assert_eq!((far(40.), far(24.), far(12.), far(4.)), (vec![40., 20., 12.], vec![24., 12.], vec![12.], vec![4.]));
+        assert_eq!(tries(30., 40.)[..2], [(30., 40.), (75., 40.)]);
+        assert_eq!(tries(30., 40.).len(), 24);
+    }
     /// 隧道裡怪物在西邊：往東挖，不會往牠那邊走，也不會挖別人家旁邊
     #[test]
     fn burrows_away_from_the_foe() {

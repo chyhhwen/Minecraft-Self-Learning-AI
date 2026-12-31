@@ -104,7 +104,7 @@ pub async fn settle(bot: &Client) -> Try {
     // 有要剪的東西才做剪刀，鐵的裝備都齊了才用鐵錠
     if crate::forage::sheary(&lack) && act::lacks(bot)?.is_empty() && let Err(e) = craft(bot, &[("shears".to_string(), 1)].into()).await { println!("        剪刀沒做成：{e}"); }
     // 要去挖蓋東西的石頭，鎬要帶夠
-    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some() || act::count(bot, &ItemKind::StonePickaxe.into())? == 0) && let Err(e) = craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32), ("stick".to_string(), 16), ("crafting_table".to_string(), 1)].into()).await { println!("        石鎬沒帶夠：{e}"); }
+    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some() || act::count(bot, &ItemKind::StonePickaxe.into())? == 0) && let Err(e) = kit(bot).await { println!("        石鎬沒帶夠：{e}"); }
     if let Some(table) = build::table() {
         go_to(bot, table).await?;
         if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {
@@ -266,6 +266,12 @@ pub async fn picks(bot: &Client) -> Try {
     }
     if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? == 0 { return Err("沒有石鎬".into()); }
     Ok(())
+}
+/// 下礦帶的：石鎬，還有挖斷了當場再做要的木棒和工作台。
+/// 真的發生過：清背包把原木都放了，也沒帶工作台，鎬用完就爬出來找樹，一塊要的石頭都沒挖到
+pub async fn kit(bot: &Client) -> Try {
+    craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32), ("stick".to_string(), 16), ("crafting_table".to_string(), 1)].into()).await?;
+    picks(bot).await
 }
 /// 填洞的時候，箱子裡留幾個鵝卵石蓋房子和做石鎬
 const KEPT: i32 = 256;

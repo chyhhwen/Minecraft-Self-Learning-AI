@@ -237,7 +237,7 @@ pub fn lasts(bot: &Client, k: ItemKind) -> azalea::Result<u32> { let menu = bot.
 pub fn total(bot: &Client, kinds: &[ItemKind]) -> azalea::Result<u32> { let menu = bot.menu()?; Ok(sum(&menu.slots()[menu.player_slots_range()], kinds)) }
 fn sum(all: &[ItemStack], kinds: &[ItemKind]) -> u32 { all.iter().filter(|i| kinds.contains(&i.kind())).map(uses).sum() }
 /// 一個工具還能用幾次
-fn uses(i: &ItemStack) -> u32 {
+pub fn uses(i: &ItemStack) -> u32 {
     let most = i.get_component::<MaxDamage>().map_or(0, |d| d.amount);
     (most - i.get_component::<Damage>().map_or(0, |d| d.amount)).max(0) as u32
 }

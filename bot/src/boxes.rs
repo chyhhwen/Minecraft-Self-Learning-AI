@@ -238,10 +238,14 @@ pub async fn stow(bot: &Client, all: &[Option<BlockPos>], what: &[ItemKind]) -> 
     let extra = { let menu = bot.menu()?; let first = menu.player_slots_range(); first.filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && what.contains(&s.kind()))).collect::<Vec<_>>() };
     put(bot, all, |_| usize::MAX, &extra).await
 }
-/// bag 是背包每一格：第幾格、是什麼、平常收不收（好裝備和抽獎鑰匙不收）。回傳哪幾格要放進箱子
-fn extras(bag: &[(usize, ItemKind, bool)], keep: impl Fn(ItemKind) -> usize, extra: &[usize]) -> Vec<(usize, ItemKind)> {
+/// bag 是背包每一格：第幾格、是什麼、值多少（幾個加還能用幾次）、平常收不收（好裝備和抽獎鑰匙不收）。
+/// 回傳哪幾格要放進箱子，每種留最值錢的那幾格。
+/// 真的發生過：鵝卵石 64 和 47 個各一格，留下 47 的，補牆要 48 塊，清完背包就說不夠，沒去狩獵
+fn extras(bag: &[(usize, ItemKind, i32, bool)], keep: impl Fn(ItemKind) -> usize, extra: &[usize]) -> Vec<(usize, ItemKind)> {
     let mut seen = std::collections::HashMap::<ItemKind, usize>::new();
-    bag.iter().filter(|&&(i, k, dear)| {
+    let mut bag = bag.to_vec();
+    bag.sort_by_key(|a| std::cmp::Reverse(a.2));
+    bag.iter().filter(|&&(i, k, _, dear)| {
         if extra.contains(&i) { return true; }
         if dear { return false; }
         let n = seen.entry(k).or_default();
@@ -254,7 +258,7 @@ async fn put(bot: &Client, all: &[Option<BlockPos>], keep: impl Fn(ItemKind) -> 
     let menu = bot.menu()?;
     let first = *menu.player_slots_range().start();
     let mut bag = vec![];
-    for i in menu.player_slots_range() { if let Some(s) = menu.slot(i).filter(|s| s.is_present()) { bag.push((i, s.kind(), act::prized(bot, s, false)? || crate::lucky::needed(bot, s)?)); } }
+    for i in menu.player_slots_range() { if let Some(s) = menu.slot(i).filter(|s| s.is_present()) { bag.push((i, s.kind(), s.count() + see::uses(s) as i32, act::prized(bot, s, false)? || crate::lucky::needed(bot, s)?)); } }
     let spare: Vec<(usize, usize)> = extras(&bag, keep, extra).into_iter().map(|(i, k)| (i - first, sort(k))).collect();
     // 要換掉的舊箱子最後才放，不然永遠搬不空
     let old: Vec<usize> = build::relics(bot)?.into_iter().map(|a| a.0).collect();
@@ -387,11 +391,20 @@ mod tests {
     #[test]
     fn stores_special_gear_only_when_told_to() {
         use ItemKind::*;
-        let bag = [(9, Mace, true), (10, DiamondAxe, true), (11, IronSword, false), (12, Bread, false), (13, Bread, false), (14, Diamond, false)];
+        let bag = [(9, Mace, 1, true), (10, DiamondAxe, 1, true), (11, IronSword, 1, false), (12, Bread, 1, false), (13, Bread, 1, false), (14, Diamond, 1, false)];
         assert_eq!(extras(&bag, |_| 0, &[]), [(11, IronSword), (12, Bread), (13, Bread), (14, Diamond)], "全部收，好裝備不算");
         assert_eq!(extras(&bag, |k| if k == Bread { 1 } else { 9 }, &[]), [(13, Bread)]);
         assert_eq!(extras(&bag, |_| usize::MAX, &[9, 10, 14]), [(9, Mace), (10, DiamondAxe), (14, Diamond)], "指定的一定收");
         assert_eq!(extras(&bag, |_| 0, &[12]).iter().filter(|a| a.1 == Bread).count(), 2);
+    }
+    /// 2026-12-31 她真的背包：鵝卵石留 64 個的那格，石鎬留最新的兩把
+    #[test]
+    fn keeps_the_fullest_stack_and_the_newest_pick() {
+        use ItemKind::*;
+        let bag = [(9, Cobblestone, 47, false), (10, StonePickaxe, 9, false), (11, Cobblestone, 64, false), (12, StonePickaxe, 132, false), (13, StonePickaxe, 61, false)];
+        let mut put = extras(&bag, needed, &[]);
+        put.sort_by_key(|a| a.0);
+        assert_eq!(put, [(9, Cobblestone), (10, StonePickaxe)]);
     }
     #[test]
     fn sorts_things() {

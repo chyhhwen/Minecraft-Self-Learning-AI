@@ -517,9 +517,10 @@ fn yard(t: &Taste, b: &mut Build) {
     connect(b, rim(x, z, w, d).filter(|&(a, c)| c != z || (a - open).abs() > 1).map(|(a, c)| (a, 0, c)).collect(), "oak_fence", false);
     for a in [x + 2, x + 6, x + 10] { for (h, what) in ["oak_fence east=false,north=false,south=false,waterlogged=false,west=false", "hay_block axis=y", "carved_pumpkin facing=north"].into_iter().enumerate() { set(b, (a, h as i32, z + 5), what); } }
 }
-/// 一面城牆：外面高、裡面是走道，走道底下用拱柱撐。兩頭留給角樓
+/// 一面城牆：外面高、裡面是走道，走道底下用拱柱撐。兩頭留給角樓，南邊中間留給城門。
+/// 不留的話，角樓比城門先蓋好，她會把自己關在裡面
 fn wall(b: &mut Build, side: i32) {
-    for n in 11..LAND - 11 {
+    for n in (11..LAND - 11).filter(|n| side != 2 || (n - AXIS).abs() > 8) {
         let mut put = |deep: i32, h: i32, what: &str| {
             let (near, far) = (3 + deep, LAND - 4 - deep);
             set(b, match side { 0 => (n, h, near), 1 => (far, h, n), 2 => (n, h, far), _ => (near, h, n) }, what);

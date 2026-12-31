@@ -86,7 +86,7 @@ async fn unload(bot: &Client, then: &str) -> act::Try<bool> {
     if !crate::home::warp(bot).await? { return Ok(false); }
     if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
     // 真的發生過：留下兩把快壞的石鎬，新的收進箱子，出門就說鎬不夠，跑去釣魚
-    if let Err(e) = crate::manor::picks(bot).await { println!("        石鎬沒補好：{e}"); }
+    if let Err(e) = crate::manor::kit(bot).await { println!("        石鎬沒補好：{e}"); }
     println!("        背包空出 {} 格", act::room(bot)?);
     crate::home::leave(bot).await?;
     Ok(true)
@@ -176,6 +176,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut spun: Vec<BlockPos> = vec![]; // 在哪些地方打轉過
     let mut limp = 0; // 到第幾 tick 以前先不要再試血少傳送回家
     let mut pent = 0; // 到第幾步以前先不要再試著從外圍的門出去
+    let mut plead = 0; // 到第幾步以前先不要再試著從怪物旁邊傳送回家
     let mut torch = 0; // 到第幾步以前先不要再試著插火把
     let (mut thrown, mut tidied) = (BTreeSet::new(), 0); // 自己丟過哪些東西，和到第幾步以前先不要再丟
     let mut judged = false; // 滿 1 小時記過成績了沒
@@ -584,11 +585,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             if crate::reclaim::sweep(bot, &fence, reach, w.inv[ORE] > 0 || raw > 0).await? { state.0.lock().unwrap().doing = "回收工作台和熔爐".into(); (roamed, no) = (true, 0); all = crate::bag(bot)?; continue; }
         }
         // 沒急事的時候，隔一陣子專程去收地面上以前留下的，收幾個就回家
-        if done && !weak && healthy && w.ticks >= tidying && bench.is_none() && job.is_none() && w.mouth.is_none() && w.foes.is_empty() && aim.is_none() && float.is_none() && !act::full(bot)? && act::menace(bot, act::WARY)?.is_empty() && crate::reclaim::waiting(me) {
+        if done && !weak && healthy && w.ticks >= tidying && bench.is_none() && job.is_none() && w.mouth.is_none() && w.foes.is_empty() && aim.is_none() && float.is_none() && !act::full(bot)? && act::menace(bot, act::WARY)?.is_empty() && crate::will::due("reclaim") && crate::reclaim::waiting(me) {
             println!("[{}] 第 {} 步  專程去收以前留下的工作台和熔爐", online(&state.0.lock().unwrap()), step + 1);
             state.0.lock().unwrap().doing = "回收工作台和熔爐".into();
             mood::think(bot, "回收工作台和熔爐");
-            match crate::reclaim::errand(bot, &fence).await { Ok(n) => println!("        這趟少了 {n} 個"), Err(e) => println!("        回收：{e}") }
+            // 真的發生過：剩下的都埋在地底，一天去了 28 趟、花 16 分鐘，一個都沒收到。空手就隔久一點再去
+            let got = crate::reclaim::errand(bot, &fence).await.unwrap_or_else(|e| { println!("        回收：{e}"); 0 });
+            println!("        這趟少了 {got} 個，下次最快 {} 分鐘後", crate::will::went("reclaim", got > 0));
             let now = TICKS.load(Relaxed) - begin;
             (tidying, back, roamed, no) = (now + crate::reclaim::EVERY, now, true, 0);
             all = crate::bag(bot)?;
@@ -771,6 +774,16 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 if t == task::AFTER { miner.quit(w.ticks); (back, job) = (w.ticks, None); }
                 // 真的發生過：在水裡選了回家，水裡不能回家，卻跳過上岸又馬上再選，選了 473 次，淹死了。
                 // 現在回不去就照常往下走，先上岸、逃跑或打怪
+                // 旁邊有怪物也試試傳送，沒在戰鬥就傳得走。
+                // 真的發生過：躲在兩格深的洞裡，怪物在 3 格外看不到，站著等了 10 分鐘
+                if t == task::AFTER && float.is_none() && !calm && step >= plead {
+                    plead = step + 8;
+                    if crate::go::retreat(bot).await? {
+                        println!("        怪物還在旁邊，先傳送回家，血 {:.1}", bot.health()?);
+                        (roamed, no) = (true, 0);
+                        continue;
+                    }
+                }
                 if t == task::AFTER && stuck_out(float.is_some(), calm) { (t, 0, (WAIT, true)) }
                 else if t >= task::AFTER {
                     if t > task::AFTER { job = Some((t, task::limit(t))); }

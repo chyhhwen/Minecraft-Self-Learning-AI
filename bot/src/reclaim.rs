@@ -9,8 +9,8 @@ use std::{sync::Mutex, time::{Duration, Instant}};
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/placed.txt");
 /// 沒有要做別的事的時候，離這麼近就順路去收
 pub const DETOUR: i32 = 16;
-/// 這個高度以上算地面。更深的不專程去收，工作台和熔爐很便宜，不值得冒險
-const SHALLOW: i32 = 50;
+/// 這個高度以上算地面（帝國的地面是 63）。更深的都封在隧道裡，走不到，也很便宜，不專程去收
+const SHALLOW: i32 = 60;
 /// 專程去收的，離家最遠幾格、一趟最多幾個、最多花多久
 const FAR: i32 = 100;
 const BATCH: usize = 4;

@@ -86,9 +86,12 @@ impl Trip {
         // 找好的路走完才找下一條。每走一段就重找的話，繞路繞到一半又會繞回來，模擬裡 96 趟有 15 趟這樣打轉到時間到
         let (from, rest) = std::mem::replace(&mut self.rest, (me, vec![]));
         let known = self.pool.is_some();
-        // 隧道牆上露出來的青金石、鑽石和金礦先挖，再往前；缺錢的話花崗岩和閃長岩也挖。同一格只去一次
+        // 這趟要到哪一層
+        let deep = self.rock.and_then(|r| LAYERS.iter().find(|l| l.0 == r)).map(|l| l.1);
+        // 隧道牆上露出來的青金石、鑽石和金礦先挖，再往前；缺錢的話花崗岩和閃長岩也挖，到了要去的那一層才挖。同一格只去一次。
+        // 真的發生過：去挖深板岩，路上看到能賣的石頭就一直挖，八趟都在 y 50 上下把鎬用完，一塊深板岩都沒帶回來
         if self.rock.is_some() {
-            let vein = vein(at, me, &self.dug, &self.went, self.coins);
+            let vein = vein(at, me, &self.dug, &self.went, self.coins && deep.is_none_or(|d| me.y <= d + LEG));
             if let Some((q, path)) = vein.into_iter().take(8).find_map(|q| Some((q, seek(q, WIDE, &|p| p == q || p.up(1) == q)?))) { self.went.insert(q); return Next::Go(path); }
         }
         if self.pool.is_none() && self.rock.is_none() { self.pool = hear(at, me, &self.bad).map(|a| a.0); }
@@ -109,7 +112,7 @@ impl Trip {
             self.skip();
         }
         // 先到那一層的高度，再往前挖
-        let deep = self.rock.and_then(|r| LAYERS.iter().find(|l| l.0 == r)).map_or(self.pool.map_or(LEVEL, |p| p.y + 1), |l| l.1);
+        let deep = deep.unwrap_or(self.pool.map_or(LEVEL, |p| p.y + 1));
         if me.y > deep {
             let to = (me.y - LEG).max(deep);
             if let Some(path) = seek(me.down(LEG), WIDE, &|p| p.y <= to) { return Next::Go(path); }
@@ -535,6 +538,15 @@ mod tests {
         let (poor, rich) = (go(true), go(false));
         println!("一團 {all} 個，缺錢挖了 {}，不缺挖了 {}，{} 分鐘", poor.sold, rich.sold, poor.ticks / 1200);
         assert!(poor.got >= 256 && poor.sold >= 50 && poor.sold > rich.sold * 3, "{poor:?} {rich:?}");
+    }
+    /// 專程去挖深板岩：路上整層都是花崗岩也不停下來，先到深板岩那層。還在存錢也一樣
+    #[test]
+    fn passes_the_granite_on_the_way_to_the_deepslate() {
+        let world = |p: BlockPos| if (40..60).contains(&p.y) && (p.x + p.z) % 2 == 0 { Some(BlockKind::Granite.into()) } else { plain(p) };
+        let top = BlockPos::new(30, 64, 30);
+        let all = act::tests::share(4, |way| haul(&world, top, Trip { coins: true, ..Trip::quarry(0, top, way, ItemKind::CobbledDeepslate) }, 256));
+        for t in &all { println!("深板岩 {}、花崗岩 {}，挖 {} 塊、{} 分鐘，{}", t.got, t.sold, t.stone, t.ticks / 1200, t.end); }
+        assert!(all.iter().all(|t| t.got >= 256 && t.sold < 60 && t.stone < 700), "{all:?}");
     }
     /// 直直往東的路旁邊就是一條長長的洞穴：繞開一格挖，不把牆挖破
     #[test]

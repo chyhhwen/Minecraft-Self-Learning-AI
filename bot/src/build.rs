@@ -2327,6 +2327,27 @@ mod tests {
         let shut = |me| shut_in(|p| chunks.get_block_state(p), &[(p(2, 4), Some(p(2, 5)))], me);
         assert_eq!((shut(p(1, 2)), shut(p(2, 6)), shut(p(40, 40))), (Some(p(2, 5)), None, None));
     }
+    /// 城牆、角樓、城門不管先蓋好哪幾樣，從家門口都走得到帝國外面
+    #[test]
+    fn never_walls_itself_in() {
+        let castle = [Part::WallNorth, Part::WallEast, Part::WallSouth, Part::WallWest, Part::Towers, Part::Gate];
+        let before: Vec<Part> = PARTS.into_iter().filter(|p| p.era() < 2 && *p != Part::Fence).collect();
+        let shut = act::tests::share(1 << castle.len(), |mask| {
+            let some: Vec<Part> = castle.into_iter().enumerate().filter(|(n, _)| mask >> n & 1 == 1).map(|a| a.1).collect();
+            let plan = estate::design(&Taste::new(2, true), &[before.clone(), some.clone()].concat());
+            let at = |p: BlockPos| match plan.get(&(p.x, p.y, p.z)) {
+                Some(w) if kind(w).ends_with("_door") || kind(w).ends_with("_gate") => Some(BlockState::AIR),
+                Some(w) => estate::state(w),
+                None => Some(if p.y < 0 { BlockKind::Stone } else { BlockKind::Air }.into()),
+            };
+            let (x, _, z) = estate::entry(&Taste::new(2, true));
+            let seen = flood(at, BlockPos::new(x, 0, z + 2), |p| (-2..estate::LAND + 2).contains(&p.x) && (-2..estate::LAND + 2).contains(&p.z) && (0..3).contains(&p.y));
+            let out = seen.keys().any(|p| p.x < 0 || p.z < 0 || p.x >= estate::LAND || p.z >= estate::LAND);
+            (!out).then(|| some.iter().map(|p| p.name()).collect::<Vec<_>>().join("、"))
+        });
+        let shut: Vec<String> = shut.into_iter().flatten().collect();
+        assert!(shut.is_empty(), "這樣蓋會走不出去：{shut:?}");
+    }
     /// 存下來的真地形：走得進小屋，站得到每個舊木桶前面。NOW=檔案 cargo test recorded_land_opens_the_huts
     #[test]
     fn recorded_land_opens_the_huts() {

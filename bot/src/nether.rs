@@ -460,7 +460,8 @@ pub async fn kindle(bot: &Client) -> Try {
 /// 給畫面看的：進地獄還差什麼。名字、有幾個、要幾個
 pub fn progress(bot: &Client) -> azalea::Result<Vec<(&'static str, i32, i32)>> {
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
-    let framed = build::portal().is_some_and(|p| act::block(bot, p.down(1)).is_ok_and(|s| BlockKind::from(s) == BlockKind::Obsidian));
+    // 離家太遠、那邊還沒載入的話，當成還在。真的發生過：一出遠門，畫面就說傳送門不見了
+    let framed = match build::portal() { Some(p) => { let world = bot.world()?; let s = world.read().get_block_state(p.down(1)); s.is_none_or(|s| BlockKind::from(s) == BlockKind::Obsidian) } None => false };
     Ok(vec![
         ("鑽石鎬", of(ItemKind::DiamondPickaxe)?.min(1), 1), ("打火石", of(ItemKind::FlintAndSteel)?.min(1), 1), ("一桶水", of(ItemKind::WaterBucket)?.min(1), 1),
         ("找到岩漿池", load().iter().any(|p| p.1 >= FRAME) as i32, 1),
