@@ -141,6 +141,12 @@ const WAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/way.txt");
 fn way() -> f64 { std::fs::read_to_string(WAY).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0.) }
 /// 砍不到的，這場不再試。真的發生過：每次出門都先去試同樣那五棵
 static NOPE: std::sync::Mutex<Vec<BlockPos>> = std::sync::Mutex::new(vec![]);
+/// 站在坑裡：四面都跨不出去，跳一格也上不去。只有這樣才墊高爬出來。
+/// 真的發生過：在平地上看到怪物停下來也墊高，站在柱子上哪裡都去不了，每失敗一次再墊 2 格，墊到 11 格高
+fn pit(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos) -> bool {
+    let open = |p: BlockPos| at(p).is_some_and(|s| see::solid(s).is_none());
+    !mc_self_learn::world::DIRS.iter().any(|&(x, z)| { let p = me + BlockPos::new(x, 0, z); open(p.up(1)) && (open(p) || open(p.up(2)) && open(me.up(2))) })
+}
 /// 走不過去就偏 50 度；整趟都沒找到就轉 130 度，換一邊
 fn turn(way: f64, empty: bool) -> f64 { (way + if empty { 130. } else { 50. }) % 360. }
 /// 去附近挖 block，直到身上有 want 個 item。附近沒有了就往同一個方向再走遠一點。沙子只挖旁邊沒有水的
@@ -174,7 +180,9 @@ pub async fn gather(bot: &Client, fence: &Fence, block: BlockKind, item: ItemKin
             if let Err(e) = crate::go::detour(bot, fence, way, 40.).await {
                 println!("        {e}");
                 crate::trial::save(WAY, turn(way, false).to_string())?;
-                for _ in 0..2 { let _ = act::up(bot).await; } // 可能在坑裡，墊高爬出來
+                let me = see::block_at(bot.position()?);
+                let stuck = { let world = bot.world()?; let world = world.read(); pit(|p| world.get_block_state(p), me) };
+                if stuck { for _ in 0..2 { let _ = act::up(bot).await; } }
             }
             continue;
         };
@@ -602,6 +610,21 @@ mod tests {
     fn eats_to_heal() {
         assert!(peckish(39.7, 69.5, 17) && peckish(69.5, 69.5, 14));
         assert!(!peckish(39.7, 69.5, 18) && !peckish(65., 69.5, 17));
+    }
+    /// 平地、站在柱子上、靠著牆都不算在坑裡；四面都高兩格以上，或跳上去會撞頭才算
+    #[test]
+    fn climbs_only_out_of_a_real_pit() {
+        let me = BlockPos::new(0, 64, 0);
+        let land = |put: Vec<(i32, i32, i32)>, low: i32| move |p: BlockPos| Some(if p.y < low && (p.x, p.z) != (0, 0) || p.y < 64 && (p.x, p.z) == (0, 0) || put.contains(&(p.x, p.y, p.z)) { BlockKind::Stone } else { BlockKind::Air }.into());
+        let ring = |ys: std::ops::Range<i32>| mc_self_learn::world::DIRS.iter().flat_map(|&(x, z)| ys.clone().map(move |y| (x, y, z))).collect::<Vec<_>>();
+        assert!(!pit(land(vec![], 64), me), "平地");
+        assert!(!pit(land(vec![], 53), me), "站在 11 格高的柱子上");
+        assert!(!pit(land(ring(64..65), 64), me), "一格深跳得上去");
+        assert!(pit(land(ring(64..66), 64), me), "兩格深");
+        assert!(pit(land([ring(64..65), vec![(0, 66, 0)]].concat(), 64), me), "一格深但是頭頂有東西");
+        let mut open = ring(64..67);
+        open.retain(|p| (p.0, p.2) != (1, 0));
+        assert!(!pit(land(open, 64), me), "有一面是空的");
     }
     /// 連續空手回來，三趟內四面都找過，不會又回到同一邊
     #[test]
