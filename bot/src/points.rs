@@ -31,7 +31,7 @@ fn step(says: &[String]) -> Step {
 }
 
 /// 選單一格：第幾格、名字、說明
-type Cell = (usize, String, Vec<String>);
+pub type Cell = (usize, String, Vec<String>);
 /// 現在開著的選單：標題和每一格
 fn look(bot: &Client) -> Try<(String, Vec<Cell>)> {
     let open = bot.get_container()?;
@@ -41,19 +41,19 @@ fn look(bot: &Client) -> Try<(String, Vec<Cell>)> {
     let cells = slots[..end].iter().enumerate().filter(|(_, i)| i.is_present()).map(|(n, i)| (n, menu::title(i).unwrap_or_default().trim().to_string(), menu::lore(i))).collect();
     Ok((open.title()?.map_or(String::new(), |t| t.to_string()), cells))
 }
-async fn open(bot: &Client, what: &str) -> Try<(String, Vec<Cell>)> {
+pub async fn open(bot: &Client, what: &str) -> Try<(String, Vec<Cell>)> {
     shut(bot).await;
     crate::ticket::run(bot, what);
     for _ in 0..60 { bot.wait_ticks(1).await; if bot.get_container().is_ok_and(|o| o.id() != 0) { break; } }
     bot.wait_ticks(10).await; // 等裡面的東西送來
     look(bot)
 }
-async fn click(bot: &Client, n: usize) -> Try<(String, Vec<Cell>)> {
+pub async fn click(bot: &Client, n: usize) -> Try<(String, Vec<Cell>)> {
     bot.get_container()?.left_click(n);
     bot.wait_ticks(30).await;
     look(bot)
 }
-async fn shut(bot: &Client) { if let Ok(o) = bot.get_container() && o.id() != 0 { o.send_close(); bot.wait_ticks(10).await; } }
+pub async fn shut(bot: &Client) { if let Ok(o) = bot.get_container() && o.id() != 0 { o.send_close(); bot.wait_ticks(10).await; } }
 
 /// 有點數就花掉。回傳點了哪些
 pub async fn spend(bot: &Client) -> Try<Vec<String>> {

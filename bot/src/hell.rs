@@ -36,7 +36,7 @@ pub async fn redeem(bot: &Client) -> Try {
 }
 /// 還有東西寄放在家裡沒拿回來
 pub fn owed() -> bool { !stashed(&std::fs::read_to_string(STASH).unwrap_or_default()).is_empty() }
-/// 死在地獄很難撿回來，這些先放在家裡
+/// 死在地獄很難撿回來，這些先放在家裡。最強的兩把武器例外，去地獄找東西要帶著，見 trip
 const DEAR: [ItemKind; 8] = [ItemKind::Diamond, ItemKind::IronIngot, ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe, ItemKind::DiamondSword, ItemKind::NetheriteSword, ItemKind::NetheriteIngot, ItemKind::Mace];
 /// 出發前要做工具，背包至少空這麼多格
 const ROOM: usize = 10;
@@ -62,14 +62,19 @@ pub async fn trip(bot: &Client, find: Option<(Goal, u64)>) -> Try {
     if find.is_some_and(|f| f.0 != Goal::Gate) && let Err(e) = crate::manor::craft(bot, &[("stone_pickaxe".to_string(), blaze::PICKS), ("stick".to_string(), crate::trek::STICKS), ("crafting_table".to_string(), 1)].into()).await { println!("        石鎬沒做成：{e}"); }
     // 穿一件金的，豬布林就不會打人。放在記清單以前，換下來的靴子才會收進箱子
     if find.is_none_or(|f| f.0 != Goal::Gate) && let Err(e) = gild(bot, &all).await { println!("        沒有金裝可以穿：{e}"); }
-    // 鑽石劍和狼牙棒留在家裡，所以要帶一把鐵劍去，箱子裡沒有就做一把
-    if find.is_some() && act::count(bot, &vec![ItemKind::IronSword].into())? == 0 && let Err(e) = crate::manor::craft(bot, &[("iron_sword".to_string(), 1)].into()).await { println!("        鐵劍沒做成：{e}"); }
+    // 去地獄帶最強的兩把武器，第三把以後的收起來。只帶鐵劍的話，一次只打得贏一隻豬布獸
+    let nether = find.is_some_and(|f| f.0 != Goal::Gate);
+    if nether { boxes::disarm(bot, &all).await?; }
+    let arms = if nether { act::arms(bot)? } else { vec![] };
+    if !arms.is_empty() { println!("        帶去的武器：{}", arms.iter().map(|&k| boxes::name(k)).collect::<Vec<_>>().join("、")); }
+    // 沒有像樣的武器可以帶，才帶鐵劍，箱子裡沒有就做一把
+    if find.is_some() && arms.is_empty() && act::count(bot, &vec![ItemKind::IronSword].into())? == 0 && let Err(e) = crate::manor::craft(bot, &[("iron_sword".to_string(), 1)].into()).await { println!("        鐵劍沒做成：{e}"); }
     let menu = bot.menu()?;
     // 各帶了幾格，回來就拿回幾格。箱子裡本來就有的不動
-    let mut kinds: Vec<ItemKind> = DEAR.into_iter().filter(|&k| find.is_none_or(|f| !blaze::kit(k, f.0))).collect();
+    let mut kinds: Vec<ItemKind> = DEAR.into_iter().filter(|k| !arms.contains(k) && find.is_none_or(|f| !blaze::kit(*k, f.0))).collect();
     let dear = kinds.clone();
     // 去久一點的話只帶用得到的，死了才不會全部掉在那裡
-    if let Some((goal, _)) = find { for s in &menu.slots()[menu.player_slots_range()] { if s.is_present() && !blaze::kit(s.kind(), goal) && !kinds.contains(&s.kind()) { kinds.push(s.kind()); } } }
+    if let Some((goal, _)) = find { for s in &menu.slots()[menu.player_slots_range()] { if s.is_present() && !blaze::kit(s.kind(), goal) && !arms.contains(&s.kind()) && !kinds.contains(&s.kind()) { kinds.push(s.kind()); } } }
     let had: Vec<(ItemKind, usize)> = kinds.iter().map(|&k| (k, menu.player_slots_range().filter(|&i| menu.slot(i).is_some_and(|s| s.is_present() && s.kind() == k)).count())).filter(|a| a.1 > 0).collect();
     // 先記下來，中途斷線或死了，下次回家才知道要拿什麼
     crate::trial::save(STASH, had.iter().map(|(k, n)| format!("{} {n}\n", boxes::name(*k))).collect::<String>())?;

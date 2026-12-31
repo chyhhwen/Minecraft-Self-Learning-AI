@@ -98,6 +98,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/swim.rs`：趴平快泳
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](tip/classes.md)
 - `bot/src/ticket.rs`：指令沒有權限就開工單，請管理員開放
+- `bot/src/daily.rs`：在家領每日獎勵
 - `bot/src/lucky.rs`：身上有抽獎鑰匙，就去抽自己領地裡的抽獎箱
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
 - `bot/src/grove.rs`：自己的橡樹園和甘蔗，自己種、自己收，水邊不夠就自己挖水坑

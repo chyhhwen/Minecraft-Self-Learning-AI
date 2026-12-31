@@ -16,6 +16,7 @@ mod brawl;
 mod build;
 mod claim;
 mod coin;
+mod daily;
 mod dig;
 mod dragon;
 mod enchant;

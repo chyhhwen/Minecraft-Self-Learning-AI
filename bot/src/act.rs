@@ -239,6 +239,14 @@ pub fn prized(bot: &Client, i: &ItemStack, boxed: bool) -> azalea::Result<bool> 
     let mine = power(i);
     Ok(mine >= GOOD && menu.player_slots_range().filter_map(|n| menu.slot(n)).filter(|a| arm(a) && if boxed { power(*a) >= mine } else { power(*a) > mine }).count() < ARMS)
 }
+/// 背包裡最強的兩把武器是什麼，太弱的不算。強的在前面
+pub fn arms(bot: &Client) -> azalea::Result<Vec<ItemKind>> {
+    let menu = bot.menu()?;
+    let mut all: Vec<_> = menu.player_slots_range().filter_map(|n| menu.slot(n)).filter(|i| arm(i)).map(|i| (i.kind(), power(i))).filter(|a| a.1 >= GOOD).collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all.truncate(ARMS);
+    Ok(all.into_iter().map(|a| a.0).collect())
+}
 /// 至少要這麼強才敢正面打，鐵劍剛好可以
 const GOOD: f64 = 9.;
 /// 背包裡最強的武器在哪一格、多強。比空手好才算
@@ -1302,7 +1310,8 @@ pub async fn fight(bot: &Client, at: BlockPos) -> Try {
     // 血不到一半，又還沒貼上來，就吃金蘋果
     if hp < 0.5 && !golden(bot)? && let Err(e) = gild(bot).await { println!("        金蘋果吃不下去：{e}"); }
     // 墊高要一秒多，精英怪會趁機打，所以對牠不用重錘
-    if !boss && hp > 0.5 && plunge(bot, at).await? { return Ok(()); }
+    // 重錘打中會把自己彈起來，在地獄可能落進岩漿，所以不用
+    if !boss && hp > 0.5 && !crate::hell::inside(bot)? && plunge(bot, at).await? { return Ok(()); }
     let mut up = false;
     let did = bout(bot, at, &mut up).await;
     if up { lower(bot); } // 中途出錯也要放下盾牌，不然接著不能挖
