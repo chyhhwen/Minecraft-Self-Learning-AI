@@ -467,6 +467,21 @@ fn stroll(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
     way.reverse();
     way
 }
+/// 在大田裡走到 to，座標從水算起。被擋住就從現在的位置重新走，最多三次。
+/// 真的發生過：有一格走不動就整塊不種了，一塊田回家兩次才種了 24 株
+async fn cross(bot: &Client, water: BlockPos, to: (i32, i32)) -> Try {
+    let mut why = Ok(());
+    for _ in 0..3 {
+        let d = see::block_at(bot.position()?) - water;
+        why = async { for (x, z) in stroll((d.x, d.z), to) { safe(bot)?; act::walk(bot, water.up(1) + BlockPos::new(x, 0, z)).await?; } Ok(()) }.await;
+        let Err(e) = &why else { return Ok(()) };
+        safe(bot)?;
+        let (at, body) = (bot.position()?, bot.physics()?);
+        println!("        大田裡走到 {} {} 時{e}，人在 {:.2} {:.2} {:.2}，踩在地上 {}，再試一次", to.0, to.1, at.x, at.y, at.z, body.on_ground());
+        bot.wait_ticks(20).await;
+    }
+    why
+}
 /// 大田裡哪幾格還沒鋪好土。正中間是水，不算。
 /// 真的發生過：連中間那格水也要是土，倒了水以後就每次都直接結束，一直沒有種滿
 fn unpaved(at: impl Fn(BlockPos) -> Option<BlockState>, water: BlockPos) -> Vec<BlockPos> {
@@ -554,7 +569,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
         for (x, y, z) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] { if see::solid(act::block(bot, water + BlockPos::new(x, y, z))?).is_none() { return Err("放水的地方旁邊還有洞，先不倒水".into()); } }
         fill(bot, &fence).await?;
         edge = Some(board(bot, &fence, water).await?);
-        for s in stroll(here(bot)?, (-1, 0)) { safe(bot)?; act::walk(bot, spot(s)).await?; }
+        cross(bot, water, (-1, 0)).await?;
         act::halt(bot, spot((-1, 0))).await?;
         safe(bot)?;
         pour(bot, water.up(1)).await?;
@@ -578,7 +593,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
             // 這一角負責的格子，中間那排兩邊都算
             let mine: Vec<BlockPos> = cells.iter().copied().filter(|p| { let d = *p - water; d.x * c.0.signum() >= 0 && d.z * c.1.signum() >= 0 }).collect();
             if !mine.iter().any(|&p| due(bot, p).unwrap_or(false)) { continue; }
-            for s in stroll(here(bot)?, c) { safe(bot)?; act::walk(bot, spot(s)).await?; }
+            cross(bot, water, c).await?;
             let cut = tend(bot, &mine, &mine).await?;
             got += cut;
             if cut > 0 { glean(bot, water).await?; }
@@ -590,7 +605,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
             let Some(p) = cells.iter().copied().filter(|p| !tried.contains(p) && due(bot, *p).unwrap_or(false)).min_by_key(|p| (p.x - me.x).abs() + (p.z - me.z).abs()) else { break };
             tried.insert(p);
             if seed(bot, p).is_none() { continue; }
-            for s in stroll(here(bot)?, (p.x - water.x, p.z - water.z)) { safe(bot)?; act::walk(bot, spot(s)).await?; }
+            cross(bot, water, (p.x - water.x, p.z - water.z)).await?;
             let near: Vec<BlockPos> = cells.iter().copied().filter(|q| (q.x - p.x).abs() <= 1 && (q.z - p.z).abs() <= 1).collect();
             got += tend(bot, &near, &near).await?;
         }
@@ -628,7 +643,8 @@ fn due(bot: &Client, p: BlockPos) -> azalea::Result<bool> {
 /// 走到 to，一次幾步，看到怪物就停
 async fn reach(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     for _ in 0..40 {
-        if see::block_at(bot.position()?) == to { return act::halt(bot, to).await; }
+        // 停不穩也算到了，只要還在那一格
+        if see::block_at(bot.position()?) == to && (act::halt(bot, to).await.is_ok() || see::block_at(bot.position()?) == to) { return Ok(()); }
         safe(bot)?;
         crate::ranch::toward(bot, fence, to, 8, 0).await?;
     }

@@ -116,6 +116,8 @@ fn look(bot: &Client, crop: Crop) -> azalea::Result<Vec<(BlockPos, State)>> {
         Crop::Cane => banks(at, &build::vacant(4), &build::wells(), door, kept()),
     })
 }
+/// 一叢甘蔗都還沒種。這時候箱子裡也沒有的話，要出門找第一根
+pub fn fallow(bot: &Client) -> azalea::Result<bool> { Ok(look(bot, Crop::Cane)?.iter().all(|s| s.1 == State::Bare)) }
 /// 甘蔗夠多了，不用再種也不用再收
 fn enough(crop: Crop) -> bool { crop == Crop::Cane && boxes::holds("sugar_cane") >= PLENTY }
 

@@ -22,6 +22,11 @@ pub const WILD: [&str; 11] = ["cornflower", "poppy", "dandelion", "pink_tulip", 
 const SHEARY: [&str; 4] = ["carved_pumpkin", "oak_leaves", "short_grass", "white_wool"];
 /// 看幾格內的
 const WIDE: i32 = 14;
+/// 近的沒有，就看這麼遠。走了 STRIDE 格再重新看一次，看一次要花一點時間
+const FAR: i32 = 48;
+const STRIDE: i32 = 16;
+/// 上次往遠處看的時候站在哪裡
+static SEEN: Mutex<Option<BlockPos>> = Mutex::new(None);
 /// 走到一個地方，伸手拿得到的最多拿幾個
 const MANY: usize = 24;
 /// 這場拿不到的，不再試
@@ -31,11 +36,11 @@ static BAD: Mutex<Vec<BlockPos>> = Mutex::new(vec![]);
 pub fn sheary(lack: &Pile) -> bool { SHEARY.iter().any(|k| lack.contains_key(*k)) }
 /// 缺的東西裡有沒有出門找得到的。皮革是殺自己養的牛來的；沒有剪刀就拿不到要剪的
 pub fn seek(lack: &Pile, shears: bool) -> bool { WILD.iter().any(|k| *k != "leather" && (shears || !SHEARY.contains(k)) && lack.contains_key(*k)) }
-/// 附近可以拿的，近的在前面：在哪裡、拿來做什麼、怎麼拿
-fn spots(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, &'static str, How)> {
+/// wide 格內可以拿的，近的在前面：在哪裡、拿來做什麼、怎麼拿
+fn spots(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, wide: i32, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, &'static str, How)> {
     let want: Vec<_> = PLANTS.iter().filter(|p| lack.get(p.0).is_some_and(|&n| n > 0) && (shears || !matches!(p.2, How::Shear | How::Carve))).collect();
     if want.is_empty() { return vec![]; }
-    let mut all: Vec<_> = (-WIDE..=WIDE).flat_map(|x| (-4..=5).flat_map(move |y| (-WIDE..=WIDE).map(move |z| me + BlockPos::new(x, y, z)))).filter_map(|p| {
+    let mut all: Vec<_> = (-wide..=wide).flat_map(|x| (-4..=5).flat_map(move |y| (-wide..=wide).map(move |z| me + BlockPos::new(x, y, z)))).filter_map(|p| {
         let k = BlockKind::from(at(p)?);
         let &&(what, _, how) = want.iter().find(|w| w.1 == k)?;
         let ok = how != How::Upper || at(p.down(1)).is_some_and(|s| BlockKind::from(s) == k);
@@ -87,7 +92,7 @@ pub async fn step(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
     let me = see::block_at(bot.position()?);
     let land = build::land();
     let mine = |p: BlockPos| land.as_ref().is_some_and(|l| l.holds(p)) || fence.farms.iter().any(|f| f.has(p) || f.has(p.down(1)));
-    if pluck(bot, fence, lack, shears, mine).await? { return Ok(true); }
+    if pluck(bot, fence, lack, shears, mine).await? || visit(bot, fence, lack, shears, mine).await? { return Ok(true); }
     // 羊毛
     if shears && lack.contains_key("white_wool") {
         let built = { let world = bot.world()?; let world = world.read(); nether::others(|p| world.get_block_state(p), me, WIDE, fence) };
@@ -100,6 +105,45 @@ pub async fn step(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
     }
     Ok(false)
 }
+/// 近的沒有就往遠處看，看到就走過去拿。每一種缺的都一樣找，不用先知道在哪裡。回傳有沒有做。
+/// 真的發生過：領地北邊外面 8 格就有甘蔗，只看 14 格內，路過好幾天都沒拿
+async fn visit(bot: &Client, fence: &Fence, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Try<bool> {
+    let me = see::block_at(bot.position()?);
+    { let mut seen = SEEN.lock().unwrap(); if seen.is_some_and(|p| nether::apart(p, me) < STRIDE) { return Ok(false); } *seen = Some(me); }
+    let found = {
+        let bad = BAD.lock().unwrap().clone();
+        let world = bot.world()?;
+        let world = world.read();
+        let at = |p| world.get_block_state(p);
+        let mut all = spots(at, me, FAR, lack, shears, |p| bad.contains(&p) || no(p) || fence.out(p));
+        let mut got = None;
+        // 別人蓋的東西旁邊不拿。一次看一片，最多看 4 片
+        for _ in 0..4 {
+            let Some(&(p, what, _)) = all.first() else { break };
+            if !see::close(p, &nether::others(at, p, WIDE, fence)) { got = Some((p, what)); break; }
+            all.retain(|a| nether::apart(a.0, p) > WIDE);
+        }
+        got
+    };
+    let Some((p, what)) = found else { return Ok(false) };
+    println!("        找材料：看到 {what}，在 {} 格外，走過去拿", nether::apart(p, me));
+    let went = async {
+        build::pass(bot, fence, p).await?;
+        for _ in 0..40 {
+            if nether::apart(see::block_at(bot.position()?), p) <= 2 { return Try::Ok(()); }
+            // 有怪物不是走不到，等一下再重新看
+            if !act::menace(bot, act::WARY)?.is_empty() { *SEEN.lock().unwrap() = None; return Err(act::DISTURBED.into()); }
+            ranch::toward(bot, fence, p, 8, 2).await?;
+        }
+        Err("走太久了".into())
+    }.await;
+    match went {
+        Ok(()) => { pluck(bot, fence, lack, shears, no).await?; }
+        Err(e) if e.to_string() == act::DISTURBED => return Err(e),
+        Err(e) => { println!("        走不到 {what}：{e}"); BAD.lock().unwrap().push(p); *SEEN.lock().unwrap() = None; }
+    }
+    Ok(true)
+}
 /// 拿附近長在地上的，no 是不能拿的地方。回傳有沒有做
 pub async fn pluck(bot: &Client, fence: &Fence, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Try<bool> {
     let look = |me: BlockPos| -> azalea::Result<Vec<(BlockPos, &'static str, How)>> {
@@ -107,7 +151,7 @@ pub async fn pluck(bot: &Client, fence: &Fence, lack: &Pile, shears: bool, no: i
         let world = bot.world()?;
         let world = world.read();
         let at = |p| world.get_block_state(p);
-        let all = spots(at, me, lack, shears, |p| bad.contains(&p) || no(p) || fence.out(p));
+        let all = spots(at, me, WIDE, lack, shears, |p| bad.contains(&p) || no(p) || fence.out(p));
         if all.is_empty() { return Ok(all); }
         let built = nether::others(at, me, WIDE, fence);
         Ok(all.into_iter().filter(|a| !see::close(a.0, &built)).collect())
@@ -151,11 +195,15 @@ mod tests {
         let me = BlockPos::new(0, 64, 0);
         let at = |p: BlockPos| Some(match (p.x, p.y, p.z) { (_, ..64, _) => GrassBlock, (3, 64..=66, 0) => SugarCane, (2, 64, 2) => Cornflower, (1, 64, 1) => Poppy, (4, 66, 4) => OakLeaves, (5, 64, 0) => Pumpkin, _ => Air }.into());
         let lack: Pile = [("sugar_cane", 5), ("cornflower", 1), ("oak_leaves", 9), ("carved_pumpkin", 1)].map(|(k, n)| (k.to_string(), n)).into();
-        let got = |shears: bool| spots(at, me, &lack, shears, |_| false).into_iter().map(|a| (a.0.x, a.0.y, a.1)).collect::<Vec<_>>();
+        let got = |shears: bool| spots(at, me, WIDE, &lack, shears, |_| false).into_iter().map(|a| (a.0.x, a.0.y, a.1)).collect::<Vec<_>>();
         assert_eq!(got(false), [(2, 64, "cornflower"), (3, 65, "sugar_cane"), (3, 66, "sugar_cane")]);
         assert_eq!(got(true).len(), 5);
-        assert!(spots(at, me, &lack, true, |p| p.x > 1).is_empty(), "別人家旁邊的不拿");
-        assert!(spots(at, me, &Pile::new(), true, |_| false).is_empty());
+        assert!(spots(at, me, WIDE, &lack, true, |p| p.x > 1).is_empty(), "別人家旁邊的不拿");
+        assert!(spots(at, me, WIDE, &Pile::new(), true, |_| false).is_empty());
+        // 14 格外的甘蔗，近的看不到，往遠處看才看得到
+        let lake = |p: BlockPos| Some(match (p.x, p.y, p.z) { (_, ..64, _) => GrassBlock, (30, 64..=66, -20) => SugarCane, _ => Air }.into());
+        let seen = |wide: i32| spots(lake, me, wide, &lack, false, |_| false).first().map(|a| a.0);
+        assert_eq!((seen(WIDE), seen(FAR)), (None, Some(BlockPos::new(30, 65, -20))));
     }
     /// 清單上的東西都是真的，要剪刀的也都在清單裡
     #[test]

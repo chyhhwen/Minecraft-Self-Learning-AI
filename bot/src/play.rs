@@ -554,8 +554,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             (roamed, no, all) = (true, 0, crate::bag(bot)?);
             continue;
         }
-        if free && ledger.idle && healthy && w.ticks >= seeking && crate::forage::seek(&ledger.lack, act::count(bot, &ItemKind::Shears.into())? > 0) {
-            println!("        沒東西可蓋，出門找缺的花和甘蔗這些");
+        if free && (ledger.idle || ledger.lack.contains_key("sugar_cane")) && healthy && w.ticks >= seeking && crate::forage::seek(&ledger.lack, act::count(bot, &ItemKind::Shears.into())? > 0) {
+            println!("        出門找缺的花和甘蔗這些");
             (seek, job) = (true, Some((WANDER, task::limit(WANDER))));
             bot.wait_ticks(1).await;
             continue;
@@ -648,7 +648,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (roamed, job, no, all) = (true, None, 0, crate::bag(bot)?);
                 continue;
             }
-            if seek { seeking = w.ticks + HOUR / 4; } // 真的走出去才算，半路被怪物打斷的再去一次
+            if seek { seeking = w.ticks + if ledger.idle { HOUR / 4 } else { HOUR }; } // 真的走出去才算，半路被怪物打斷的再去一次
             // 路上有蓋東西缺的花、甘蔗、羊毛這些，就先過去拿
             match crate::forage::step(bot, &fence, &ledger.lack).await {
                 Ok(false) => {}

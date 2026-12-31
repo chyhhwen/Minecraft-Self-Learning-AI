@@ -417,11 +417,13 @@ const SAND: i32 = 32;
 
 /// 大田以前種 48 株，模型是照那時候練的。種滿以後還是跟她說 48 株，不用重練
 const CROPS: u32 = 48;
+/// 第一次要找幾根甘蔗回來種
+const SPROUTS: i32 = 8;
 /// 還缺的原料，缺最多的在前，給畫面看
 pub static LACK: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(vec![]);
 /// 家和田的近況。離遠了看不到，所以記著最後一次在附近看到的
 #[derive(Default)]
-pub struct Ledger { /** 沒東西可蓋，有空去挖石頭賣或釣魚 */ pub idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, /** 設計圖上還沒放的每一塊 */ pub need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
+pub struct Ledger { /** 一叢甘蔗都還沒種 */ fallow: bool, /** 沒東西可蓋，有空去挖石頭賣或釣魚 */ pub idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, /** 設計圖上還沒放的每一塊 */ pub need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
 impl Ledger {
     pub fn new() -> Ledger { Ledger { boxes: boxes::all(), ..Default::default() } }
     /// 剛從家裡出來，箱子裡的東西會變
@@ -430,6 +432,7 @@ impl Ledger {
         self.need = build::todo_now(bot)?;
         (self.hurt, self.digs) = (build::damage(bot)?, build::digs(bot)?);
         (self.ripe, self.crops) = farmer.tally(bot)?;
+        self.fallow = crate::grove::fallow(bot)?;
         Ok(())
     }
     /// AI 選下一件事要知道的。fresh 是再往外走看得到幾個新的區塊
@@ -444,6 +447,8 @@ impl Ledger {
         if more > 0 { *lack.entry("cobblestone".into()).or_default() += more; }
         // 出遠門要帶材料路上做鎬，家裡不夠就先挖、先砍
         for (k, n) in crate::trek::short(&have) { let old = lack.entry(k.to_string()).or_default(); *old = n.max(*old); }
+        // 甘蔗要先有第一根才種得起來。真的發生過：現在蓋的東西用不到就不算缺，一直沒去拿
+        if home.is_some() && self.fallow && have.get("sugar_cane").is_none_or(|&n| n == 0) { lack.insert("sugar_cane".into(), SPROUTS); }
         // 背包滿了也不要把還缺的丟掉
         *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::saving())).collect();
         let mut most: Vec<(String, i32)> = lack.iter().filter(|a| *a.1 > 0).map(|(k, n)| (k.clone(), *n)).collect();
