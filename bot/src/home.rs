@@ -82,6 +82,9 @@ fn site(at: impl Fn(BlockPos) -> Option<BlockState>, fence: &Fence, me: BlockPos
 
 /// 餓到剩這麼多就先吃
 const PECKISH: u32 = 14;
+/// 該吃了嗎。飽食 18 以上才會回血，所以血不到八成就早點吃。
+/// 真的發生過：飽食 17 不吃，血停在一半蓋了十幾分鐘，被射死
+fn peckish(hp: f32, most: f32, food: u32) -> bool { hp <= act::HURT || food <= PECKISH || hp < most * 0.8 && food < 18 }
 /// 身邊有怪物就先打，最多打 5 回合。血少或餓了，身上有吃的就吃。
 /// 真的發生過：整地的時候帶著 14 個麵包，飽食掉到 6 都沒吃，血也一直回不來
 pub async fn guard(bot: &Client) -> Try {
@@ -89,7 +92,8 @@ pub async fn guard(bot: &Client) -> Try {
         let Some(at) = act::close(bot)? else { break };
         if let Err(e) = act::fight(bot, at).await { println!("        {e}"); }
     }
-    if bot.health()? <= act::HURT || bot.hunger()?.food <= PECKISH { while act::eat(bot).await.unwrap_or(false) {} }
+    let most = *crate::MOST.lock().unwrap();
+    if peckish(bot.health()?, most, bot.hunger()?.food) { while act::eat(bot).await.unwrap_or(false) {} }
     Ok(())
 }
 /// 站回 to。被打退或還沒走到都會重試
@@ -586,6 +590,11 @@ mod tests {
     use super::*;
     use crate::act::tests::flat;
     use azalea::Vec3;
+    #[test]
+    fn eats_to_heal() {
+        assert!(peckish(39.7, 69.5, 17) && peckish(69.5, 69.5, 14));
+        assert!(!peckish(39.7, 69.5, 18) && !peckish(65., 69.5, 17));
+    }
     /// 連續空手回來，三趟內四面都找過，不會又回到同一邊
     #[test]
     fn looks_for_trees_on_every_side() {

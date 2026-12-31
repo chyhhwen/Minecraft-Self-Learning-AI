@@ -1560,6 +1560,27 @@ async fn pave(bot: &Client, base: BlockPos, p: BlockPos, k: ItemKind, want: &str
 fn split(walled: bool, fenced: bool, indoors: bool, enclosed: bool) -> (bool, bool) { (walled && indoors, fenced && enclosed) }
 /// 上次蓋的時候一件都做不了嗎。真的發生過：有 7 件材料夠、但是放不到，就一直以為還有得蓋，不去釣魚
 pub static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 正被打嗎：從最多的時候掉了 4 滴以上，附近又有怪物。餓肚子和摔傷不算。
+/// 真的發生過：掠奪者從遠處射，貼身的和精英怪才會理，站在城牆上繼續蓋了一分鐘，被射死
+fn beset(top: f32, hp: f32, foe: bool) -> bool { foe && top - hp >= 4. }
+/// 蓋到一半被打：血夠又看得到就上去打，打完回傳 true 可以繼續蓋。不然就回家，回不去就跑開
+async fn repel(bot: &Client, fence: &Fence) -> Try<bool> {
+    for _ in 0..8 {
+        if !act::bold(bot)? { break; }
+        let Some((far, at)) = crate::brawl::prey(bot, act::WARY)? else { break };
+        println!("        蓋到一半被打，上去打 {far:.1} 格外的怪物，血 {:.1}", bot.health()?);
+        let went = if far > 5. { crate::go::chase(bot, fence, at, 4).await } else {
+            tokio::time::timeout(std::time::Duration::from_secs(22), act::fight(bot, at)).await.unwrap_or_else(|_| { bot.walk(azalea::WalkDirection::None); Err("這一回合沒打完".into()) })
+        };
+        if let Err(e) = went { println!("        {e}"); break; }
+        if crate::brawl::prey(bot, act::WARY)?.is_none() && act::bold(bot)? { return Ok(true); }
+    }
+    let me = bot.position()?;
+    let foes: Vec<BlockPos> = see::foes(bot)?.iter().filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < act::HORDE).map(see::block_at).collect();
+    if crate::go::retreat(bot).await? { println!("        蓋到一半被打，傳送回家，血 {:.1}", bot.health()?); }
+    else if !foes.is_empty() && let Err(e) = crate::go::flee(bot, fence, &foes, 24.).await { println!("        蓋到一半被打，沒跑掉：{e}"); }
+    Ok(false)
+}
 /// 照圖蓋，最多蓋 secs 秒。回傳還剩幾件事
 pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
@@ -1586,8 +1607,10 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
     let mut last = (0, std::time::Instant::now()); // 上次有進展是第幾件、什麼時候
     let (mut tiles, mut seal) = (0, false); // 這趟放了幾塊屋頂，和是不是不等屋頂了，先鋪樓上的地板
     let (mut forged, mut blunt) = (0, false); // 蓋到一半去補過幾次石鎬，和現在是不是沒有鎬了
+    let mut top = bot.health()?; // 這趟血最多的時候
     loop {
         crate::home::guard(bot).await?;
+        top = top.max(bot.health()?);
         let me = see::block_at(bot.position()?);
         let walled = match door() { Some(d) => BlockKind::from(act::block(bot, d)?) == BlockKind::OakDoor, None => false };
         let side = |p: BlockPos| { let d = p - from; let d = (d.x, d.y, d.z); split(walled, fenced, estate::indoors(&t, d), estate::enclosed(d)) };
@@ -1643,6 +1666,13 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         crate::mood::topic(if site.razing() { "拆莊園" } else if able.first().is_some_and(|a| { let d = a.1 - from; !plan.contains_key(&(d.x, d.y, d.z)) }) { "整地" } else if able.first().is_some_and(|a| aside(from, a.1) != 0) { "蓋城鎮" } else { "蓋莊園" }, total);
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
         if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪，先不蓋了，做了 {did} 件"); return Ok(total); }
+        let pos = bot.position()?;
+        if beset(top, bot.health()?, see::foes(bot)?.iter().any(|(e, _)| e.position().is_ok_and(|p| p.distance_to(pos) < act::HORDE))) {
+            if !repel(bot, &fence).await? { println!("        先不蓋了，做了 {did} 件"); return Ok(total); }
+            top = bot.health()?;
+            bad.clear();
+            continue;
+        }
         // 真的發生過：在屋子裡試過一次走不到，出了門也沒有再試
         if sunk && tried != Some((did, side(me))) && drains < 6 {
             tried = Some((did, side(me)));
@@ -2809,6 +2839,12 @@ mod tests {
         let home = |c: &(i32, i32)| (0..estate::SIZE).contains(&(c.0 - estate::CORE.0)) && (0..estate::SIZE).contains(&(c.1 - estate::CORE.1));
         assert!(!site.draft().level.iter().any(home));
         assert_eq!(Site { flat: true, ..site }.draft().level.iter().filter(|c| home(c)).count(), (estate::SIZE * estate::SIZE) as usize);
+    }
+    /// 遠處被射也要停手；沒有怪物就不是被打
+    #[test]
+    fn shot_while_building() {
+        assert!(beset(37.5, 33.4, true));
+        assert!(!beset(37.5, 35.4, true) && !beset(37.5, 20., false));
     }
     /// 牆被拆了、被換成別的、地上被炸出洞，都看得出來；本來就還沒蓋的、修好的不算
     #[test]
