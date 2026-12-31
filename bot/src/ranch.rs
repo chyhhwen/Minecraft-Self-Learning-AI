@@ -162,12 +162,19 @@ fn calm(bot: &Client) -> Try { if see::look(bot, &Fence::default())?.foes.is_emp
 /// 半路的落腳處：起點和終點都在外圍籬笆同一邊的話，它也要在那一邊。
 /// 真的發生過：出了北門要去西邊的樹，半路那點在籬笆裡面，又開門走回去，來回了兩分鐘
 fn aside(inside: impl Fn(BlockPos) -> bool, me: BlockPos, to: BlockPos, mid: BlockPos) -> bool { inside(me) != inside(to) || inside(mid) == inside(me) }
+/// 看得到目的地卻沒有路，已經亂試了幾段。真的發生過：目的地在田裡面走不進去，來回走了 40 段
+static BLIND: std::sync::Mutex<(BlockPos, u32)> = std::sync::Mutex::new((BlockPos::new(0, 0, 0), 0));
+const TRIES: u32 = 8;
+/// 再亂試一段。去別的地方就重新數，試太多次是 false
+fn grope(b: &mut (BlockPos, u32), to: BlockPos) -> bool { *b = if b.0 == to { (to, b.1 + 1) } else { (to, 1) }; if b.1 > TRIES { b.1 = 0; false } else { true } }
 /// 往 to 走幾步。太遠的話一次找不到路，先往那邊的半路走，正前方不通就偏一點
 pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
     let me = see::block_at(bot.position()?);
     if far(me, to) <= 20 && go::hop_by(bot, fence, to, most, by).await.is_ok() { return Ok(()); }
     // 看整片地圖找一條完整的路，繞得過城牆。沒有的話，多半是那邊還沒載入，才一段一段試
-    if go::hop_wide(bot, fence, to, most, by).await? { return Ok(()); }
+    if go::hop_wide(bot, fence, to, most, by).await? { BLIND.lock().unwrap().1 = 0; return Ok(()); }
+    let lost = || format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z);
+    if bot.world()?.read().get_block_state(to).is_some() && !grope(&mut BLIND.lock().unwrap(), to) { return Err(lost().into()); }
     let long = if far(me, to) <= 20 { 7. } else { 14. };
     let turn = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64);
     // 小屋裡面不當半路的落腳處；人就在小屋裡、別的都走不通才開小屋的門
@@ -182,7 +189,7 @@ pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
         }.filter(|&m| aside(crate::build::enclosed, me, to, m));
         if let Some(mid) = mid && go::hop_mid(bot, fence, mid, most, huts).await.is_ok() { return Ok(()); }
     }
-    Err(format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z).into())
+    Err(lost().into())
 }
 /// 走到 to，一次幾步。wary 是看到怪物就停；要出來關門的時候不能停，不然門會一直開著
 async fn walk(bot: &Client, fence: &Fence, to: BlockPos, wary: bool) -> Try {
@@ -272,6 +279,10 @@ mod tests {
     /// 出了北門往西走，半路的點不能又回到籬笆裡面；要進出籬笆的時候不管
     #[test]
     fn stays_on_its_side_of_the_fence() {
+        // 看得到目的地卻沒有路，亂試 8 段就停；換一個目的地重新數
+        let (a, b, mut n) = (BlockPos::new(1, 64, 1), BlockPos::new(9, 64, 9), (BlockPos::new(0, 0, 0), 0));
+        assert!((0..TRIES).all(|_| grope(&mut n, a)) && !grope(&mut n, a), "同一個地方最多 {TRIES} 段");
+        assert!((0..TRIES - 1).all(|_| grope(&mut n, a)) && (0..TRIES).all(|_| grope(&mut n, b)), "換地方要重新數");
         let inside = |p: BlockPos| (-313..=-274).contains(&p.x) && (-56..=-15).contains(&p.z);
         let (out, tree) = (BlockPos::new(-294, 64, -57), BlockPos::new(-331, 64, -52));
         assert!(!aside(inside, out, tree, BlockPos::new(-308, 64, -55)));

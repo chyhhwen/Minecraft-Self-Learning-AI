@@ -517,6 +517,18 @@ pub async fn plough(bot: &Client, secs: u64) -> Try {
     }
     Ok(())
 }
+/// 木框四邊的中間，座標從水算起
+const EDGES: [(i32, i32); 4] = [(-5, 0), (5, 0), (0, -5), (0, 5)];
+/// 走進大田，回傳從哪一邊進來的，出去也走那一邊。人在田外面的時候，田裡整片都不能走，所以先走到木框邊。
+/// 真的發生過：直接走到中間那格旁邊，永遠找不到路，三塊田一直沒有水
+async fn board(bot: &Client, fence: &Fence, water: BlockPos) -> Try<(i32, i32)> {
+    let d = see::block_at(bot.position()?) - water;
+    if d.x.abs() <= 5 && d.z.abs() <= 5 { return Ok(EDGES[0]); }
+    let all = EDGES.map(|c| water.up(1) + BlockPos::new(c.0, 0, c.1));
+    let to = go::nearest(bot, fence, &all)?.unwrap_or(all[0]);
+    reach(bot, fence, to).await?;
+    Ok(EDGES[all.iter().position(|&p| p == to).unwrap_or(0)])
+}
 async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
     let all = big(water);
     let odd = { let world = bot.world()?; let world = world.read(); unpaved(|p| world.get_block_state(p), water) };
@@ -530,11 +542,16 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
     }
     let fence = Fence { farms, lit: crate::light::load(), ..Default::default() };
     let begin = std::time::Instant::now();
+    let spot = |c: (i32, i32)| water.up(1) + BlockPos::new(c.0, 0, c.1);
+    let here = |bot: &Client| -> azalea::Result<(i32, i32)> { let d = see::block_at(bot.position()?) - water; Ok((d.x, d.z)) };
+    let mut edge = None;
     if !wet(act::block(bot, water)?) {
         // 四邊和底下都是實心的，水才不會流掉
         for (x, y, z) in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)] { if see::solid(act::block(bot, water + BlockPos::new(x, y, z))?).is_none() { return Err("放水的地方旁邊還有洞，先不倒水".into()); } }
         fill(bot, &fence).await?;
-        reach(bot, &fence, water.up(1).west(1)).await?;
+        edge = Some(board(bot, &fence, water).await?);
+        for s in stroll(here(bot)?, (-1, 0)) { safe(bot)?; act::walk(bot, spot(s)).await?; }
+        act::halt(bot, spot((-1, 0))).await?;
         safe(bot)?;
         pour(bot, water.up(1)).await?;
         println!("        大田倒好水了");
@@ -543,10 +560,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
     let todo = chores(bot, water, can)?;
     if todo.gaps == 0 && todo.ripe < BREAD as usize { return Ok(()); }
     if act::count(bot, &HOES.to_vec().into())? == 0 { return Err("沒有鋤頭，大田先不整理".into()); }
-    let (edge, spot) = ((-5, 0), |c: (i32, i32)| water.up(1) + BlockPos::new(c.0, 0, c.1));
-    let here = |bot: &Client| -> azalea::Result<(i32, i32)> { let d = see::block_at(bot.position()?) - water; Ok((d.x, d.z)) };
-    let inside = |c: (i32, i32)| c.0.abs() <= 5 && c.1.abs() <= 5;
-    if !inside(here(bot)?) { reach(bot, &fence, spot(edge)).await?; }
+    let edge = match edge { Some(e) => e, None => board(bot, &fence, water).await? };
     let cells: Vec<BlockPos> = big(water).iter().flat_map(|f| f.plots()).collect();
     let mut got = 0;
     // 從最近的那一角開始繞一圈，沒事做的角落不去
@@ -955,6 +969,12 @@ mod tests {
             let path = go::tour(|p| chunks.get_block_state(p), &Fence::default(), &[], from - by, from - by, |p| all.iter().any(|a| a.0 == p));
             println!("從 {from:?}：{:?} 步，到 {:?}，找了 {:?}", path.as_ref().map(Vec::len), path.as_ref().and_then(|p| p.last()).map(|m| m.to + by), begin.elapsed());
         }
+        // 西邊三塊大田：從外面直接走到中間沒有路，走到木框邊才有
+        for w in [-62, -48, -34].map(|z| BlockPos::new(-326, 63, z) - by) {
+            let (fence, from) = (Fence { farms: big(w), ..Default::default() }, BlockPos::new(-316, 64, -55) - by);
+            let walk = |all: &[(i32, i32)]| go::tour(|p| chunks.get_block_state(p), &fence, &[], from, from, |p| all.iter().any(|c| w.up(1) + BlockPos::new(c.0, 0, c.1) == p)).map(|p| p.len());
+            println!("大田 {:?}：走到中間 {:?} 步，走到木框 {:?} 步", w + by, walk(&[(-1, 0)]), walk(&EDGES));
+        }
     }
     /// 種子夠多就一塊接一塊開，每一塊都走得進去，也都澆得到水
     #[test]
@@ -1062,6 +1082,13 @@ mod tests {
     /// 在田裡走不會踩到水，也不會走出木框
     #[test]
     fn strolls_around_the_water() {
+        // 人在田外面，田裡整片都不能走：直接走到中間沒有路，走到木框邊才有，再從裡面走過去
+        let water = BlockPos::new(0, 63, 0);
+        let fence = Fence { farms: big(water), ..Default::default() };
+        let flat = |p: BlockPos| Some(if p.y < 64 { BlockKind::GrassBlock } else { BlockKind::Air }.into());
+        let to = |c: (i32, i32)| go::route(flat, &fence, &[], BlockPos::new(20, 64, 3), water.up(1) + BlockPos::new(c.0, 0, c.1), 0);
+        assert!(to((-1, 0)).is_none());
+        for c in EDGES { assert!(to(c).is_some(), "{c:?}"); let way = stroll(c, (-1, 0)); assert!(way.last() == Some(&(-1, 0)) && !way.contains(&(0, 0)), "{c:?} {way:?}"); }
         for a in STANDS.into_iter().chain([(-5, 0), (3, 0)]) { for b in STANDS.into_iter().chain([(-5, 0)]) {
             let way = stroll(a, b);
             assert!(a == b || way.last() == Some(&b));

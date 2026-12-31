@@ -3,7 +3,7 @@
 use crate::farm::Farm;
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
 use azalea::ecs::{entity::Entity, query::{Or, QueryFilter, With}};
-use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Chicken, Cow, CustomName, Ghast, Hoglin, IronGolem, MagmaCube, Phantom, Pig, Sheep, Shulker, Slime}};
+use azalea::entity::{Position, metadata::{AbstractAgeableBaby, AbstractMonster, Aggressive, Chicken, Cow, CustomName, Ghast, Hoglin, IronGolem, MagmaCube, Phantom, Pig, Sheep, Shulker, Slime}};
 use azalea::physics::collision::BlockWithShape;
 use azalea::prelude::*;
 use azalea::registry::{builtin::EntityKind, holder::{default::VANILLA_TAGS, tags::key::TagKey}, item::{ItemComponentsExt, ItemStack, components::{Damage, MaxDamage}}, tags::blocks as tag};
@@ -170,18 +170,27 @@ type Hostile = Or<(With<AbstractMonster>, With<Slime>, With<MagmaCube>, With<Pha
 /// 附近的怪物，近的排前面，和算哪一種
 pub fn foes(bot: &Client) -> azalea::Result<Vec<(EntityRef, Kind)>> {
     let mut all = vec![];
-    for e in near::<Hostile>(bot)? { if let Some(kind) = e.kind().ok().and_then(|k| sort(k, named(&e))) { all.push((e, kind)); } }
+    for e in near::<Hostile>(bot)? {
+        let Ok(k) = e.kind() else { continue };
+        let gilt = k == EntityKind::Piglin && crate::act::gilded(bot)?;
+        if let Some(kind) = sort(k, named(&e), angry(&e), gilt) { all.push((e, kind)); }
+    }
     Ok(all)
 }
 /// 有取名字。伺服器的精英怪都有
 pub fn named(e: &EntityRef) -> bool { e.get_component::<CustomName>().is_some_and(|n| n.0.is_some()) }
-/// 終界使者、豬布林和鐵巨人不惹就不打人，不算；有名字的是伺服器的精英怪，要算
-fn sort(k: EntityKind, named: bool) -> Option<Kind> {
+/// 正在追著打人，伺服器會標出來
+pub fn angry(e: &EntityRef) -> bool { e.get_component::<Aggressive>().is_some_and(|a| a.0) }
+/// 終界使者、殭屍豬布林、豬布林和鐵巨人不惹就不打人，不算；有名字的是伺服器的精英怪，要算。
+/// 終界使者和殭屍豬布林在生氣就算。人沒穿金的（gilt），豬布林看到就打，牠們多半拿十字弓，貼著打比較好
+fn sort(k: EntityKind, named: bool, angry: bool, gilt: bool) -> Option<Kind> {
     use EntityKind::*;
     Some(match k {
         EntityKind::Creeper => Kind::Creeper,
         Skeleton | Stray | Bogged | Parched | Pillager | Witch | Ghast | Shulker => Kind::Archer,
-        Enderman | ZombifiedPiglin | Piglin | IronGolem if !named => return None,
+        Piglin if !named && !gilt => Kind::Archer,
+        Piglin | IronGolem if !named => return None,
+        Enderman | ZombifiedPiglin if !named && !angry => return None,
         _ => Kind::Melee,
     })
 }
@@ -506,8 +515,11 @@ mod tests {
     #[test]
     fn knows_who_fights() {
         use EntityKind::*;
-        for k in [IronGolem, Enderman, ZombifiedPiglin, Piglin] { assert!(sort(k, false).is_none() && sort(k, true) == Some(Kind::Melee), "{k:?}"); }
-        for (k, want) in [(EntityKind::Creeper, Kind::Creeper), (Pillager, Kind::Archer), (Ghast, Kind::Archer), (Zombie, Kind::Melee), (Slime, Kind::Melee), (Vindicator, Kind::Melee)] { assert_eq!(sort(k, false), Some(want), "{k:?}"); }
+        for k in [IronGolem, Enderman, ZombifiedPiglin, Piglin] { assert!(sort(k, false, false, true).is_none() && sort(k, true, false, true) == Some(Kind::Melee), "{k:?}"); }
+        // 被惹到的要還手；村莊的鐵巨人在追殭屍，不算
+        for k in [Enderman, ZombifiedPiglin] { assert_eq!(sort(k, false, true, true), Some(Kind::Melee), "{k:?}"); }
+        assert!(sort(IronGolem, false, true, true).is_none() && sort(Piglin, false, true, true).is_none() && sort(Piglin, false, false, false) == Some(Kind::Archer));
+        for (k, want) in [(EntityKind::Creeper, Kind::Creeper), (Pillager, Kind::Archer), (Ghast, Kind::Archer), (Zombie, Kind::Melee), (Slime, Kind::Melee), (Vindicator, Kind::Melee)] { assert_eq!(sort(k, false, false, true), Some(want), "{k:?}"); }
     }
     /// 夠強的時候只管看得到的和很近的；不夠強就全部都管
     #[test]
