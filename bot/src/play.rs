@@ -675,6 +675,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                             println!("        背包只剩 {} 格，先回家放東西再去挖石頭", act::room(bot)?);
                             if crate::home::warp(bot).await? {
                                 if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
+                                // 真的發生過：留下兩把快壞的石鎬，新的收進箱子，出門就說鎬不夠，跑去釣魚
+                                if let Err(e) = crate::manor::picks(bot).await { println!("        石鎬沒補好：{e}"); }
                                 println!("        背包空出 {} 格", act::room(bot)?);
                                 crate::home::leave(bot).await?;
                                 (roamed, no, all) = (true, 0, crate::bag(bot)?);

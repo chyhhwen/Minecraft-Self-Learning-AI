@@ -248,9 +248,11 @@ pub const PICKS: usize = 2;
 /// 真的發生過：蓋完才補石鎬，身上一把都沒有，拿著樓梯用手拆石頭
 pub async fn picks(bot: &Client) -> Try {
     // 要夠下礦一趟。真的發生過：剩 185 次，補的標準是 131、下礦的標準是 200，就一直不去挖
-    if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? >= crate::nether::DIGS { return Ok(()); }
-    let want = (act::count(bot, &ItemKind::StonePickaxe.into())? + 1).max(PICKS as i32);
-    craft(bot, &[("stone_pickaxe".to_string(), want)].into()).await?;
+    for _ in 0..3 {
+        if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? >= crate::nether::DIGS { return Ok(()); }
+        let want = (act::count(bot, &ItemKind::StonePickaxe.into())? + 1).max(PICKS as i32);
+        craft(bot, &[("stone_pickaxe".to_string(), want)].into()).await?;
+    }
     if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? == 0 { return Err("沒有石鎬".into()); }
     Ok(())
 }

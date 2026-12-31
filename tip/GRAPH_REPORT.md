@@ -3,7 +3,7 @@
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
 - 61 個程式檔、1598 個函式、97 個型別、66 節文件。測試不算。
-- 4,827 條找到的關係（程式或文件裡真的寫著），477 條推測的（用名字或用字猜的，可能錯）。
+- 4,828 條找到的關係（程式或文件裡真的寫著），476 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -79,7 +79,6 @@
 
 - 每一步的順序：`play`
 - 保命：`magic`、`brawl`、`act`
-- 裝備：`act`
 - 火把和木炭：`light`
 - 練等級：`points`
 - 地底狩獵點：`hunt`
