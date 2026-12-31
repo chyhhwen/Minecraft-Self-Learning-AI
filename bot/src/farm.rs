@@ -504,13 +504,22 @@ fn chores(bot: &Client, water: BlockPos, can: bool) -> azalea::Result<Chores> {
     }
     Ok(c)
 }
+/// 哪一塊田先做：空很多格的先種，其他照原來的順序。
+/// 真的發生過：每趟都從第一塊開始收，時間用完就回家，最後一塊一直只有 24 株
+fn turns(gaps: &[usize]) -> Vec<usize> {
+    let mut all: Vec<usize> = (0..gaps.len()).collect();
+    all.sort_by_key(|&i| std::cmp::Reverse(if gaps[i] >= 20 { gaps[i] } else { 0 }));
+    all
+}
 /// 大田的木框和土鋪好了，就倒水、翻土、種下去；熟了就收。以前開的小田被大田蓋掉的就不再記。最多做 secs 秒
 pub async fn plough(bot: &Client, secs: u64) -> Try {
     let begin = std::time::Instant::now();
     let have = |k: ItemKind| act::count(bot, &k.into()).map(|n| n + crate::boxes::holds(&crate::boxes::name(k)));
     let (hay, seeds) = (have(ItemKind::HayBlock)?, act::count(bot, &ItemKind::WheatSeeds.into())?);
     let full = piled(hay, have(ItemKind::Wheat)?);
-    for water in build::fields() {
+    let fields = build::fields();
+    let gaps = fields.iter().map(|&w| chores(bot, w, seeds > 0).map(|c| c.gaps)).collect::<azalea::Result<Vec<_>>>()?;
+    for water in turns(&gaps).into_iter().map(|i| fields[i]) {
         let left = secs.saturating_sub(begin.elapsed().as_secs());
         if left == 0 { return Ok(()); }
         // 真的發生過：商店整天不收乾草塊，她還是一直收，三分之一的時間都在田裡，一千多塊堆著。種滿了就先放著
@@ -1103,6 +1112,7 @@ mod tests {
     #[test]
     fn strolls_around_the_water() {
         assert_eq!([0, 29, 100, 160, 500].map(hoes), [2, 1, 1, 0, 0]);
+        assert_eq!((turns(&[0, 0, 5, 3, 56]), turns(&[0, 30, 80]), turns(&[])), (vec![4, 0, 1, 2, 3], vec![2, 1, 0], vec![]));
         // 人在田外面，田裡整片都不能走：直接走到中間沒有路，走到木框邊才有，再從裡面走過去
         let water = BlockPos::new(0, 63, 0);
         let fence = Fence { farms: big(water), ..Default::default() };
