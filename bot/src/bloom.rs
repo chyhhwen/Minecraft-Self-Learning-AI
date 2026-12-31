@@ -1,11 +1,11 @@
 //! 骨粉催花：多的種子放進堆肥桶變成骨粉，灑在自己領地的空草地上會長出花，再拿蓋東西缺的那幾種。
-//! 種子一顆有三成機會疊一層，疊滿七層再等一下就有一個骨粉，平均 21 顆換一個。會長哪幾種花看地方，長不出缺的就不再試
+//! 種子一顆有三成機會疊一層，疊滿七層再等一下就有一個骨粉，平均 21 顆換一個。會長哪幾種花看生態，長不出缺的就不做骨粉
 use crate::{act::{self, Try}, boxes, build, forage, grove, manor, see::{self, Fence}, smith, stock::{self, Pile}};
 use azalea::block::BlockState;
 use azalea::prelude::*;
-use azalea::registry::builtin::{BlockKind, ItemKind};
+use azalea::registry::{builtin::{BlockKind, ItemKind}, data::Biome};
 use azalea::BlockPos;
-use std::sync::{Mutex, atomic::{AtomicU32, Ordering::Relaxed}};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}};
 use std::time::{Duration, Instant};
 
 /// 骨粉催得出來的花
@@ -22,6 +22,25 @@ static DULL: AtomicU32 = AtomicU32::new(0);
 /// 這場灑過的地方，下次換一塊，長的花會不一樣
 static USED: Mutex<Vec<BlockPos>> = Mutex::new(vec![]);
 
+/// 離蓋的東西幾格以上才灑。整個帝國都畫滿了，隔遠一點就找不到一塊夠大的草地
+const FAR: i32 = 1;
+/// 這種地方灑骨粉，會長出 FLOWERS 的哪幾種。照 wiki：平原和繁花森林都有，草甸沒有鬱金香，其他的只有罌粟和蒲公英
+fn grows(b: &Biome) -> &'static [&'static str] {
+    match b {
+        Biome::Plains | Biome::SunflowerPlains | Biome::FlowerForest => &FLOWERS,
+        Biome::Meadow => &["cornflower", "poppy", "dandelion", "oxeye_daisy"],
+        _ => &["poppy", "dandelion"],
+    }
+}
+/// 灑在哪裡：長得出缺的花、四周草最多的那格。認不得的生態也試試看
+fn place(bot: &Client, want: &Pile) -> azalea::Result<Option<BlockPos>> {
+    let Some(door) = build::door() else { return Ok(None) };
+    let (used, land) = (USED.lock().unwrap().clone(), build::vacant(FAR));
+    let world = bot.world()?;
+    let world = world.read();
+    let cells: Vec<(i32, i32)> = land.into_iter().filter(|&(x, z)| world.get_biome(BlockPos::new(x, door.y, z)).is_none_or(|b| grows(&b).iter().any(|k| want.contains_key(*k)))).collect();
+    Ok(meadow(|p| world.get_block_state(p), &cells, door.y, &used))
+}
 /// 蓋東西還缺哪些花、各幾朵。身上和箱子裡有的不算缺
 fn wanted(bot: &Client) -> azalea::Result<Pile> {
     let mut lack = manor::tally(&build::todo_now(bot)?, &stock::with(&stock::bag(bot)?, &boxes::all())).2;
@@ -33,7 +52,13 @@ fn spare(seeds: i32, meal: i32) -> i32 { let n = ((BATCH - meal).max(0) * EACH).
 
 /// 在家裡：缺花的話，拿多的種子做骨粉帶著。回傳等一下要不要去灑
 pub async fn pack(bot: &Client) -> Try<bool> {
-    if DULL.load(Relaxed) >= MISS || wanted(bot)?.is_empty() { return Ok(false); }
+    let want = wanted(bot)?;
+    if DULL.load(Relaxed) >= MISS || want.is_empty() { return Ok(false); }
+    if place(bot, &want)?.is_none() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) { println!("        領地裡沒有灑骨粉長得出 {} 的草地", want.keys().cloned().collect::<Vec<_>>().join("、")); }
+        return Ok(false);
+    }
     let bag = |k: ItemKind| act::count(bot, &k.into());
     let all = build::boxes(bot)?.unwrap_or_default();
     if bag(ItemKind::BoneMeal)? < BATCH && boxes::holds("bone_meal") > 0 { boxes::some(bot, &all, "bone_meal", 1).await?; }
@@ -83,18 +108,14 @@ fn meadow(at: impl Fn(BlockPos) -> Option<BlockState>, cells: &[(i32, i32)], bas
 }
 /// 出門以後：走到自己的空草地灑骨粉，長出缺的花就拿。蓋好的花園在設計圖裡，不會拿到
 pub async fn tend(bot: &Client, fence: &Fence) -> Try {
-    let door = build::door().ok_or("沒有家")?;
-    let cells = build::vacant(3);
-    let mine: std::collections::HashSet<(i32, i32)> = cells.iter().copied().collect();
+    let mine: std::collections::HashSet<(i32, i32)> = build::vacant(FAR).into_iter().collect();
     let shears = act::count(bot, &ItemKind::Shears.into())? > 0;
     let (begin, first, mut left) = (Instant::now(), wanted(bot)?, wanted(bot)?);
     let sum = |p: &Pile| p.values().sum::<i32>();
     for _ in 0..BATCH / 2 {
         if left.is_empty() || act::count(bot, &ItemKind::BoneMeal.into())? == 0 || begin.elapsed().as_secs() > 180 { break; }
         crate::home::guard(bot).await?;
-        let used = USED.lock().unwrap().clone();
-        let spot = { let world = bot.world()?; let world = world.read(); meadow(|p| world.get_block_state(p), &cells, door.y, &used) };
-        let Some(p) = spot else { println!("        領地裡沒有空的草地可以灑骨粉"); break };
+        let Some(p) = place(bot, &left)? else { println!("        領地裡沒有別的草地可以灑骨粉"); break };
         USED.lock().unwrap().push(p);
         if let Err(e) = async { grove::beside(bot, fence, p).await?; sprinkle(bot, p, 2).await }.await { println!("        灑骨粉：{e}"); continue; }
         for _ in 0..12 {
@@ -153,7 +174,20 @@ mod tests {
         assert_eq!(meadow(|p: BlockPos| Some(if p.y < 64 { BlockKind::Stone } else { BlockKind::Air }.into()), &cells, 64, &[]), None);
         assert_eq!(meadow(|p: BlockPos| if p.y == 64 { Some(BlockKind::ShortGrass.into()) } else { land(p) }, &cells, 64, &[]), None, "長滿雜草的灑不了");
     }
-    /// 花的名字都是蓋東西會缺的那幾種
+    /// 現在的領地有沒有地方灑：NOW=網頁 /blocks 存下來的檔 cargo test recorded_land
     #[test]
-    fn flowers_are_on_the_list() { for k in FLOWERS { assert!(forage::WILD.contains(&k), "{k}"); } }
+    fn recorded_land_has_a_meadow() {
+        let Some((_near, chunks, by)) = build::recorded() else { return };
+        let cells: Vec<(i32, i32)> = build::vacant(FAR).into_iter().map(|c| (c.0 - by.x, c.1 - by.z)).collect();
+        let (mut used, base) = (vec![], build::door().unwrap().y);
+        while let Some(p) = meadow(|p| chunks.get_block_state(p), &cells, base, &used) { used.push(p); }
+        println!("空地 {} 格，灑得了 {} 個地方：{:?}", cells.len(), used.len(), used.iter().map(|p| *p + by).collect::<Vec<_>>());
+    }
+    /// 花的名字都是蓋東西會缺的那幾種，每種生態說的也都在清單上
+    #[test]
+    fn flowers_are_on_the_list() {
+        for k in FLOWERS { assert!(forage::WILD.contains(&k), "{k}"); }
+        for b in [Biome::Plains, Biome::Meadow, Biome::Forest, Biome::River] { assert!(grows(&b).iter().all(|k| FLOWERS.contains(k)), "{b:?}"); }
+        assert!(grows(&Biome::Plains).contains(&"cornflower") && !grows(&Biome::BirchForest).contains(&"cornflower") && !grows(&Biome::Meadow).contains(&"pink_tulip"));
+    }
 }

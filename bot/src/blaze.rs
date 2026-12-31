@@ -90,7 +90,7 @@ fn here(bot: &Client) -> azalea::Result<BlockPos> { Ok(see::block_at(bot.positio
 fn chunks(bot: &Client) -> azalea::Result<ChunkStorage> { Ok(bot.world()?.read().chunks.clone()) }
 fn most() -> f32 { *crate::MOST.lock().unwrap() }
 
-/// 找到過地獄堡壘嗎
+/// 找到過地獄要塞嗎
 pub fn found() -> bool { Notes::load(Goal::Rods).fort.is_some() }
 
 /// 找這個看過幾個區塊了
@@ -98,7 +98,7 @@ pub fn looked(goal: Goal) -> usize { Notes::load(goal).seen.len() }
 /// 記得的事：看過的區塊、要塞上看過的落腳處、走過的地方
 #[derive(Default)]
 struct Notes { /** 開過的箱子 */ opened: Vec<BlockPos>, /** 不用再找的那幾塊：放的是別的東西，或已經找完了 */ ruins: HashSet<(i32, i32)>, seen: HashSet<(i32, i32)>, fort: Option<BlockPos>, tops: Vec<BlockPos>, been: Vec<BlockPos> }
-/// 找堡壘時看過哪些區塊，和找到的堡壘在哪裡，給重播頁看
+/// 找要塞時看過哪些區塊，和找到的要塞在哪裡，給重播頁看
 pub fn known() -> (Vec<(i32, i32)>, Option<[i32; 3]>) { let n = Notes::load(Goal::Rods); let mut all: Vec<_> = n.seen.into_iter().collect(); all.sort(); (all, n.fort.map(|f| [f.x, f.y, f.z])) }
 fn zone(p: BlockPos) -> (i32, i32) { ((p.x >> 4).div_euclid(27), (p.z >> 4).div_euclid(27)) }
 /// 找這個的路上看到另一個，也記給它，下次直接去

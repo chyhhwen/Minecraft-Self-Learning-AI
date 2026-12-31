@@ -33,7 +33,7 @@ cargo test --release                   # 不用連伺服器
 ```
 
 - 連別台伺服器：設環境變數 `MC_SERVER`；要正版帳號再設 `MC_ACCOUNT`，第一次會印出微軟的登入連結。
-- 換伺服器要刪掉 `runs/` 裡的 `farms.txt`、`looked.txt`、`lava.txt`、`torches.txt`。
+- **換伺服器要先把 `runs/` 裡的 `.txt` 全部移走。** 裡面記的是這台伺服器的家、領地、田和箱子在哪裡，留著她會去挖那個位置。
 - **不要在別人家附近開始。** 只用原木、石頭或土蓋的房子她認不出來，會挖掉。
 - 她會往下挖很深，地上會留下洞和柱子。
 
@@ -52,11 +52,11 @@ cargo test --release                   # 不用連伺服器
 | `end:90`、`dragon:120`、`wings:120` | 找終界傳送門、打終界龍、去終界城拿鞘翅（未驗） |
 | `/指令 數字` | 開伺服器的選單再點第幾格，**可能會花錢**，見 [classes.md](tip/classes.md) |
 | `ticket` | 前面的指令被說沒有權限的話，開工單請管理員開放。例如 `menu /trash ticket`。`ticket:test` 是開一張寫明是測試的 |
-| `trial`、`trial:5`、`trial:long` | 只在本機測試伺服器：自己試各項功能，結果在 `runs/trial.txt` |
+| `trial`、`trial:5`、`trial:long` | 只在本機測試伺服器：自己試 30 項功能，結果在 `runs/trial.txt`。設了 `MC_ACCOUNT` 就不跑，才不會在真伺服器上試 |
 
 ## 看畫面
 
-- **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、整地和驗收的進度。只有這台電腦連得到，只能看。
+- **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、蓋到哪裡和還缺什麼、存了多少錢、開過的工單。只有這台電腦連得到，只能看。
 - **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。
 - **程式關聯圖**：開 `tip/graph.html`，或重播網頁的「程式關聯圖」。重點在 [GRAPH_REPORT.md](tip/GRAPH_REPORT.md)，程式改了用 `node tip/graph.js` 更新。
 - **迷你世界重播**：`runs/replay.html`。
@@ -96,8 +96,9 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/villager.rs`：跟路上的村民交易
 - `bot/src/swim.rs`：趴平快泳
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](tip/classes.md)
+- `bot/src/ticket.rs`：指令沒有權限就開工單，請管理員開放
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
-- `bot/src/grove.rs`：自己的橡樹園和水邊的甘蔗，自己種、自己收
+- `bot/src/grove.rs`：自己的橡樹園和甘蔗，自己種、自己收，水邊不夠就自己挖水坑
 - `bot/src/fell.rs`：砍完整棵樹，高的墊上去砍
 - `bot/src/magic.rs`：用技能模式放魔法打怪物
 - `bot/src/estate.rs`：設計帝國的樣子和先後順序
@@ -132,7 +133,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/trace.rs`：記錄真伺服器的場次，做成重播
 - `gpu/`：把訓練搬到顯示卡，還沒做完，見 [gpu/README.md](gpu/README.md)
 - `docs/index.html`、`app.js`、`style.css`：真伺服器重播和地獄追蹤的網頁，用 React 寫，不用編譯；`docs/vendor/` 是 React 和 htm
-- `docs/`：網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址
+- `docs/`：網頁和每一場的紀錄，會放上 GitHub Pages，不要放伺服器位址。`games/`、`list.js`、`gear.js` 是 bot 寫的，`progress.js` 是照 `plan.md` 產生的
 - `docs/graph.js`、`docs/graph-data.js`：程式關聯圖的畫面和資料，資料由 `tip/graph.js` 產生
 - `bot/server.ps1`：開本機測試伺服器
 

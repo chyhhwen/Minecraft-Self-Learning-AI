@@ -298,8 +298,11 @@ async fn prepare(bot: &Client) -> Try {
     let bag = stock::bag(bot)?;
     let have = stock::with(&bag, &boxes::all());
     let all = build::todo_now(bot)?;
-    let need = stock::afford(all.iter().map(|k| k.as_str()), &have, BATCH);
-    if need.is_empty() { return Ok(()); }
+    // 旁邊那塊缺材料、貼不上去的，這趟不用帶
+    let able = stock::afford(all.iter().map(|k| k.as_str()), &have, i32::MAX);
+    let near = build::sticking(bot, |k| able.contains_key(k))?;
+    let need = stock::afford(near.iter().map(|k| k.as_str()), &have, BATCH);
+    if need.is_empty() { if !all.is_empty() { println!("        還差 {} 塊，手上的材料都放不上去，要先去找缺的", all.len()); } return Ok(()); }
     println!("        還差 {} 塊，這趟先準備：{}", all.len(), need.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"));
     craft(bot, &need).await
 }
@@ -391,6 +394,8 @@ const SAND: i32 = 32;
 
 /// 大田以前種 48 株，模型是照那時候練的。種滿以後還是跟她說 48 株，不用重練
 const CROPS: u32 = 48;
+/// 還缺的原料，缺最多的在前，給畫面看
+pub static LACK: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(vec![]);
 /// 家和田的近況。離遠了看不到，所以記著最後一次在附近看到的
 #[derive(Default)]
 pub struct Ledger { /** 沒東西可蓋，有空去挖石頭賣或釣魚 */ pub idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, /** 設計圖上還沒放的每一塊 */ pub need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
@@ -418,6 +423,9 @@ impl Ledger {
         for (k, n) in crate::trek::short(&have) { let old = lack.entry(k.to_string()).or_default(); *old = n.max(*old); }
         // 背包滿了也不要把還缺的丟掉
         *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::saving())).collect();
+        let mut most: Vec<(String, i32)> = lack.iter().filter(|a| *a.1 > 0).map(|(k, n)| (k.clone(), *n)).collect();
+        most.sort_by_key(|a| -a.1);
+        *LACK.lock().unwrap() = most;
         self.lack = lack;
         // 金子要鐵鎬或鑽石鎬才挖得到
         let fine = act::count(bot, &vec![ItemKind::IronPickaxe, ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe].into())? > 0;

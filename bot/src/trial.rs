@@ -419,8 +419,10 @@ async fn one(bot: &Client, n: usize) -> Try<String> {
 fn chosen(what: &str) -> Vec<usize> {
     match what { "" => (0..LONG).collect(), "long" => (LONG..ALL.len()).collect(), n => n.parse::<usize>().ok().filter(|n| (1..=ALL.len()).contains(n)).map(|n| n - 1).into_iter().collect() }
 }
+/// 只看位址不夠：真伺服器從通道連的時候，位址也是 localhost。真伺服器一定要登入，測試伺服器不用，所以有帳號就不跑
+fn allowed(server: Option<&str>, account: bool) -> bool { !account && local(server) }
 pub async fn run(bot: &Client, what: &str) -> Try {
-    if !local(std::env::var("MC_SERVER").ok().as_deref()) { return Err("這是測試用的，只能連這台電腦的測試伺服器。先把 MC_SERVER 拿掉".into()); }
+    if !allowed(std::env::var("MC_SERVER").ok().as_deref(), std::env::var_os("MC_ACCOUNT").is_some()) { return Err("這是測試用的，只能連這台電腦的測試伺服器。先把 MC_SERVER 和 MC_ACCOUNT 拿掉".into()); }
     let list = chosen(what);
     if list.is_empty() { return Err(format!("要寫 trial、trial:long 或 trial:1 到 trial:{}", ALL.len()).into()); }
     let mut out: Vec<String> = vec![];
@@ -451,6 +453,7 @@ mod tests {
     fn only_runs_on_this_computer() {
         assert!(local(None) && local(Some("127.0.0.1")) && local(Some("localhost:25565")) && local(Some("[::1]:25565")));
         assert!(!local(Some("play.example.net")) && !local(Some("127.0.0.1.example.net")) && !local(Some("localhost.example.net:25565")) && !local(Some("10.0.0.5")) && !local(Some("")));
+        assert!(allowed(None, false) && allowed(Some("localhost"), false) && !allowed(Some("localhost"), true) && !allowed(None, true) && !allowed(Some("play.example.net"), false));
     }
     #[test]
     fn picks_what_to_try() {

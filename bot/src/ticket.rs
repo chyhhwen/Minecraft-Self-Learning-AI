@@ -110,6 +110,11 @@ fn save(state: &str, k: &str) -> Try {
     use std::io::Write;
     Ok(writeln!(std::fs::OpenOptions::new().create(true).append(true).open(FILE)?, "{state} {k}")?)
 }
+/// 送出去的工單在請管理員開放哪些指令，給畫面看
+pub fn sent() -> Vec<String> {
+    let all = std::fs::read_to_string(FILE).unwrap_or_default();
+    all.lines().filter_map(|l| l.strip_prefix("ok ")).filter(|k| *k != "test").map(String::from).collect()
+}
 /// 把記下來的都開成工單。在家、沒事的時候做，做不成也不影響玩
 pub async fn file(bot: &Client) {
     let want = std::mem::take(&mut *WANT.lock().unwrap());

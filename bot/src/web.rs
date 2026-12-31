@@ -74,7 +74,7 @@ fn now(bot: &Client, log: &State, map: bool) -> azalea::Result<String> {
         Some(w.view().iter().map(|k| format!("{k:x}")).collect())
     } else { None };
     // 養了什麼、進地獄還差什麼，變得慢，跟四周的格子一起送
-    let plans = if map { Some(json!({ "chose": TASK_NAMES.iter().zip(chose).filter(|c| c.1 > 0).collect::<Vec<_>>(), "land": crate::claim::load().len(), "coins": crate::coin::goal(), "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)?, "left": crate::reclaim::left(), "level": *crate::build::LEVEL.lock().unwrap(), "check": *crate::build::CHECK.lock().unwrap(), "building": crate::build::newest(), "boxes": if crate::build::door().is_some() { crate::boxes::shelf() } else { vec![] }, "kills": crate::hunt::KILLED.load(std::sync::atomic::Ordering::Relaxed), "fort": crate::blaze::found(),
+    let plans = if map { Some(json!({ "chose": TASK_NAMES.iter().zip(chose).filter(|c| c.1 > 0).collect::<Vec<_>>(), "land": crate::claim::load().len(), "coins": crate::coin::goal(), "lack": *crate::manor::LACK.lock().unwrap(), "asked": crate::ticket::sent(), "pens": crate::ranch::kept(bot)?, "hell": crate::nether::progress(bot)?, "left": crate::reclaim::left(), "level": *crate::build::LEVEL.lock().unwrap(), "check": *crate::build::CHECK.lock().unwrap(), "building": crate::build::newest(), "boxes": if crate::build::door().is_some() { crate::boxes::shelf() } else { vec![] }, "kills": crate::hunt::KILLED.load(std::sync::atomic::Ordering::Relaxed), "fort": crate::blaze::found(),
         "rods": crate::act::count(bot, &azalea::registry::builtin::ItemKind::BlazeRod.into())? + crate::boxes::holds("blaze_rod") })) } else { None };
     let mut mobs = vec![];
     for e in see::near::<Without<LocalEntity>>(bot)?.iter().take(40) {

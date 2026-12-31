@@ -137,7 +137,6 @@ pub async fn pluck(bot: &Client, fence: &Fence, lack: &Pile, shears: bool, no: i
 mod tests {
     use super::*;
     use BlockKind::*;
-    /// 只挑缺的；甘蔗留最底下那格；沒有剪刀就不剪樹葉
     /// 皮革不用出門找；要剪的，有剪刀才算
     #[test]
     fn seeks_only_what_is_out_there() {
@@ -146,6 +145,7 @@ mod tests {
             assert_eq!((seek(&lack(all), false), seek(&lack(all), true)), (bare, sharp), "{all:?}");
         }
     }
+    /// 只挑缺的；甘蔗留最底下那格；沒有剪刀就不剪樹葉
     #[test]
     fn picks_only_what_is_missing() {
         let me = BlockPos::new(0, 64, 0);

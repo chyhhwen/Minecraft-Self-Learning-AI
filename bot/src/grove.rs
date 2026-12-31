@@ -1,6 +1,6 @@
 //! 自己的橡樹園：領地裡以後也不蓋東西的空地，種橡樹苗，長大了砍來蓋房子，砍完馬上補種。
-//! 甘蔗也在這裡：種在領地的水邊，收的時候留最底下一截，會再長
-use crate::{act::{self, Try}, boxes, build, fell, see::{self, Fence}};
+//! 甘蔗也在這裡：種在領地的水邊，收的時候留最底下一截，會再長。水邊種不滿就自己挖一格水坑，四邊各種一叢
+use crate::{act::{self, Try}, boxes, build, farm, fell, see::{self, Fence}};
 use azalea::registry::{builtin::{BlockKind, ItemKind}, holder::default::VANILLA_TAGS, tags::blocks as tag};
 use azalea::{BlockPos, block::BlockState, physics::collision::BlockWithShape, prelude::*};
 use std::collections::HashSet;
@@ -16,6 +16,9 @@ const SKY: i32 = 8;
 const MOST: usize = 24;
 /// 甘蔗最多種幾叢，隔一格種一叢，打水和釣魚才有地方站
 const CANES: usize = 16;
+/// 自己挖的水坑彼此隔幾格，中間才有地方走
+const PITS: i32 = 4;
+const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 /// 箱子裡有這麼多甘蔗就不再種也不再收。蓋完整個帝國的書櫃大約要這麼多
 const PLENTY: i32 = 270;
 
@@ -70,18 +73,36 @@ fn bank(at: impl Fn(BlockPos) -> Option<BlockState>, x: i32, z: i32, base: i32) 
         // 橡樹園的樹葉會蓋過來
         if s.is_air() || act::replaceable(s) && !wet(p) || BlockKind::from(s).to_str().ends_with("_leaves") { continue; }
         let open = (1..=3).all(|n| at(p.up(n)).is_some_and(|s| s.is_air() || n == 1 && s.is_collision_shape_empty()));
-        let damp = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(a, b)| wet(p + BlockPos::new(a, 0, b)));
+        let damp = SIDES.iter().any(|&(a, b)| wet(p + BlockPos::new(a, 0, b)));
         return (VANILLA_TAGS[tag::SUPPORTS_SUGAR_CANE].contains(&s.into()) && y + 1 >= base && damp && open).then_some((p.up(1), State::Bare));
     }
     None
 }
-/// 種好的都算，再從離 door 近的水邊挑空的，隔一格種一叢。no 是不能種的地方，旁邊沒地方站的也不種
-fn banks(at: impl Fn(BlockPos) -> Option<BlockState>, land: &[(i32, i32)], door: BlockPos, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, State)> {
-    let (mut got, mut bare): (Vec<_>, Vec<_>) = land.iter().filter_map(|&(x, z)| bank(&at, x, z, door.y)).partition(|s| s.1 != State::Bare);
+/// 種好的都算，再來是自己挖的水坑四邊，最後從離 door 近的水邊挑空的，隔一格種一叢。no 是不能種的地方，旁邊沒地方站的也不種
+fn banks(at: impl Fn(BlockPos) -> Option<BlockState>, land: &[(i32, i32)], wells: &[BlockPos], door: BlockPos, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, State)> {
+    let side: HashSet<(i32, i32)> = wells.iter().flat_map(|w| SIDES.map(|(a, b)| (w.x + a, w.z + b))).collect();
+    let mine = |p: BlockPos| side.contains(&(p.x, p.z));
+    let all: HashSet<(i32, i32)> = land.iter().copied().chain(side.iter().copied()).collect();
+    let (mut got, mut bare): (Vec<_>, Vec<_>) = all.into_iter().filter_map(|(x, z)| bank(&at, x, z, door.y)).partition(|s| s.1 != State::Bare);
     bare.retain(|s| !no(s.0) && !stands(&at, door, s.0, 1).is_empty());
-    bare.sort_by_key(|s| (s.0.distance_squared_to(door), s.0.x, s.0.z));
-    for s in bare { if got.len() < CANES && got.iter().all(|g| (g.0.x - s.0.x).abs().max((g.0.z - s.0.z).abs()) > 1) { got.push(s); } }
+    bare.sort_by_key(|s| (!mine(s.0), s.0.distance_squared_to(door), s.0.x, s.0.z));
+    for s in bare { if got.len() < CANES && (mine(s.0) || got.iter().all(|g| (g.0.x - s.0.x).abs().max((g.0.z - s.0.z).abs()) > 1)) { got.push(s); } }
     got
+}
+/// 下一個水坑挖在哪裡，回傳水坑上面那格：離 door 近的平地，五格都是土、跟地面一樣高、上面空的，水才不會流掉，甘蔗也長得高。
+/// free 是離蓋的東西夠遠的地方，整地時水不會被填掉。記過但是沒有水的先補，才不會越挖越多
+fn pit(at: impl Fn(BlockPos) -> Option<BlockState>, free: &[(i32, i32)], wells: &[BlockPos], door: BlockPos, no: impl Fn(BlockPos) -> bool) -> Option<BlockPos> {
+    let flat = |p: BlockPos| at(p.down(1)).is_some_and(soil) && (0..3).all(|n| at(p.up(n)).is_some_and(|s| s.is_air() || n == 0 && act::replaceable(s) && s.is_collision_shape_empty() && !crate::go::wet(s)));
+    let ok = |p: BlockPos| at(p.down(2)).is_some_and(|s| s.is_collision_shape_full()) && SIDES.iter().all(|&(a, b)| { let q = p + BlockPos::new(a, 0, b); flat(q) && !no(q) });
+    wells.iter().map(|w| w.up(1)).find(|&p| at(p.down(1)).is_some_and(|s| !crate::go::wet(s)) && ok(p)).or_else(|| {
+        free.iter().filter(|(x, z)| wells.iter().all(|w| (w.x - x).abs().max((w.z - z).abs()) >= PITS)).map(|&(x, z)| BlockPos::new(x, door.y, z))
+            .filter(|&p| flat(p) && ok(p)).min_by_key(|p| (p.distance_squared_to(door), p.x, p.z))
+    })
+}
+/// 樹苗旁邊和小麥田裡不種甘蔗
+fn kept() -> impl Fn(BlockPos) -> bool {
+    let (trees, farms) = (pick(&build::vacant(CLEAR)), farm::load());
+    move |p| trees.iter().any(|t| (t.0 - p.x).abs().max((t.1 - p.z).abs()) <= 1) || farms.iter().any(|f| f.has(p))
 }
 /// 每一棵樹或每一叢甘蔗的位置和現在怎樣
 fn look(bot: &Client, crop: Crop) -> azalea::Result<Vec<(BlockPos, State)>> {
@@ -91,11 +112,8 @@ fn look(bot: &Client, crop: Crop) -> azalea::Result<Vec<(BlockPos, State)>> {
     let at = |p| world.get_block_state(p);
     Ok(match crop {
         Crop::Oak => pick(&build::vacant(CLEAR)).into_iter().filter_map(|(x, z)| spot(at, x, z, door.y)).collect(),
-        // 離蓋的東西兩格內的水，整地時會填掉。樹苗旁邊和小麥田裡也不種
-        Crop::Cane => {
-            let (trees, farms) = (pick(&build::vacant(CLEAR)), crate::farm::load());
-            banks(at, &build::vacant(4), door, |p| trees.iter().any(|t| (t.0 - p.x).abs().max((t.1 - p.z).abs()) <= 1) || farms.iter().any(|f| f.has(p)))
-        }
+        // 離蓋的東西兩格內的水，整地時會填掉
+        Crop::Cane => banks(at, &build::vacant(4), &build::wells(), door, kept()),
     })
 }
 /// 甘蔗夠多了，不用再種也不用再收
@@ -106,8 +124,9 @@ pub async fn pack(bot: &Client, crop: Crop) -> Try {
     let seed = crop.seed().0;
     let name = boxes::name(seed);
     if enough(crop) || boxes::holds(&name) == 0 { return Ok(()); }
-    // 樹砍了要補種，甘蔗收了會自己長
-    let want = look(bot, crop)?.iter().filter(|s| s.1 == State::Bare || crop == Crop::Oak && s.1 == State::Grown).count() as i32;
+    // 樹砍了要補種，甘蔗收了會自己長。甘蔗沒地方種會自己挖水坑，所以算還差幾叢
+    let all = look(bot, crop)?;
+    let want = if crop == Crop::Cane { CANES as i32 - all.iter().filter(|s| s.1 != State::Bare).count() as i32 } else { all.iter().filter(|s| matches!(s.1, State::Bare | State::Grown)).count() as i32 };
     if act::count(bot, &vec![seed].into())? >= want { return Ok(()); }
     let all = build::boxes(bot)?.ok_or("沒有箱子")?;
     boxes::some(bot, &all, &name, 1).await
@@ -118,6 +137,7 @@ pub async fn tend(bot: &Client, fence: &Fence, crop: Crop, secs: u64) -> Try {
     let begin = Instant::now();
     let (mut cut, mut put, mut bad) = (0, 0, HashSet::new());
     let (mut why, mut fails) = (String::new(), 0);
+    if crop == Crop::Cane && let Err(e) = tokio::time::timeout(std::time::Duration::from_secs(secs), soak(bot, fence)).await.unwrap_or_else(|_| Err("時間到了，剩下的下次再挖".into())) { act::press(bot, (None, false)); println!("        挖水坑：{e}"); }
     // 一直做不到就不要耗在這裡
     while begin.elapsed().as_secs() < secs && fails < 4 {
         let me = see::block_at(bot.position()?);
@@ -143,6 +163,25 @@ pub async fn tend(bot: &Client, fence: &Fence, crop: Crop, secs: u64) -> Try {
     if cut + put + fails > 0 && build::door().is_some_and(|d| d.distance_squared_to(see::block_at(bot.position().unwrap_or_default())) > 24 * 24) && crate::home::warp(bot).await? { build::leave(bot).await?; }
     if cut + put > 0 || !why.is_empty() { println!("        {}：收了 {cut} 棵，種了 {put} 棵{}", crop.name(), if why.is_empty() { String::new() } else { format!("，{why}") }); }
     Ok(())
+}
+/// 手上的甘蔗沒有水邊可以種，就挖水坑：打水、挖一格、倒進去。
+/// 真的發生過：領地整平以後岸邊都鋪成草地，整塊領地連一叢都種不下
+async fn soak(bot: &Client, fence: &Fence) -> Try {
+    loop {
+        let all = look(bot, Crop::Cane)?;
+        let bare = all.iter().filter(|s| s.1 == State::Bare).count() as i32;
+        if all.len() + 1 >= CANES || act::count(bot, &ItemKind::SugarCane.into())? <= bare { return Ok(()); }
+        let door = build::door().ok_or("沒有家")?;
+        let (free, wells, no) = (build::vacant(2), build::wells(), kept());
+        let spot = { let world = bot.world()?; let world = world.read(); pit(|p| world.get_block_state(p), &free, &wells, door, no) };
+        let p = spot.ok_or("領地裡沒有地方可以挖")?;
+        farm::fill(bot, fence).await?;
+        beside(bot, fence, p).await?;
+        // 先記再挖，才不會挖到一半又被當成洞填掉
+        build::keep_well(p.down(1))?;
+        farm::pour(bot, p).await?;
+        println!("        挖了一格水坑種甘蔗，在 {} {} {}", p.x, p.y - 1, p.z);
+    }
 }
 /// 走到 p 旁邊那格，要過籬笆就走門
 pub async fn beside(bot: &Client, fence: &Fence, p: BlockPos) -> Try {
@@ -265,13 +304,13 @@ mod tests {
         let (_near, chunks) = flat(&put);
         let land: Vec<(i32, i32)> = (0..16).flat_map(|x| (0..16).map(move |z| (x, z))).collect();
         let door = BlockPos::new(8, 70, 4);
-        let got = banks(|p| chunks.get_block_state(p), &land, door, |_| false);
+        let got = banks(|p| chunks.get_block_state(p), &land, &[], door, |_| false);
         assert!(got.contains(&(BlockPos::new(11, 70, 7), State::Young)));
         assert!(got.len() > 8 && got.len() <= CANES, "{got:?}");
         assert!(got.iter().all(|(p, _)| p.y == 70 && [7, 11].contains(&p.z)), "只在湖的兩邊 {got:?}");
         for (i, a) in got.iter().enumerate() { for b in &got[..i] { assert!((a.0.x - b.0.x).abs().max((a.0.z - b.0.z).abs()) > 1); } }
         // 不能種的那邊就不種，種過的還是要收
-        let got = banks(|p| chunks.get_block_state(p), &land, door, |p| p.z == 7);
+        let got = banks(|p| chunks.get_block_state(p), &land, &[], door, |p| p.z == 7);
         assert_eq!(got.iter().filter(|a| a.0.z == 7).count(), 1);
     }
     /// 三條水中間夾著土：先種離門近的，種到 16 叢為止；四面都是水的小島沒地方站，不種；種過頭的也都要收
@@ -281,7 +320,7 @@ mod tests {
         let ditch: Vec<_> = (-8..8).flat_map(|x| [-7, -3, 1, 5].map(|z| (x, -1, z, Water))).collect();
         let land: Vec<(i32, i32)> = (0..16).flat_map(|x| (0..16).map(move |z| (x, z))).collect();
         let door = BlockPos::new(8, 70, 0);
-        let see = |put: &[(i32, i32, i32, BlockKind)]| { let (_near, chunks) = flat(put); banks(|p| chunks.get_block_state(p), &land, door, |_| false) };
+        let see = |put: &[(i32, i32, i32, BlockKind)]| { let (_near, chunks) = flat(put); banks(|p| chunks.get_block_state(p), &land, &[], door, |_| false) };
         let got = see(&ditch);
         assert_eq!(got.len(), CANES);
         assert!(got.iter().all(|a| a.0.z <= 6), "先種離門近的 {got:?}");
@@ -309,6 +348,51 @@ mod tests {
         let after = |q: BlockPos| if cut.contains(&q) { Some(Air.into()) } else { at(q) };
         assert_eq!(stands(after, me, p, 1), [BlockPos::new(9, 70, 8)]);
         assert!(leaves(after, from, p).is_empty());
+    }
+    /// 沒有水邊就自己挖：一個水坑四邊都種得到、也都站得到人，水坑彼此隔開，斜坡和石頭地不挖
+    #[test]
+    fn digs_its_own_pits() {
+        use BlockKind::*;
+        let mut put: Vec<(i32, i32, i32, BlockKind)> = (-8..8).flat_map(|x| (-8..8).flat_map(move |z| [(x, -1, z, if z < -4 { Stone } else { GrassBlock }), (x, -2, z, Dirt)])).collect();
+        put.push((0, 0, 0, ShortGrass));
+        let (_near, chunks) = flat(&put);
+        let at = |p| chunks.get_block_state(p);
+        let land: Vec<(i32, i32)> = (1..15).flat_map(|x| (1..15).map(move |z| (x, z))).collect();
+        let (door, mut wells) = (BlockPos::new(8, 70, 0), vec![]);
+        assert!(banks(at, &land, &wells, door, |_| false).is_empty());
+        while let Some(p) = pit(at, &land, &wells, door, |_| false) {
+            assert!(p.y == 70 && p.z >= 5, "挖在石頭上 {p:?}");
+            chunks.set_block_state(p, Air.into());
+            chunks.set_block_state(p.down(1), Water.into());
+            wells.push(p.down(1));
+            assert_eq!(banks(at, &[], &wells, door, |_| false).len(), (wells.len() * 4).min(CANES));
+        }
+        assert!(wells.len() >= 4, "只挖了 {} 個", wells.len());
+        for (i, a) in wells.iter().enumerate() { for b in &wells[..i] { assert!((a.x - b.x).abs().max((a.z - b.z).abs()) >= PITS); } }
+        assert_eq!(pit(at, &land, &[], door, |_| true), None, "旁邊是樹或田的不挖");
+        for empty in [Air, Dirt] {
+            chunks.set_block_state(wells[0], empty.into());
+            assert_eq!(banks(at, &[], &wells[..1], door, |_| false), [], "沒有水就種不了");
+            assert_eq!(pit(at, &land, &wells, door, |_| false), Some(wells[0].up(1)), "先把水補回去，不挖新的");
+        }
+    }
+    /// 現在的領地種得下幾叢甘蔗：NOW=網頁 /blocks 存下來的檔 cargo test recorded_land
+    #[test]
+    fn recorded_land_has_room_for_cane() {
+        let Some((_near, chunks, by)) = build::recorded() else { return };
+        let at = |p| chunks.get_block_state(p);
+        let (door, no, mut wells) = (build::door().unwrap() - by, kept(), vec![]);
+        let here = |far: i32| build::vacant(far).into_iter().map(|c| (c.0 - by.x, c.1 - by.z)).filter(|c| (2..86).contains(&c.0) && (2..86).contains(&c.1)).collect::<Vec<_>>();
+        let no = |p: BlockPos| no(p + by);
+        println!("本來的水邊種得下 {} 叢", banks(at, &here(4), &wells, door, no).len());
+        while banks(at, &here(4), &wells, door, no).len() + 1 < CANES {
+            let p = pit(at, &here(2), &wells, door, no).expect("沒有地方可以挖水坑");
+            chunks.set_block_state(p, BlockKind::Air.into());
+            chunks.set_block_state(p.down(1), BlockKind::Water.into());
+            wells.push(p.down(1));
+        }
+        println!("挖 {} 個水坑：{:?}", wells.len(), wells.iter().map(|w| *w + by).collect::<Vec<_>>());
+        for (p, _) in banks(at, &here(4), &wells, door, no) { assert!(!stands(at, door, p, 1).is_empty()); }
     }
     #[test]
     fn real_land_has_room_for_trees() {

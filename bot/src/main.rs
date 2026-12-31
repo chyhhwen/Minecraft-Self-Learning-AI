@@ -214,7 +214,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.doing = "站著".into();
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
-                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("dragon:", "去打終界龍"), ("wings:", "去終界城找鞘翅"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
+                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找要塞"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("dragon:", "去打終界龍"), ("wings:", "去終界城找鞘翅"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
                 if playing() || trip.is_some() { tokio::spawn(trace::record(bot.clone(), state.clone(), trip)); }
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
                 else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }

@@ -34,7 +34,7 @@ const result = k => {
   return [s && (s.includes('過關') ? '過關' : '滿 1 小時，沒過關'), e && e.replace('這場結束：', '')].filter(Boolean).join('，') || '沒有寫結果';
 };
 // 她去做的大事。回過家才算下一趟
-const WENT = { 地底狩獵: '去地底狩獵', 探險: '去探險', 往地底找岩漿: '往地底找岩漿', 做黑曜石: '去做黑曜石', 挖蓋東西的石頭: '到地底挖石頭', 挖沙子: '去挖沙子', 挖土: '去外面挖土', 砍木頭: '去砍木頭', 回收工作台和熔爐: '去收以前放的工作台和熔爐' };
+const WENT = { 地底狩獵: '去地底狩獵', 探險: '去探險', 往地底找岩漿: '往地底找岩漿', 做黑曜石: '去做黑曜石', 挖蓋東西的石頭: '到地底挖石頭', 挖沙子: '去挖沙子', 挖土: '去外面挖土', 砍木頭: '去砍木頭', 回收工作台和熔爐: '去收以前放的工作台和熔爐', 找材料: '出門找花和材料', 釣魚: '去釣魚', 養動物: '去顧動物', 跟村民交易: '跟村民交易', 練等級: '去練等級' };
 const went = doing => WENT[doing] ?? (/^去(地獄|終界)/.test(doing) ? doing : undefined);
 // 事情：成績和結束、躲怪物、血很少。連在一起的合成一件。bad 是危險
 function events(P, marks) {
@@ -223,13 +223,13 @@ function Nether({ tabs, watch }) {
     const e = t.path.at(-1), a = sx(e[1]), b = sz(e[3]), o = N.gate && [sx(N.gate[0]), sz(N.gate[2])];
     // 終點在門的右邊就把門的字放左邊，才不會疊在一起
     const box = (a, b, s, left) => { x.fillStyle = col('ink'); x.strokeStyle = col('land'); x.lineWidth = 3; x.beginPath(); x.rect(a - 6, b - 8, 12, 16); x.stroke(); x.fill(); word(s, a, b, left); };
-    if (o) box(...o, '傳送門', a > o[0] && a - o[0] < 110); if (N.fort) box(sx(N.fort[0]), sz(N.fort[2]), '堡壘');
+    if (o) box(...o, '傳送門', a > o[0] && a - o[0] < 110); if (N.fort) box(sx(N.fort[0]), sz(N.fort[2]), '要塞');
     if (died(t)) { cross(a, b); word('死在這裡', a, b + 14); } else if (!o || Math.hypot(a - o[0], b - o[1]) > 24) { dot(a, b, col('blue')); word('這趟走到這裡', a, b); }
   };
   return html`<${Map_} name="她在地獄走過的路線" paint=${paint} spots=${spots} fresh="nether" foot=${0} />
-    <p className="where"><span><i></i>選到的這趟</span><span><i className="later"></i>其他趟</span><span>深色格子是找堡壘時看過的地方</span></p>
+    <p className="where"><span><i></i>選到的這趟</span><span><i className="later"></i>其他趟</span><span>深色格子是找要塞時看過的地方</span></p>
     <aside className="side card"><div className="top">${tabs}</div>
-      <div className="now"><h1>${N.fort ? '找到堡壘了' : '還沒找到堡壘'}</h1><${Facts} all=${[['進去過', `${T.filter(t => !rest(t)).length} 趟`], ['一共待了', span(T.reduce((a, t) => a + took(t), 0))], ['看過的地方', `${N.seen.length} 個區塊`], N.fort && ['堡壘在', N.fort.join(' / ')], ['死在那裡', `${T.filter(died).length} 次`]]} /></div>
+      <div className="now"><h1>${N.fort ? '找到要塞了' : '還沒找到要塞'}</h1><${Facts} all=${[['進去過', `${T.filter(t => !rest(t)).length} 趟`], ['一共待了', span(T.reduce((a, t) => a + took(t), 0))], ['看過的地方', `${N.seen.length} 個區塊`], N.fort && ['要塞在', N.fort.join(' / ')], ['死在那裡', `${T.filter(died).length} 次`]]} /></div>
       <div className="scroll"><h2>每一趟</h2><ul>${T.map((t, k) => html`<li key=${k}><button className=${`row num${k === one ? ' at' : ''}${died(t) ? ' bad' : ''}`} aria-pressed=${k === one} onClick=${() => setOne(k)}><time>${date(t.start + t.path[0][0])}</time><span>${died(t) ? '⚠ ' : ''}${ended(t)}<span className="sub">待了 ${span(took(t))}，離門最遠 ${far(t)} 格，血最低 ${low(t)}</span></span></button></li>`)}</ul>
         ${n >= 0 && html`<button className="text" onClick=${() => watch(n, t.path[0][0])}>看選到的這趟重播</button>`}</div></aside>`;
 }

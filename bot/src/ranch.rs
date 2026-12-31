@@ -168,7 +168,8 @@ pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
     if far(me, to) <= 20 && go::hop_by(bot, fence, to, most, by).await.is_ok() { return Ok(()); }
     let long = if far(me, to) <= 20 { 7. } else { 14. };
     let turn = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64);
-    for off in [0., 30., -30., 60., -60., 90., -90.] {
+    // 小屋裡面不當半路的落腳處；人就在小屋裡、別的都走不通才開小屋的門
+    for (huts, off) in [false, true].into_iter().flat_map(|h| [0., 30., -30., 60., -60., 90., -90.].map(|o| (h, o))) {
         let (a, b) = ((turn + f64::to_radians(off)).cos() * long, (turn + f64::to_radians(off)).sin() * long);
         let mid = {
             let world = bot.world()?;
@@ -177,7 +178,7 @@ pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
             let firm = |p: BlockPos| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_full());
             (0..=8).flat_map(|n| [n, -n]).map(|y| me + BlockPos::new(a.round() as i32, y, b.round() as i32)).find(|&p| clear(p) && clear(p.up(1)) && firm(p.down(1)))
         }.filter(|&m| aside(crate::build::enclosed, me, to, m));
-        if let Some(mid) = mid && go::hop_by(bot, fence, mid, most, 1).await.is_ok() { return Ok(()); }
+        if let Some(mid) = mid && go::hop_mid(bot, fence, mid, most, huts).await.is_ok() { return Ok(()); }
     }
     Err(format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z).into())
 }

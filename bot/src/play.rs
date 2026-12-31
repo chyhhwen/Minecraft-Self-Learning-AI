@@ -655,10 +655,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             continue;
         }
         if bench.is_some() && on != Some(TEND) { job = None; }
-        // 人在外圍籬笆裡面，AI 走路不會開門，要先出去。探險和顧田自己會開，不用
+        // 人在外圍籬笆或小屋裡面，AI 走路不會開門，要先出去。探險和顧田自己會開，不用
         let works = bench.map_or(!done || job.is_some_and(|j| j.0 < task::AFTER), |a| a != WAIT);
-        if step >= pent && works && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::build::enclosed(me) {
-            println!("        從外圍籬笆的門出去");
+        if step >= pent && works && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && (crate::build::enclosed(me) || crate::build::cooped(bot)?.is_some()) {
+            println!("        從{}的門出去", if crate::build::enclosed(me) { "外圍籬笆" } else { "小屋" });
             if let Err(e) = crate::build::go_out(bot, &fence).await { println!("        {e}"); pent = step + 30; }
             (roamed, no) = (true, 0);
             continue;

@@ -107,10 +107,15 @@ pub async fn set(bot: &Client, item: ItemKind) -> Try<BlockPos> {
     for _ in 0..40 { bot.wait_ticks(1).await; if is(act::block(bot, at)?) { return Ok(at); } }
     Err(format!("{} 放不下去", item.to_str()).into())
 }
-/// 把 set 放的收回來。收不回來只印出來，不擋後面的事
+/// 把 set 放的收回來，掉在旁邊的走過去撿。收不回來只印出來，不擋後面的事
 pub async fn lift(bot: &Client, at: BlockPos) -> Try {
-    if !act::block(bot, at)?.is_air() && let Err(e) = act::break_block(bot, at).await { println!("        {} 收不回來：{e}", BlockKind::from(act::block(bot, at)?).to_str()); }
-    bot.wait_ticks(20).await;
+    let s = act::block(bot, at)?;
+    if s.is_air() { return Ok(()); }
+    let what = BlockKind::from(s).to_str();
+    if let Err(e) = act::break_block(bot, at).await { println!("        {what} 收不回來：{e}"); }
+    // 床會掉在枕頭那一格，離人兩格，站著不動撿不到
+    for _ in 0..30 { act::fetch(bot, &see::Fence::default(), |k| k.to_str() == what)?; bot.wait_ticks(1).await; }
+    act::press(bot, (None, false));
     Ok(())
 }
 /// 旁邊一格可以暫時放鍛造台的地方

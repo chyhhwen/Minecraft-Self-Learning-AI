@@ -255,8 +255,8 @@ pub fn wield(bot: &Client) -> Try<bool> {
     grab(bot, slot, hotbar)?;
     Ok(false)
 }
-/// 進技能模式以前，把最好的武器放在第 9 格拿著。技能只佔前 8 格，放完手會回到第 9 格，
-/// 所以冷卻的時候還有武器和盾牌可以用
+/// 進技能模式以前，把最好的武器放在第 9 格拿著，希望冷卻的時候還有武器可以用。
+/// 這台伺服器做不到：看過 14 次，第 9 格都跟前 8 格一樣換成書。所以打精英怪不用魔法，見 magic::NINTH
 pub fn ninth(bot: &Client) -> Try {
     let Some((slot, _)) = weapon(bot)? else { return Ok(()) };
     let last = *bot.menu()?.hotbar_slots_range().end();

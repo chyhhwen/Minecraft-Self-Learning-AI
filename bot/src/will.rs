@@ -22,7 +22,7 @@ use Trip::*;
 impl Trip {
     /// 記在檔案裡的名字、畫面上寫什麼、最多去幾分鐘
     fn info(self) -> (&'static str, &'static str, u64) {
-        match self { Look => ("peek", "進地獄看一眼", 2), Debris => ("debris", "去地獄挖遠古遺骸", 20), Loot => ("loot", "去堡壘遺跡找升級模板", 60), Rods => ("rods", "去地獄找堡壘", 60), Pearls => ("pearls", "去地獄找終界珍珠", 60), Gate => ("end", "找終界傳送門", 90), Dragon => ("dragon", "去打終界龍", 120), Wings => ("wings", "去終界城找鞘翅", 120) }
+        match self { Look => ("peek", "進地獄看一眼", 2), Debris => ("debris", "去地獄挖遠古遺骸", 20), Loot => ("loot", "去堡壘遺跡找升級模板", 60), Rods => ("rods", "去地獄找要塞", 60), Pearls => ("pearls", "去地獄找終界珍珠", 60), Gate => ("end", "找終界傳送門", 90), Dragon => ("dragon", "去打終界龍", 120), Wings => ("wings", "去終界城找鞘翅", 120) }
     }
     pub fn label(self) -> &'static str { self.info().1 }
 }

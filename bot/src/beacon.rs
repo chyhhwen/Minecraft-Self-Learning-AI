@@ -15,6 +15,9 @@ const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/beacon.txt");
 /// 9 個鐵磚和餵的那一個，做完還要留幾個補裝備
 const IRON: i32 = 81 + 1 + 24;
 
+/// 離蓋的東西幾格以上。整個帝國都畫滿了，再遠就沒有地方
+const FAR: i32 = 2;
+
 /// 在家裡：材料都夠了就帶著。回傳等一下要不要去蓋
 pub async fn pack(bot: &Client) -> Try<bool> {
     let have = stock::with(&stock::bag(bot)?, &boxes::all());
@@ -32,7 +35,7 @@ fn ready(have: &stock::Pile) -> bool {
 /// 出門以後：挑離家最近的一塊平地蓋起來
 pub async fn raise(bot: &Client, fence: &Fence) -> Try {
     let door = build::door().ok_or("沒有家")?;
-    let cells = build::vacant(3);
+    let cells = build::vacant(FAR);
     let mid = { let world = bot.world()?; let world = world.read(); flat(|p| world.get_block_state(p), &cells, door) }.ok_or("領地裡沒有平的空地可以放烽火台")?;
     build::pass(bot, fence, mid.west(2)).await?;
     put(bot, fence, mid).await?;
@@ -85,6 +88,15 @@ mod tests {
         for n in 0..full.len() { let mut less = full; less[n].1 -= 1; assert!(!ready(&pile(&less)), "{:?}", full[n]); }
         assert!(ready(&pile(&[("beacon", 1), ("iron_block", 9), ("iron_ingot", 25)])));
         assert!(!ready(&pile(&[("beacon", 1), ("iron_block", 64)])), "還要一個鐵錠餵它");
+    }
+    /// 現在的領地放在哪裡：NOW=網頁 /blocks 存下來的檔 cargo test recorded_land
+    #[test]
+    fn recorded_land_fits_a_beacon() {
+        let Some((_near, chunks, by)) = build::recorded() else { return };
+        let cells: Vec<(i32, i32)> = build::vacant(FAR).into_iter().map(|c| (c.0 - by.x, c.1 - by.z)).collect();
+        let got = flat(|p| chunks.get_block_state(p), &cells, build::door().unwrap() - by).map(|p| p + by);
+        println!("烽火台：{got:?}");
+        assert!(got.is_some());
     }
     /// 挑近的平地：水上、上面有屋頂、不平的、不是自己的空地都不要
     #[test]

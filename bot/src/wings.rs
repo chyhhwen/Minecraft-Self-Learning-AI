@@ -24,7 +24,8 @@ static PUSH: AtomicU32 = AtomicU32::new(0);
 /// 飛行時間 1 的煙火大約推這麼久
 const BURN: u32 = 22;
 
-pub fn plugin(app: &mut App) { app.add_systems(GameTick, thrust.in_set(azalea::physics::PhysicsSystems).before(azalea::physics::ai_step)); }
+/// 要排在「鞘翅張開了沒」後面、算這一 tick 怎麼動的前面，每次的結果才會一樣
+pub fn plugin(app: &mut App) { app.add_systems(GameTick, thrust.in_set(azalea::physics::PhysicsSystems).after(azalea::movement::process_fall_flying_activation).before(azalea::physics::ai_step)); }
 fn thrust(mut all: Query<(&LookDirection, &FallFlying, &mut Physics), With<LocalEntity>>) {
     if PUSH.load(Relaxed) == 0 { return; }
     PUSH.fetch_sub(1, Relaxed);

@@ -534,10 +534,10 @@ mod tests {
         assert!(all > 20000 && logs >= 100, "{all} 種狀態，{logs} 種木頭");
     }
 
-    /// 一邊一直找生物、一邊一直寫入，不能卡死。用 Azalea 的 nearest_entities 查幾十次就會卡住
+    /// 一邊一直找生物、一邊一直寫入，不能卡死。用 Azalea 的 nearest_entities 查一兩百次就會卡住
     #[test]
     fn finding_mobs_never_locks_up() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc};
+        use std::{sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering::Relaxed}}, time::{Duration, Instant}};
         let mut ecs = azalea::ecs::world::World::new();
         let mut spawn = |x| ecs.spawn((WorldName(azalea::Identifier::new("a")), Position::new(Vec3::new(x, 0., 0.)), azalea::entity::Jumping(false))).id();
         let me = spawn(0.);
@@ -546,13 +546,20 @@ mod tests {
         let xs: Vec<f64> = near::<()>(&bot).unwrap().iter().map(|e| e.position().unwrap().x).collect();
         assert_eq!(xs, [0., 3., 5., 9.]);
 
-        let (stop, (done, wait)) = (Arc::new(AtomicBool::new(false)), mpsc::channel());
-        let (b, s) = (bot.clone(), stop.clone());
+        const ALL: u32 = 50_000;
+        let (stop, count) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+        let (b, s, c) = (bot.clone(), stop.clone(), count.clone());
         std::thread::spawn(move || while !s.load(Relaxed) { b.set_jumping(true); });
-        std::thread::spawn(move || { for _ in 0..50_000 { near::<()>(&bot).unwrap(); } done.send(()).unwrap(); });
-        let ok = wait.recv_timeout(std::time::Duration::from_secs(30)).is_ok();
+        std::thread::spawn(move || for _ in 0..ALL { near::<()>(&bot).unwrap(); c.fetch_add(1, Relaxed); });
+        // 卡死是完全不動，所以看有沒有進展，不看一共多久。電腦忙的時候全部做完要三十幾秒
+        let (mut last, mut since) = (0, Instant::now());
+        while last < ALL {
+            std::thread::sleep(Duration::from_millis(50));
+            let n = count.load(Relaxed);
+            if n > last { (last, since) = (n, Instant::now()); }
+            assert!(since.elapsed() < Duration::from_secs(10), "做到第 {n} 次就卡死了");
+        }
         stop.store(true, Relaxed);
-        assert!(ok, "卡死了");
     }
 
     /// 範圍外面和剛試過不行的格子要看成過不去；頭頂有東西就跳不上去
