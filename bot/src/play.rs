@@ -523,7 +523,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             }
         }
         // 沒東西可蓋就去釣魚，釣到的回家賣。已經決定要做別的就不去。真的發生過：剛說要去挖石頭，就先跑去釣魚 10 分鐘，石頭也忘了挖
-        if done && !weak && ledger.idle && job.is_none() && w.ticks >= angling && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks) && crate::fish::rod(bot)? {
+        // 能去挖石頭就先挖，比較賺也缺。真的發生過：清完背包出門要去挖，先被抓去釣了 10 分鐘，回來鎬又不夠了
+        let mine = w.ticks >= mason && ledger.rock().is_some() && miner.unfit(bot, w.ticks)?.is_none();
+        if done && !weak && ledger.idle && !mine && job.is_none() && w.ticks >= angling && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks) && crate::fish::rod(bot)? {
             state.0.lock().unwrap().doing = "釣魚".into();
             mood::think(bot, "釣魚");
             angling = w.ticks + HOUR / 4;

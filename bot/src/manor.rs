@@ -120,6 +120,8 @@ pub async fn settle(bot: &Client) -> Try {
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     if let Err(e) = restock(bot, &lack).await { println!("        沒補齊：{e}"); }
+    // 上面放東西只留兩把，剩的次數不夠下礦就再拿
+    if let Err(e) = picks(bot).await { println!("        石鎬沒補好：{e}"); }
     // 大田出門才種，種子要帶夠。真的發生過：種子都在箱子裡，48 株只種了 31 株
     if !build::fields().is_empty() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "wheat_seeds", ((crate::farm::BIG - act::count(bot, &ItemKind::WheatSeeds.into())?) as usize).div_ceil(64)).await { println!("        拿不出種子：{e}"); }

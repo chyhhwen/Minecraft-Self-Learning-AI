@@ -393,6 +393,16 @@ impl Miner {
         Ok(true)
     }
 }
+/// 站在 me，附近哪裡可以往下挖。在自己的領地附近的話，就挖在領地裡，也不挖在要蓋東西的地方。
+/// 真的發生過：帝國蓋大以後，大門 24 格內沒有空地了，挖石頭和狩獵都下不去，所以找不到就再找遠一點
+fn spot(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, land: Option<&build::Land>, fence: &Fence) -> Option<BlockPos> {
+    let mine = land.filter(|l| l.holds(me));
+    [24, 48].into_iter().find_map(|wide| {
+        let built = others(at, me, wide, fence);
+        let near = |inside: bool| dig::hole(at, me, wide, |p| !fence.out(p) && !see::close(p, &built) && if inside { mine.is_none_or(|l| l.free(p)) } else { land.is_none_or(|l| !l.taken(p)) });
+        near(true).or_else(|| near(false))
+    })
+}
 /// 在附近找個地方，挖進地底，把洞口封好
 pub async fn down(bot: &Client, fence: &Fence) -> Try {
     let me = see::block_at(bot.position()?);
@@ -400,12 +410,7 @@ pub async fn down(bot: &Client, fence: &Fence) -> Try {
     let top = {
         let world = bot.world()?;
         let world = world.read();
-        let at = |p| world.get_block_state(p);
-        let built = others(at, me, 24, fence);
-        // 在自己的領地附近的話，就挖在領地裡，也不挖在要蓋東西的地方
-        let mine = land.as_ref().filter(|l| l.holds(me));
-        let near = |inside: bool| dig::hole(at, me, 24, |p| !fence.out(p) && !see::close(p, &built) && if inside { mine.is_none_or(|l| l.free(p)) } else { land.as_ref().is_none_or(|l| !l.taken(p)) });
-        near(true).or_else(|| near(false))
+        spot(|p| world.get_block_state(p), me, land.as_ref(), fence)
     }.ok_or("附近沒有地方可以往下挖")?;
     println!("        從 {} {} {} 往下挖", top.x, top.y, top.z);
     for _ in 0..30 { if see::block_at(bot.position()?) == top { break; } calm(bot)?; go::hop(bot, fence, top, 8).await?; }
@@ -929,7 +934,9 @@ mod tests {
         for wide in [24, 40] {
             println!("{wide} 格內：都不管 {:?}，不管別人的 {:?}，不管要蓋的 {:?}，照規則 {:?}", dig::hole(at, me, wide, |_| true), dig::hole(at, me, wide, |p| !land.taken(p)), dig::hole(at, me, wide, |p| !see::close(p, &built)), dig::hole(at, me, wide, |p| !see::close(p, &built) && !land.taken(p)));
         }
-        let top = dig::hole(at, me, 24, |p| !see::close(p, &built) && land.free(p)).expect("領地裡找不到地方往下挖");
+        let begin = std::time::Instant::now();
+        let top = spot(at, me, Some(&land), &fence).expect("找不到地方往下挖");
+        println!("挖在 {top:?}，找了 {} 毫秒", begin.elapsed().as_millis());
         assert!(!built.iter().any(|&p| land.holds(p)) && !land.taken(top));
     }
 }
