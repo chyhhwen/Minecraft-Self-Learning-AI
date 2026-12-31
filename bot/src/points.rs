@@ -27,7 +27,7 @@ fn look(bot: &Client) -> Try<(String, Vec<Cell>)> {
 }
 async fn open(bot: &Client, what: &str) -> Try<(String, Vec<Cell>)> {
     shut(bot).await;
-    bot.chat(what);
+    crate::ticket::run(bot, what);
     for _ in 0..60 { bot.wait_ticks(1).await; if bot.get_container().is_ok_and(|o| o.id() != 0) { break; } }
     bot.wait_ticks(10).await; // 等裡面的東西送來
     look(bot)

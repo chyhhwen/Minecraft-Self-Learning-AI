@@ -3,9 +3,13 @@
 //! play 斷線會自己連回來，見 again.rs；其他的斷線就結束。
 mod act;
 mod again;
+mod anvil;
+mod beacon;
+mod bed;
 #[allow(dead_code)] // 有幾個函式只有測試在用
 mod estate;
 mod blaze;
+mod bloom;
 mod bow;
 mod boxes;
 mod brawl;
@@ -46,10 +50,13 @@ mod smith;
 mod soil;
 mod stock;
 mod swim;
+mod ticket;
 mod talk;
 mod trace;
 mod trek;
 mod trial;
+mod villager;
+mod wings;
 mod web;
 mod will;
 mod words;
@@ -136,6 +143,7 @@ async fn main() {
         .add_plugins(DefaultPlugins.set(log))
         .add_plugins(DefaultBotPlugins)
         .add_plugins(swim::plugin)
+        .add_plugins(wings::plugin)
         .add_plugins(pack::plugin)
         .set_handler(handle)
         .reconnect_after(None::<Duration>)
@@ -182,7 +190,9 @@ async fn handle(bot: Client, event: Event, state: State) {
                 }
             }
             ClientboundGamePacket::ContainerSetData(d) if d.id < 3 => enchant::COST.lock().unwrap()[d.id as usize] = d.value,
+            ClientboundGamePacket::MerchantOffers(m) => *villager::OFFERS.lock().unwrap() = Some(m.offers.clone()),
             ClientboundGamePacket::GameEvent(e) => match e.event { EventType::StartRaining => mood::RAIN.store(true, Relaxed), EventType::StopRaining => mood::RAIN.store(false, Relaxed), _ => {} },
+            ClientboundGamePacket::ShowDialog(d) => ticket::shown(d),
             ClientboundGamePacket::TabList(t) => coin::hear(&format!("{}\n{}", t.header, t.footer)),
             ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
             ClientboundGamePacket::BossEvent(e) => match &e.operation {
@@ -195,7 +205,7 @@ async fn handle(bot: Client, event: Event, state: State) {
         }
     }
     // 玩家打的字不算伺服器的回答，不然有人剛好打數字，會被當成領地的價錢
-    if let Event::Chat(c) = &event && !c.sender().is_some_and(|who| talk::real(&bot, &who)) { claim::hear(c.message().to_string()); }
+    if let Event::Chat(c) = &event && !c.sender().is_some_and(|who| talk::real(&bot, &who)) { let l = c.message().to_string(); ticket::hear(&l); claim::hear(l); }
     let mut log = state.0.lock().unwrap();
     match event {
         Event::Spawn => {
@@ -204,7 +214,7 @@ async fn handle(bot: Client, event: Event, state: State) {
                 log.doing = "站著".into();
                 std::thread::spawn(watch);
                 tokio::spawn(web::serve(bot.clone(), state.clone()));
-                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("dragon:", "去打終界龍"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
+                let trip = std::env::args().find_map(|a| [("rods:", "去地獄找堡壘"), ("pearls:", "去地獄找終界珍珠"), ("end:", "找終界傳送門"), ("dragon:", "去打終界龍"), ("wings:", "去終界城找鞘翅"), ("hunt:", "地底狩獵")].into_iter().find(|t| a.starts_with(t.0)).map(|t| t.1));
                 if playing() || trip.is_some() { tokio::spawn(trace::record(bot.clone(), state.clone(), trip)); }
                 if playing() { tokio::spawn(play::play(bot, state.clone())); }
                 else if let Some(todo) = menu::asked() { tokio::spawn(menu::show(bot.clone(), todo)); }

@@ -90,6 +90,29 @@ pub async fn work(bot: &Client) -> Try {
     }
     Ok(())
 }
+/// 在旁邊放一個工作用的方塊（鍛造台、鐵砧、堆肥桶），用完用 lift 收回來。上次沒收成、還在旁邊的就直接用
+pub async fn set(bot: &Client, item: ItemKind) -> Try<BlockPos> {
+    let is = |s: BlockState| BlockKind::from(s).to_str() == item.to_str();
+    let me = see::block_at(bot.position()?);
+    let at = {
+        let world = bot.world()?;
+        let world = world.read();
+        let at = |p| world.get_block_state(p);
+        [me.north(1), me.south(1), me.east(1), me.west(1)].into_iter().find(|&p| at(p).is_some_and(is)).or_else(|| spot(at, me)).ok_or_else(|| format!("旁邊沒地方放 {}", item.to_str()))?
+    };
+    if is(act::block(bot, at)?) { return Ok(at); }
+    bot.hold(item)?;
+    act::face(bot, act::aim(bot, at.down(1), true)?.ok_or("看不到地板")?).await?;
+    bot.block_interact(at.down(1));
+    for _ in 0..40 { bot.wait_ticks(1).await; if is(act::block(bot, at)?) { return Ok(at); } }
+    Err(format!("{} 放不下去", item.to_str()).into())
+}
+/// 把 set 放的收回來。收不回來只印出來，不擋後面的事
+pub async fn lift(bot: &Client, at: BlockPos) -> Try {
+    if !act::block(bot, at)?.is_air() && let Err(e) = act::break_block(bot, at).await { println!("        {} 收不回來：{e}", BlockKind::from(act::block(bot, at)?).to_str()); }
+    bot.wait_ticks(20).await;
+    Ok(())
+}
 /// 旁邊一格可以暫時放鍛造台的地方
 fn spot(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos) -> Option<BlockPos> {
     [me.north(1), me.south(1), me.east(1), me.west(1)].into_iter().find(|&p| at(p).is_some_and(|s| s.is_air()) && at(p.up(1)).is_some_and(|s| s.is_collision_shape_empty()) && at(p.down(1)).is_some_and(|s| s.is_collision_shape_full()))
@@ -104,13 +127,8 @@ pub async fn upgrade(bot: &Client, what: &str) -> Try {
     let (old, new): (ItemKind, ItemKind) = (format!("diamond_{what}").parse().map_err(|_| "沒有這種東西")?, format!("netherite_{what}").parse().map_err(|_| "沒有這種東西")?);
     if act::room(bot)? < 2 { return Err("背包太滿，不能換裝備".into()); }
     let me = see::block_at(bot.position()?);
-    let at = { let world = bot.world()?; let world = world.read(); spot(|p| world.get_block_state(p), me).ok_or("旁邊沒地方放鍛造台")? };
-    bot.hold(ItemKind::SmithingTable)?;
-    act::face(bot, act::aim(bot, at.down(1), true)?.ok_or("看不到地板")?).await?;
-    bot.block_interact(at.down(1));
-    for _ in 0..40 { bot.wait_ticks(1).await; if BlockKind::from(act::block(bot, at)?) == BlockKind::SmithingTable { break; } }
+    let at = set(bot, ItemKind::SmithingTable).await?;
     let did = async {
-        if BlockKind::from(act::block(bot, at)?) != BlockKind::SmithingTable { return Err("鍛造台放不下去".into()); }
         // 台子放好了才脫，前面哪一步沒做成，盔甲都還穿著
         act::doff(bot, old).await?;
         let open = act::unbox(bot, at).await?;
@@ -126,8 +144,7 @@ pub async fn upgrade(bot: &Client, what: &str) -> Try {
         bot.wait_ticks(5).await;
         work
     }.await;
-    if BlockKind::from(act::block(bot, at)?) == BlockKind::SmithingTable && let Err(e) = act::break_block(bot, at).await { println!("        鍛造台收不回來：{e}"); }
-    bot.wait_ticks(20).await;
+    lift(bot, at).await?;
     act::wear(bot, me).await?; // 做成或沒做成都要穿回去
     did?;
     println!("        做好 {}", new.to_str());

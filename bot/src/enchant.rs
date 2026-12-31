@@ -14,7 +14,7 @@ pub static COST: Mutex<[u16; 3]> = Mutex::new([0; 3]);
 const LEAST: (u16, u16) = (5, 20);
 
 /// 可以附魔、還沒附過的裝備。先武器，再護甲，再鎬和弓；有名字的是伺服器的特殊東西，不動
-fn rank(k: ItemKind) -> Option<(usize, bool)> {
+pub fn rank(k: ItemKind) -> Option<(usize, bool)> {
     let s = boxes::name(k);
     let gem = s.starts_with("diamond_") || s.starts_with("netherite_");
     if !gem && !s.starts_with("iron_") && s != "bow" { return None; }

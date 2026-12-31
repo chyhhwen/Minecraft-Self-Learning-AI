@@ -85,7 +85,7 @@ pub fn heard() -> Vec<String> { HEARD.lock().unwrap().take().unwrap_or_default()
 async fn ask(bot: &Client, what: &str) -> Vec<String> {
     *HEARD.lock().unwrap() = Some(vec![]);
     println!("        {what}");
-    bot.chat(what);
+    crate::ticket::run(bot, what);
     bot.wait_ticks(40).await;
     let all = HEARD.lock().unwrap().take().unwrap_or_default();
     for l in &all { println!("          伺服器：{l}"); }

@@ -49,6 +49,8 @@ const SPACE: usize = 10;
 fn errand(task: usize) -> Option<usize> { (task >= task::AFTER).then(|| task - task::AFTER + VISIT) }
 /// 往地底挖是第幾個任務。真的發生過：存成動作的編號，下一圈認不出來，自由玩從來沒去地底挖過石頭
 const DIG: usize = task::AFTER + DELVE - VISIT;
+/// 探險是第幾個任務
+const WANDER: usize = task::AFTER + ROAM - VISIT;
 /// 最多玩幾 tick：play 後面寫幾小時，沒寫就 6 小時
 fn most() -> u32 { hours(std::env::args().nth(2)) * HOUR }
 fn hours(arg: Option<String>) -> u32 { arg.and_then(|a| a.parse().ok()).unwrap_or(6).clamp(1, 48) }
@@ -123,6 +125,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     // 有家的話，先回家修理、放東西，再出門
     state.0.lock().unwrap().doing = "回家".into();
     match crate::home::visit(bot).await { Ok(true) => { println!("從家裡出發"); mood::say(bot, Mood::Start); }, Ok(false) => {} Err(e) => println!("        {e}") }
+    crate::ticket::file(bot).await;
     let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
     println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);
     let (mut o, mut no, mut had, mut hungry) = (vec![], 0, [0; ITEMS], true);
@@ -148,7 +151,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut chased = 0; // 連續追了幾次還沒打到
     let mut dodge = 0; // 到第幾步以前先不要再試著離開打不到的怪物
     let mut angling = 0; // 什麼時候可以再去釣魚
-    let mut mason = 0; // 蓋東西缺石頭的話，什麼時候要去挖，不等 AI 選
+    let (mut mason, mut packed) = (0, false); // 蓋東西缺石頭的話，什麼時候要去挖，不等 AI 選，和是不是剛回家準備好要去挖
     let mut charge = 0; // 到第幾步以前先不要再主動上去打
     let mut fought = true; // 上次點完點數以後有沒有打過怪。一開始先看一次
     let mut gemmed = 0; // 第幾 tick 之後才能再為了做鑽石裝回家
@@ -172,6 +175,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut scout = crate::nether::Scout::load(); // 順便留意岩漿在哪裡
     let (mut barred, mut fetch, mut emptied) = (String::new(), 0, 0); // 上次為什麼沒去地底挖石頭，和多久以後才能再為了這個回家
     let mut sandy = 0; // 附近找不到沙子的話，過一個小時再找
+    let (mut seeking, mut seek) = (0, false); // 缺花和甘蔗這些，什麼時候要專程出門找，和這趟探險是不是去找的
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
     let mut tidying = crate::reclaim::EVERY / 4; // 第幾 tick 之後才專程去收以前留下的工作台和熔爐
     let mut nap = [0; 4]; // 回家、顧田、挖岩漿、探險：剛剛做不了的，到第幾 tick 以前先不要選
@@ -326,6 +330,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             let went = crate::home::visit(bot).await;
             // 升級拿到的點數，趁在家自己點。沒打過怪就不會升級，不用再看
             if fought && matches!(went, Ok(true)) { fought = false; if let Err(e) = levels(bot).await { println!("        點數沒點成：{e}"); } }
+            if matches!(went, Ok(true)) { crate::ticket::file(bot).await; } // 有指令沒權限的話，開工單請管理員開放
             // 在家花的時間不算，出門以後才開始數
             let now = TICKS.load(Relaxed) - begin;
             (gemmed, back, roamed, job, no) = (now + 1200, now + 1200, true, None, 0);
@@ -522,10 +527,26 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 Err(e) => { println!("        養動物：{e}"); roamed = true; (job, no) = (None, 0); all = crate::bag(bot)?; continue; }
             }
         }
-        // 沒東西可蓋就去釣魚，釣到的回家賣。已經決定要做別的就不去。真的發生過：剛說要去挖石頭，就先跑去釣魚 10 分鐘，石頭也忘了挖
-        // 能去挖石頭就先挖，比較賺也缺。真的發生過：清完背包出門要去挖，先被抓去釣了 10 分鐘，回來鎬又不夠了
+        // 能去挖石頭嗎。剛回家清完背包、補好鎬要去挖的，別的都先等
         let mine = w.ticks >= mason && ledger.rock().is_some() && miner.unfit(bot, w.ticks)?.is_none();
-        if done && !weak && ledger.idle && !mine && job.is_none() && w.ticks >= angling && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks) && crate::fish::rod(bot)? {
+        let free = done && !weak && !(mine && packed) && job.is_none() && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks);
+        // 蓋東西缺的先去拿，再來才是賺錢。排在釣魚和挖石頭後面的話，會一直輪不到。
+        // 真的量過：有找材料這條規則以後玩了 44 小時，沙子一次都沒挖，在附近探險只有 5 分鐘
+        if free && aim.is_none() && w.ticks >= sandy && ledger.lack.contains_key("glass") && crate::boxes::holds("sand") == 0 && act::count(bot, &ItemKind::Sand.into())? == 0 && act::menace(bot, act::WARY)?.is_empty() {
+            state.0.lock().unwrap().doing = "挖沙子".into();
+            if let Err(e) = crate::manor::sand(bot).await { println!("        沒挖成沙子：{e}"); sandy = w.ticks + HOUR; }
+            (roamed, no, all) = (true, 0, crate::bag(bot)?);
+            continue;
+        }
+        if free && ledger.idle && healthy && w.ticks >= seeking && crate::forage::seek(&ledger.lack, act::count(bot, &ItemKind::Shears.into())? > 0) {
+            println!("        沒東西可蓋，出門找缺的花和甘蔗這些");
+            (seek, job) = (true, Some((WANDER, task::limit(WANDER))));
+            bot.wait_ticks(1).await;
+            continue;
+        }
+        // 再去釣魚，釣到的回家賣。已經決定要做別的就不去。真的發生過：剛說要去挖石頭，就先跑去釣魚 10 分鐘，石頭也忘了挖
+        // 能去挖石頭就先挖，比較賺也缺。真的發生過：清完背包出門要去挖，先被抓去釣了 10 分鐘，回來鎬又不夠了
+        if free && ledger.idle && !mine && w.ticks >= angling && crate::fish::rod(bot)? {
             state.0.lock().unwrap().doing = "釣魚".into();
             mood::think(bot, "釣魚");
             angling = w.ticks + HOUR / 4;
@@ -582,7 +603,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 白天的蜘蛛不算在 w.foes 裡，不看 aim 的話會一直出發又停下來
         if on == Some(ROAM) && !weak && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && aim.is_none() && act::menace(bot, act::CLOSE)?.is_empty() {
             // 該去地獄或終界了嗎？她選了探險，就去那裡探險
-            if healthy && let Some(trip) = crate::will::pick(bot, (most().saturating_sub(w.ticks) / 1200) as u64)? {
+            if healthy && !seek && let Some(trip) = crate::will::pick(bot, (most().saturating_sub(w.ticks) / 1200) as u64)? {
                 println!("[{}] 第 {} 步  她決定{}  血 {:.1}", online(&state.0.lock().unwrap()), step + 1, trip.label(), bot.health()?);
                 state.0.lock().unwrap().doing = trip.label().into();
                 mood::think(bot, trip.label());
@@ -590,6 +611,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 (roamed, job, no, all) = (true, None, 0, crate::bag(bot)?);
                 continue;
             }
+            if seek { seeking = w.ticks + HOUR / 4; } // 真的走出去才算，半路被怪物打斷的再去一次
             // 路上有蓋東西缺的花、甘蔗、羊毛這些，就先過去拿
             match crate::forage::step(bot, &fence, &ledger.lack).await {
                 Ok(false) => {}
@@ -597,6 +619,18 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                     if let Err(e) = did { println!("        找材料：{e}"); }
                     state.0.lock().unwrap().doing = "找材料".into();
                     mood::think(bot, "找材料");
+                    (roamed, no, all) = (true, 0, crate::bag(bot)?);
+                    job = job.map(|(t, n)| (t, n - 1)).filter(|j| j.1 > 0);
+                    continue;
+                }
+            }
+            // 路上的村民也去換一次東西
+            match crate::villager::step(bot, &fence, &ledger.lack, &ledger.need).await {
+                Ok(false) => {}
+                did => {
+                    if let Err(e) = did { println!("        村民：{e}"); }
+                    state.0.lock().unwrap().doing = "跟村民交易".into();
+                    mood::think(bot, "跟村民交易");
                     (roamed, no, all) = (true, 0, crate::bag(bot)?);
                     job = job.map(|(t, n)| (t, n - 1)).filter(|j| j.1 > 0);
                     continue;
@@ -655,9 +689,10 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                 if want > 0 && legal & !(1 << task::GEM) != 0 { legal &= !(1 << task::GEM); }
                 // 城牆缺的石頭要自己去挖。真的發生過：回家清完背包就忘了，一整晚一塊都沒挖
                 let stone = done && w.ticks >= mason && w.foes.is_empty() && float.is_none() && w.mouth.is_none() && ledger.rock().is_some() && miner.unfit(bot, w.ticks)?.is_none();
-                if stone { mason = w.ticks + HOUR / 6; }
+                if stone { (mason, packed) = (w.ticks + HOUR / 6, false); }
                 // 該去挖卻不去的話，說一次為什麼
                 else if done && w.ticks >= mason && let Some((what, n)) = ledger.rock() && let Some(why) = miner.unfit(bot, w.ticks)? && why != barred { println!("        缺 {n} 個 {}，還沒去地底挖：{why}", what.to_str()); barred = why; }
+                seek = false;
                 let t = if stone { 1 } else if let Some(t) = (want > 0).then(|| task::outfit(&w, &near, can, want, fed, &stuck)).flatten() { t } else {
                     task::observe(&w, &near, &mut o);
                     sample(&net.forward(&o, legal).p, legal, &mut rng)
@@ -673,7 +708,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         let safe = w.mouth.is_none() && float.is_none() && aim.is_none() && act::menace(bot, act::WARY)?.is_empty() && crate::nether::quiet(bot)?;
                         // 背包太滿就先回家放東西，不然挖沒幾格就滿了
                         if miner.unfit(bot, w.ticks)?.is_none() && w.ticks >= emptied && act::room(bot)? < SPACE {
-                            (emptied, mason) = (w.ticks + HOUR / 6, 0); // 出門以後接著挖
+                            (emptied, mason, packed) = (w.ticks + HOUR / 6, 0, true); // 出門以後接著挖
                             println!("        背包只剩 {} 格，先回家放東西再去挖石頭", act::room(bot)?);
                             if crate::home::warp(bot).await? {
                                 if let Err(e) = crate::boxes::lighten(bot, &crate::build::boxes(bot)?.unwrap_or_default()).await { println!("        沒放好：{e}"); }
@@ -694,15 +729,9 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
                         if said != barred { println!("        缺 {n} 個 {}，還沒去地底挖：{said}", what.to_str()); barred = said; }
                         // 離家太遠或附近不安全，就先回家，從家旁邊挖下去
                         if bar.is_none() && w.ticks >= fetch && !crate::build::indoors(me) {
-                            (fetch, mason) = (w.ticks + HOUR / 6, 0);
+                            (fetch, mason, packed) = (w.ticks + HOUR / 6, 0, true);
                             if crate::home::warp(bot).await? { crate::home::leave(bot).await?; (roamed, no, all) = (true, 0, crate::bag(bot)?); continue; }
                         }
-                    }
-                    if t == 1 && calm && w.ticks >= sandy && ledger.lack.contains_key("glass") && crate::boxes::holds("sand") == 0 && act::count(bot, &ItemKind::Sand.into())? == 0 {
-                        state.0.lock().unwrap().doing = "挖沙子".into();
-                        if let Err(e) = crate::manor::sand(bot).await { println!("        沒挖成沙子：{e}"); sandy = w.ticks + HOUR; }
-                        (roamed, no, all) = (true, 0, crate::bag(bot)?);
-                        continue;
                     }
                     if t == 0 && calm && w.life.is_some_and(|l| l.lack[0] > 0) {
                         state.0.lock().unwrap().doing = "砍木頭".into();
@@ -840,7 +869,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             // 戰鬥中不能傳送。邊跑邊再試，一脫離戰鬥就會傳回家
             let far = |bot: &Client| -> azalea::Result<bool> { let at = bot.position()?; Ok(crate::build::door().is_some_and(|d| d.center().distance_to(at) > 24.)) };
             let away = w.mouth.is_none() && far(bot)?;
-            if away && runs > 1 { bot.chat("/home estate"); }
+            if away && runs > 1 { crate::ticket::run(bot, "/home estate"); }
             let fled = if w.mouth.is_none() { roamed = true; crate::go::flee(bot, &fence, &bad, 24.).await } else if !low { Err("沒地方逃，用打的".into()) } else if w.inv[WOOD_PICK..=IRON_PICK] != [0; 3] {
                 let first = (0..4).max_by_key(|&d| DIRS[d].0 * (bad[0].x - me.x) + DIRS[d].1 * (bad[0].z - me.z)).unwrap_or(0);
                 let shut = act::shell(bot, me, first).await;

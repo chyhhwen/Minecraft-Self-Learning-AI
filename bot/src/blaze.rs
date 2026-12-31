@@ -387,7 +387,7 @@ impl<'a> Quest<'a> {
             let gilt = act::gilded(bot)?;
             let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0. && m.kind != EntityKind::Ghast).map(|m| m.at).collect();
             let shun = |p: BlockPos| p != me && (foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3) || self.bad.iter().any(|b| apart(*b, p) < 20));
-            trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), soft: self.goal.soft() }).ok_or("這邊沒有路")?
+            trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), high: trek::HIGH, soft: self.goal.soft() }).ok_or("這邊沒有路")?
         };
         let hp = bot.health()?;
         let watch = || -> Try { if bot.health()? < hp - 2.5 || !foes(bot, self.goal)?.is_empty() || bot.health()? > 0. && (blazes(bot, 20.)?.iter().any(|b| b.clear) || self.goal == Goal::Gate && biter(bot)?.is_some()) { Err(SPOTTED.into()) } else { Ok(()) } };
@@ -560,7 +560,7 @@ impl<'a> Quest<'a> {
         let Some(n) = plan else {
             // 這裡蓋不了，走幾步找蓋得了的地方
             let world = chunks(bot)?;
-            let path = trek::plan(|p| world.get_block_state(p), me, me, |p| p != me && nook(|p| world.get_block_state(p), p, foe).is_some(), &Rules { blocks: 20, keep: &|_| false, shun: &|_| false, low: 6, soft: trek::soft }).ok_or("附近沒有地方可以蓋掩體")?;
+            let path = trek::plan(|p| world.get_block_state(p), me, me, |p| p != me && nook(|p| world.get_block_state(p), p, foe).is_some(), &Rules { blocks: 20, keep: &|_| false, shun: &|_| false, low: 6, high: trek::HIGH, soft: trek::soft }).ok_or("附近沒有地方可以蓋掩體")?;
             if path.len() > 16 { return self.hide(&[foe]).await; }
             return trek::follow(bot, &path, &|| if bot.health()? < most() * 0.6 { Err(SPOTTED.into()) } else { Ok(()) }).await;
         };
@@ -694,7 +694,7 @@ fn tunnel(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, c: B
     if ends.contains(&me) { return Some(vec![]); }
     let near = |p: BlockPos| p != me && foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3);
     let bare = |p: BlockPos| p != me && !ends.contains(&p) && [p, p.up(1), p.up(2)].iter().all(|&q| trek::free(at, q)) && apart(p, me) > 3;
-    [true, false].into_iter().find_map(|hid| trek::plan(at, me, c.down(1), |p| ends.contains(&p), &Rules { blocks, keep: &|p| p == c, shun: &|p| near(p) || hid && bare(p), low: 6, soft: rubble }))
+    [true, false].into_iter().find_map(|hid| trek::plan(at, me, c.down(1), |p| ends.contains(&p), &Rules { blocks, keep: &|p| p == c, shun: &|p| near(p) || hid && bare(p), low: 6, high: trek::HIGH, soft: rubble }))
 }
 /// 繞開的路：走到怪物都看不到的地方，精英怪要離 24 格以上。不往牠們那邊走
 fn dodge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near: &[BlockPos], elites: &[BlockPos], blocks: usize, goal: Goal) -> Option<Vec<trek::Step>> {
@@ -703,7 +703,7 @@ fn dodge(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, near:
     let aim = leg(me, sum.1.atan2(sum.0).to_degrees(), 24.);
     let safe = |p: BlockPos| p != me && elites.iter().all(|e| e.distance_squared_to(p) >= 24 * 24) && near.iter().all(|&f| elites.contains(&f) || !magic::clear(at, eye(f), eye(p)) && !magic::clear(at, eye(f), p.center()));
     let shun = |p: BlockPos| p != me && near.iter().any(|f| f.distance_squared_to(p) < f.distance_squared_to(me).min(if elites.contains(f) { 14 * 14 } else { 36 }));
-    trek::plan(at, me, aim, safe, &Rules { blocks, keep: &|_| false, shun: &shun, low: goal.low(), soft: goal.soft() })
+    trek::plan(at, me, aim, safe, &Rules { blocks, keep: &|_| false, shun: &shun, low: goal.low(), high: trek::HIGH, soft: goal.soft() })
 }
 /// 蓋掩體：先在 c 圍 c 的牆，再到 f 圍 f 的，最後蓋屋頂
 async fn raise(bot: &Client, n: &Nook) -> Try {
@@ -825,7 +825,7 @@ pub fn kit(k: ItemKind, goal: Goal) -> bool {
     if matches!(k, EnderEye | Bow | Crossbow | Arrow | SpectralArrow) { return goal == Goal::Gate; }
     if matches!(k, GoldenBoots | GoldenHelmet) { return goal != Goal::Gate; }
     if matches!(k, DiamondPickaxe | NetheritePickaxe) { return goal == Goal::Debris; }
-    matches!(k, TotemOfUndying | GoldenApple | Stick | OakPlanks | CraftingTable | Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | Bread | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
+    matches!(k, TotemOfUndying | GoldenApple | Stick | OakPlanks | CraftingTable | Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | Bread | BakedPotato | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
 }
 /// 帶的東西夠不夠
 pub fn ready(bot: &Client) -> Try {

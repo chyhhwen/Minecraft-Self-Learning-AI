@@ -17,7 +17,7 @@ pub fn sort(k: ItemKind) -> usize {
     let is = |all: &[&str]| all.contains(&s.as_str());
     // 裝備要先看，不然鐵劍會被當成別的
     if ends(&["_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_spear", "_helmet", "_chestplate", "_leggings", "_boots"]) || is(&["mace", "trident", "bow", "crossbow", "arrow", "shield", "shears", "fishing_rod", "flint_and_steel"]) { return 4; }
-    if act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS) || ends(&["_seeds", "_sapling"]) || is(&["wheat", "egg", "sugar_cane", "cocoa_beans", "bone_meal", "hay_block", "rotten_flesh"]) { return 3; }
+    if act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS) || ends(&["_seeds", "_sapling"]) || is(&["wheat", "carrot", "potato", "poisonous_potato", "egg", "sugar_cane", "cocoa_beans", "bone_meal", "hay_block", "rotten_flesh"]) { return 3; }
     if ends(&["_ingot", "_nugget", "_ore"]) || s.starts_with("raw_") || is(&["diamond", "emerald", "coal", "charcoal", "redstone", "lapis_lazuli", "quartz", "amethyst_shard", "flint", "netherite_scrap"]) { return 0; }
     if ends(&["_log", "_wood", "_planks"]) || ["oak_", "birch_", "spruce_", "dark_oak_", "acacia_", "jungle_", "cherry_", "mangrove_"].iter().any(|w| s.starts_with(w)) && !ends(&["_leaves"]) || is(&["stick"]) { return 2; }
     if ["stone", "cobble", "granite", "diorite", "andesite", "deepslate", "tuff", "calcite", "brick", "sandstone", "obsidian"].iter().any(|w| s.contains(w)) || is(&["dirt", "gravel", "sand", "clay", "coarse_dirt"]) { return 1; }

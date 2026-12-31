@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn thinks_about_every_action() {
         use mc_self_learn::{task::TASK_NAMES, world::ACTION_NAMES};
-        let long = ["回家", "練等級", "射箭", "上去打怪物", "用魔法打怪物", "找材料", "地底狩獵", "回收工作台和熔爐", "挖石頭", "挖金子", "挖遺骸", "做黑曜石", "拆莊園", "蓋莊園", "蓋城鎮", "整理箱子", "進地獄看一眼", "去地獄找堡壘", "去地獄找終界珍珠", "去地獄挖遠古遺骸", "去堡壘遺跡找升級模板", "找終界傳送門", "去打終界龍", "保命"];
+        let long = ["回家", "練等級", "射箭", "上去打怪物", "用魔法打怪物", "找材料", "跟村民交易", "去終界城找鞘翅", "地底狩獵", "回收工作台和熔爐", "挖石頭", "挖金子", "挖遺骸", "做黑曜石", "拆莊園", "蓋莊園", "蓋城鎮", "整理箱子", "進地獄看一眼", "去地獄找堡壘", "去地獄找終界珍珠", "去地獄挖遠古遺骸", "去堡壘遺跡找升級模板", "找終界傳送門", "去打終界龍", "保命"];
         let moods = [Mood::Scared, Mood::Won, Mood::Hurt, Mood::Made, Mood::Robbed, Mood::Home, Mood::Lost, Mood::Hungry];
         let scenes = [calm(), Scene { y: 70, biome: "cherrygrove".into(), night: true, minutes: 130, ..calm() }, Scene { y: 70, wet: true, minutes: 50, left: 1234, ..calm() }, Scene { hell: true, ..calm() }, Scene { foe: Some(9), beast: "殭屍豬布林", ..calm() }, Scene { foe: Some(9), beast: "殭屍豬布林", boss: true, ..calm() }, Scene { food: 5, ..calm() }, Scene { hp: 8., ..calm() }];
         let mut lines = std::collections::BTreeSet::new();

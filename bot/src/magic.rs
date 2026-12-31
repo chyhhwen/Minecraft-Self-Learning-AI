@@ -59,7 +59,7 @@ pub fn on(bot: &Client) -> azalea::Result<bool> {
 }
 pub async fn switch(bot: &Client, to: bool) -> azalea::Result<bool> {
     if on(bot)? == to { return Ok(true); }
-    bot.chat("/foila skillmode");
+    crate::ticket::run(bot, "/foila skillmode");
     for _ in 0..30 {
         bot.wait_ticks(1).await;
         if on(bot)? == to { bot.wait_ticks(5).await; return Ok(true); }

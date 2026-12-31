@@ -3,9 +3,9 @@
 //! runs/ 裡其他的都是真伺服器的紀錄，測試的時候一個也不寫
 use crate::act::{self, Try};
 use crate::blaze::{self, Goal};
-use crate::{bow, brawl, dig, dragon, enchant, end, hell, magic, nether, potion, ranch, see, smith, stock, trek};
+use crate::{anvil, beacon, bed, bloom, bow, brawl, dig, dragon, enchant, end, farm, hell, magic, nether, potion, ranch, see, smith, stock, trek, villager, wings};
 use azalea::ecs::query::With;
-use azalea::entity::metadata::Cow;
+use azalea::entity::metadata::{Cow, Villager};
 use azalea::prelude::*;
 use azalea::registry::builtin::{BlockKind, ItemKind, Potion};
 use azalea::{BlockPos, inventory::Player};
@@ -20,14 +20,15 @@ const HELL: BlockPos = BlockPos::new(200, 70, 200);
 /// 終界傳送門的房間，要在 y 64 以下才會去找
 const VAULT: BlockPos = BlockPos::new(1000, 30, 1100);
 /// 每一項的名字和最多做幾秒
-const ALL: [(&str, u64); 22] = [
+const ALL: [(&str, u64); 30] = [
     ("穿裝備、拿盾牌", 240), ("死巷裡打殭屍", 240), ("打一隻 84 滴血的精英怪", 240), ("吃金蘋果", 240), ("複製升級模板", 240), ("鍛造台升級獄髓胸甲", 240), ("釀力量藥水", 240), ("開豬布林旁邊的箱子", 240),
     ("用弓射殭屍", 120), ("用弩射殭屍", 120), ("血少換不死圖騰", 120), ("喝回魔藥水", 120), ("附魔鑽石劍", 120), ("著火自己倒水", 120), ("餵兩隻牛生小的", 120),
     ("地獄：打烈焰人拿烈焰棒", 420), ("地獄：打終界使者拿珍珠", 420), ("終界：補滿傳送門跳進去", 420),
-    ("地獄：挖遠古遺骸", 1500), ("地獄：自己找要塞", 2100), ("地獄：自己找堡壘遺跡開箱子", 2100), ("終界：打終界龍", 2700),
+    ("收成，再種胡蘿蔔和馬鈴薯", 120), ("種子做骨粉，灑出花草", 180), ("鐵砧補鎬、合附魔書", 120), ("跟村民交易", 120), ("天黑睡覺", 120), ("用鞘翅飛 300 格", 180), ("放烽火台", 120),
+    ("地獄：挖遠古遺骸", 1500), ("地獄：自己找要塞", 2100), ("地獄：自己找堡壘遺跡開箱子", 2100), ("終界：打終界龍", 2700), ("終界：去外島拿鞘翅", 2700),
 ];
 /// 從第幾項開始是很久的，要另外叫
-const LONG: usize = 18;
+const LONG: usize = 25;
 
 /// 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。
 /// 真的會發生：在測試伺服器放工作台、打倒龍，都會記進去，回到真伺服器就以為是真的
@@ -300,6 +301,70 @@ async fn one(bot: &Client, n: usize) -> Try<String> {
             Ok(format!("12 顆都放好，進了終界又回來，血 {:.1}", bot.health()?))
         }
         18 => {
+            // x 999 是胡蘿蔔那排，1000 是馬鈴薯，1001 是小麥
+            let f = farm::Farm { spot: me.south(3), east: true, rows: farm::Rows::Lane };
+            let (a, b) = (f.spot - BlockPos::new(1, 0, 1), f.spot + BlockPos::new(1, 0, 1));
+            cmd(bot, fill(a.down(1), b.down(1), "farmland[moisture=7]")).await;
+            cmd(bot, fill(a, b, "carrots[age=7]")).await;
+            give(bot, &["minecraft:stone_hoe", "minecraft:potato 3", "minecraft:wheat_seeds 9"]).await;
+            act::walk(bot, me.south(1)).await?;
+            act::walk(bot, me.south(2)).await?;
+            act::walk(bot, f.spot).await?;
+            let got = farm::tidy(bot, f).await?;
+            let n = [BlockKind::Carrots, BlockKind::Potatoes, BlockKind::Wheat].map(|k| f.all().into_iter().filter(|&p| act::block(bot, p).is_ok_and(|s| BlockKind::from(s) == k)).count());
+            if got == 9 && n == [3, 3, 3] { Ok("收了 9 株，三種各種好 3 株".into()) } else { Err(format!("收了 {got} 株，現在胡蘿蔔、馬鈴薯、小麥 {n:?}").into()) }
+        }
+        19 => {
+            let (a, b) = (me - BlockPos::new(9, 1, 9), me + BlockPos::new(9, -1, 9));
+            cmd(bot, fill(a, b, "grass_block")).await;
+            give(bot, &["minecraft:composter", "minecraft:wheat_seeds 192"]).await;
+            bloom::compost(bot, 128).await?;
+            let meal = count(bot, ItemKind::BoneMeal)?;
+            if meal == 0 || count(bot, ItemKind::Composter)? != 1 { return Err(format!("骨粉 {meal} 個，堆肥桶 {} 個", count(bot, ItemKind::Composter)?).into()); }
+            bloom::sprinkle(bot, me.south(2), 2).await?;
+            let grown = (-9..=9).flat_map(|x| (-9..=9).map(move |z| me + BlockPos::new(x, 0, z))).filter(|&p| act::block(bot, p).is_ok_and(|s| !s.is_air())).count();
+            if grown > 0 { Ok(format!("做出 {meal} 個骨粉，長出 {grown} 格花草")) } else { Err("灑了骨粉，什麼都沒長".into()) }
+        }
+        20 => {
+            give(bot, &["minecraft:anvil", "minecraft:stone_pickaxe", "minecraft:diamond_pickaxe[damage=1400]", "minecraft:diamond_sword", "minecraft:diamond 2", "minecraft:enchanted_book[stored_enchantments={\"minecraft:efficiency\":3}]"]).await;
+            cmd(bot, "/xp add @s 30 levels").await;
+            bot.wait_ticks(10).await;
+            // 效率合不上劍，要會換鎬再試
+            anvil::mend(bot).await?;
+            let left = see::lasts(bot, ItemKind::DiamondPickaxe)?;
+            let magic = bot.menu()?.slots().iter().find(|i| i.kind() == ItemKind::DiamondPickaxe).map_or(vec![], act::magic);
+            let back = [ItemKind::Anvil, ItemKind::ChippedAnvil].iter().any(|&k| count(bot, k).is_ok_and(|n| n > 0));
+            if left > 400 && magic == [("efficiency".to_string(), 3)] && back { Ok(format!("鎬還能用 {left} 次，附魔合上去了，剩 {} 級", bot.experience()?.level)) } else { Err(format!("鎬剩 {left} 次，附魔 {magic:?}，鐵砧收回來 {back}").into()) }
+        }
+        21 => {
+            let offer = |a: &str, n: i32, b: &str| format!("{{buy:{{id:\"minecraft:{a}\",count:{n}}},sell:{{id:\"minecraft:{b}\",count:1}},maxUses:16}}");
+            cmd(bot, format!("/summon minecraft:villager {} {{NoAI:1b,VillagerData:{{profession:\"minecraft:farmer\",level:2,type:\"minecraft:plains\"}},Offers:{{Recipes:[{},{}]}}}}", at(me.south(4)), offer("wheat", 20, "emerald"), offer("emerald", 1, "ender_pearl"))).await;
+            give(bot, &["minecraft:wheat 164"]).await;
+            let e = see::near::<With<Villager>>(bot)?.into_iter().next().ok_or("沒看到村民")?;
+            villager::trade(bot, &see::Fence::default(), &e, &Default::default()).await?;
+            let (wheat, pearls) = (count(bot, ItemKind::Wheat)?, count(bot, ItemKind::EnderPearl)?);
+            if (wheat, pearls) == (64, 5) { Ok("100 個小麥換 5 個綠寶石，再換 5 顆珍珠，留下 64 個小麥".into()) } else { Err(format!("小麥剩 {wheat} 個，珍珠 {pearls} 顆").into()) }
+        }
+        22 => {
+            give(bot, &["minecraft:white_bed"]).await;
+            bed::nap(bot).await?;
+            if count(bot, ItemKind::WhiteBed)? == 1 { Ok("躺過了，床收回來了".into()) } else { Err("床沒收回來".into()) }
+        }
+        23 => {
+            give(bot, &["minecraft:elytra", "minecraft:firework_rocket 12"]).await;
+            let from = bot.position()?;
+            if !wings::hop(bot, me.east(300)).await? { return Err("沒有起飛".into()); }
+            let far = bot.position()?.distance_to(from);
+            if far > 200. && bot.health()? > 14. { Ok(format!("飛了 {far:.0} 格，煙火剩 {} 支，血 {:.1}", count(bot, ItemKind::FireworkRocket)?, bot.health()?)) } else { Err(format!("只飛了 {far:.0} 格，血 {:.1}", bot.health()?).into()) }
+        }
+        24 => {
+            give(bot, &["minecraft:beacon", "minecraft:iron_block 9", "minecraft:iron_ingot"]).await;
+            let mid = me.south(4);
+            beacon::put(bot, &see::Fence::default(), mid).await?;
+            beacon::light(bot, mid.up(1)).await?;
+            Ok("亮了，有挖得快的效果".into())
+        }
+        25 => {
             let deep = HELL + BlockPos::new(200, -55, 0);
             stage(bot, "the_nether", deep, 48, vec![fill(deep - BlockPos::new(3, 2, 3), deep + BlockPos::new(3, 4, 3), "netherrack"), fill(deep - BlockPos::new(1, 0, 1), deep + BlockPos::new(1, 2, 1), "air")]).await?;
             pack(bot).await?;
@@ -310,13 +375,13 @@ async fn one(bot: &Client, n: usize) -> Try<String> {
             let got = count(bot, ItemKind::AncientDebris)?;
             if got > 0 { Ok(format!("挖到 {got} 塊，回來了")) } else { Err(did.err().map_or("沒挖到".into(), |e| format!("沒挖到：{e}")).into()) }
         }
-        19 => {
+        26 => {
             ruin(bot, "fortress", BlockKind::NetherBricks).await?;
             pack(bot).await?;
             give(bot, &["minecraft:blaze_rod 5"]).await;
             fetch(bot, Goal::Rods, 30).await
         }
-        20 => {
+        27 => {
             ruin(bot, "bastion_remnant", BlockKind::PolishedBlackstoneBricks).await?;
             pack(bot).await?;
             give(bot, &["minecraft:golden_boots"]).await;
@@ -329,6 +394,16 @@ async fn one(bot: &Client, n: usize) -> Try<String> {
             if hell::inside(bot)? { hell::recall(bot).await?; }
             let (k, got) = (count(bot, ItemKind::NetheriteUpgradeSmithingTemplate)?, rich()? - had);
             if k > 0 { Ok(format!("拿到 {k} 個模板，回來了")) } else if got > 0 { Ok(format!("開到箱子，拿了 {got} 個好東西，沒有模板")) } else { Err(did.err().map_or("沒開到箱子".into(), |e| format!("沒開到箱子：{e}")).into()) }
+        }
+        29 => {
+            pack(bot).await?;
+            give(bot, &["minecraft:ender_eye 12", "minecraft:ender_pearl 4", "minecraft:golden_apple 8"]).await;
+            portal(bot).await?;
+            // 龍倒了才會出現折躍門
+            cmd(bot, "/kill @e[type=minecraft:ender_dragon]").await;
+            bot.wait_ticks(400).await;
+            wings::fetch(bot, Instant::now() + Duration::from_secs(2400)).await?;
+            Ok(format!("拿到鞘翅，血 {:.1}", bot.health()?))
         }
         _ => {
             pack(bot).await?;
@@ -380,9 +455,9 @@ mod tests {
     #[test]
     fn picks_what_to_try() {
         assert_eq!(chosen("").len(), LONG);
-        assert_eq!(chosen("long"), [18, 19, 20, 21]);
+        assert_eq!(chosen("long"), [25, 26, 27, 28, 29]);
         assert_eq!((chosen("16"), ALL[15].0), (vec![15], "地獄：打烈焰人拿烈焰棒"));
-        assert!(chosen("0").is_empty() && chosen("23").is_empty() && chosen("x").is_empty());
+        assert!(chosen("0").is_empty() && chosen("31").is_empty() && chosen("x").is_empty());
         assert!(ALL[..LONG].iter().all(|a| a.1 <= 420) && ALL[LONG..].iter().all(|a| a.1 >= 1500));
         assert!(!on() && back() == "/home estate", "平常照樣回家、照樣存紀錄");
     }

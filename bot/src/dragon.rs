@@ -49,8 +49,8 @@ fn choose(hp: f32, healing: bool, fog: bool, left: usize, arrows: i32, dragon: O
 fn head(at: Vec3, yaw: f32) -> Vec3 { let y = (yaw as f64).to_radians(); at + Vec3::new(y.sin() * 6.5, -1., -y.cos() * 6.5) }
 fn flat(a: Vec3, b: Vec3) -> f64 { (a.x - b.x).hypot(a.z - b.z) }
 /// 找路。先只走現成的地面，走不到才挖終界石、墊高或搭橋
-fn route(chunks: &ChunkStorage, me: BlockPos, aim: BlockPos, done: impl Fn(BlockPos) -> bool, blocks: usize) -> Option<Vec<trek::Step>> {
-    let find = |blocks, soft| trek::plan(|p| chunks.get_block_state(p), me, aim, &done, &trek::Rules { blocks, keep: &|_| false, shun: &|_| false, low: 40, soft });
+pub fn route(chunks: &ChunkStorage, me: BlockPos, aim: BlockPos, done: impl Fn(BlockPos) -> bool, blocks: usize) -> Option<Vec<trek::Step>> {
+    let find = |blocks, soft| trek::plan(|p| chunks.get_block_state(p), me, aim, &done, &trek::Rules { blocks, keep: &|_| false, shun: &|_| false, low: 40, high: 250, soft });
     find(0, |_| false).or_else(|| find(blocks, |s| BlockKind::from(s) == BlockKind::EndStone || trek::soft(s)))
 }
 /// 這一段先走到離中間多遠。一次走 20 格，免得一次搭太長

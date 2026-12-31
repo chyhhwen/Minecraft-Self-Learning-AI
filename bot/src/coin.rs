@@ -20,11 +20,12 @@ const SHOP: &str = "底下世界方塊商店";
 const FARM: &str = "農場品商店";
 /// 多出來的：在哪一館賣、連箱子裡的留幾個、一批最多賣幾個。安山岩留一些給蓋房子和填洞。小麥做麵包和餵動物，乾草塊蓋房子只要十幾塊。
 /// 乾草塊一塊抵九個小麥，一批少賣一點，價錢才不會一下跌太多
-/// 魚全部賣；肉留一些自己吃
-const CROPS: [(ItemKind, &str, i32, i32); 12] = [
+/// 魚全部賣；肉留一些自己吃；胡蘿蔔和馬鈴薯留著種
+const CROPS: [(ItemKind, &str, i32, i32); 14] = [
     (ItemKind::Wheat, FARM, 256, 64), (ItemKind::HayBlock, FARM, 64, 16), (ItemKind::Andesite, SHOP, 192, 64),
     (ItemKind::Cod, FARM, 0, 16), (ItemKind::Salmon, FARM, 0, 16), (ItemKind::Pufferfish, FARM, 0, 8), (ItemKind::TropicalFish, FARM, 0, 8),
     (ItemKind::Beef, FARM, 16, 8), (ItemKind::Porkchop, FARM, 16, 8), (ItemKind::Mutton, FARM, 16, 8), (ItemKind::Chicken, FARM, 16, 8), (ItemKind::CookedBeef, FARM, 32, 16),
+    (ItemKind::Carrot, FARM, 64, 32), (ItemKind::Potato, FARM, 96, 32),
 ];
 /// 不急著用錢的時候，比平常低這麼多成就先不賣
 const CALM: f64 = -20.;
@@ -84,7 +85,7 @@ pub async fn outfit(bot: &Client) -> Try {
 }
 async fn buy(bot: &Client, name: &str, price: f64) -> Try {
     shut(bot).await;
-    bot.chat("/rpgshop");
+    crate::ticket::run(bot, "/rpgshop");
     let n = slot(bot, |i| says(i, "聖殿鍛甲大師")).await?;
     bot.get_container()?.left_click(n);
     let owns = || -> azalea::Result<usize> { Ok(bot.query_self::<&azalea::entity::inventory::Inventory, _>(|i| i.inventory_menu.slots().iter().filter(|i| title(i).is_some_and(|t| t.contains(name))).count())?) };
@@ -119,8 +120,12 @@ async fn buy(bot: &Client, name: &str, price: f64) -> Try {
 struct Need { what: ItemKind, hall: &'static str, n: i32, most: f64, once: bool }
 /// 做一根魚竿要兩條線。魚竿會壞，所以可以一直買
 const LINE: Need = Need { what: ItemKind::String, hall: "戰利品商店", n: 2, most: 20., once: false };
-/// 西瓜片，做成種子
-const SEED: Need = Need { what: ItemKind::MelonSlice, hall: FARM, n: 4, most: 50., once: true };
+/// 還沒有的作物，一種只買一次，後面是有了什麼就不用買。西瓜片做成種子，胡蘿蔔和馬鈴薯直接種
+const SEEDS: [(Need, ItemKind); 3] = [
+    (Need { what: ItemKind::MelonSlice, hall: FARM, n: 4, most: 50., once: true }, ItemKind::MelonSeeds),
+    (Need { what: ItemKind::Carrot, hall: FARM, n: 2, most: 50., once: true }, ItemKind::Carrot),
+    (Need { what: ItemKind::Potato, hall: FARM, n: 2, most: 50., once: true }, ItemKind::Potato),
+];
 /// 「購買：59.29」
 fn costs(lines: &[String]) -> Option<f64> { lines.iter().find_map(|l| l.trim().strip_prefix("購買：")?.replace(',', "").split_whitespace().next()?.parse().ok()) }
 /// 站在家裡：缺的小東西買一買
@@ -130,11 +135,13 @@ pub async fn supply(bot: &Client) -> Try {
     // 魚竿壞了，線不夠做新的才買，缺幾條買幾條
     let lines = LINE.n - has(ItemKind::String)?;
     if !crate::fish::rod(bot)? && lines > 0 { order(bot, &Need { n: lines, ..LINE }).await?; }
-    // 貨架會輪替，賣小麥的時候剛看到有西瓜片才去買
-    let fresh = std::fs::read_to_string(PRICES).unwrap_or_default().lines().any(|l| l.starts_with("melon_slice ") && l.rsplit(' ').next().and_then(|t| t.parse::<u64>().ok()).is_some_and(|t| unix() < t + 600));
-    if fresh && has(ItemKind::MelonSeeds)? == 0 { order(bot, &SEED).await?; }
+    // 貨架會輪替，賣小麥的時候剛看到有才去買
+    let seen = std::fs::read_to_string(PRICES).unwrap_or_default();
+    for (need, got) in &SEEDS { if fresh(&seen, &boxes::name(need.what), unix()) && has(*got)? == 0 { order(bot, need).await?; } }
     Ok(())
 }
+/// 10 分鐘內在貨架上看過這種東西
+fn fresh(prices: &str, name: &str, now: u64) -> bool { prices.lines().any(|l| l.split(' ').next() == Some(name) && l.rsplit(' ').next().and_then(|t| t.parse::<u64>().ok()).is_some_and(|t| now < t + 600)) }
 /// 上次沒買成是什麼時候
 static LATER: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 async fn order(bot: &Client, need: &Need) -> Try {
@@ -151,7 +158,7 @@ async fn shop(bot: &Client, need: &Need) -> Try {
     let mut spent = 0.;
     for _ in 0..need.n {
         shut(bot).await;
-        bot.chat("/ds shop");
+        crate::ticket::run(bot, "/ds shop");
         let n = slot(bot, |i| says(i, need.hall)).await?;
         bot.get_container()?.left_click(n);
         let mut at = None;
@@ -303,7 +310,7 @@ async fn crop(bot: &Client, n: usize) -> Try {
     if left > stop { SEEN.lock().unwrap()[n] = Some(std::time::Instant::now()); }
     if left < had {
         println!("        {name} 賣了 {} 個，金幣 {begin:.2?} → {:.2?}", had - left, have());
-        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", ItemKind::Andesite => "安山岩", ItemKind::Cod => "鱈魚", ItemKind::Salmon => "鮭魚", ItemKind::Pufferfish => "河豚", ItemKind::TropicalFish => "熱帶魚", ItemKind::Beef => "牛肉", ItemKind::Porkchop => "豬肉", ItemKind::Mutton => "羊肉", ItemKind::Chicken => "雞肉", _ => "熟牛肉" }, had - left));
+        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", ItemKind::Andesite => "安山岩", ItemKind::Cod => "鱈魚", ItemKind::Salmon => "鮭魚", ItemKind::Pufferfish => "河豚", ItemKind::TropicalFish => "熱帶魚", ItemKind::Beef => "牛肉", ItemKind::Porkchop => "豬肉", ItemKind::Mutton => "羊肉", ItemKind::Chicken => "雞肉", ItemKind::Carrot => "胡蘿蔔", ItemKind::Potato => "馬鈴薯", _ => "熟牛肉" }, had - left));
     }
     did
 }
@@ -314,7 +321,7 @@ async fn trade(bot: &Client, hall: &str, goods: &[ItemKind], cap: i32, more: imp
         // 什麼都沒有了就不用再開
         if goods.iter().try_fold(0, |n, &k| azalea::Result::Ok(n + count(k)?))? == 0 || more(1.)?.is_none() { return Ok(()); }
         shut(bot).await;
-        bot.chat("/ds shop");
+        crate::ticket::run(bot, "/ds shop");
         let n = slot(bot, |i| says(i, hall)).await?;
         bot.get_container()?.left_click(n);
         // 一館有好幾頁，點自己背包裡的東西會跳到有它的那一頁
@@ -383,6 +390,12 @@ mod tests {
         let line = |s: &str| vec!["【玩家進階防具 ▸ 神話創世】".to_string(), s.to_string()];
         assert_eq!((costs(&line("購買：1,600.14")), costs(&line("購買：11.01 ⬇31.20%")), costs(&line("出售：3"))), (Some(1600.14), Some(11.01), None));
         assert_eq!((tag(&line("▸ 售價：39,600 金幣")), tag(&line("» 左鍵點擊立即購買"))), (Some(39_600.), None));
+    }
+    /// 剛看過才算有貨；馬鈴薯不會跟烤馬鈴薯搞混
+    #[test]
+    fn buys_seeds_only_when_on_the_shelf() {
+        let seen = "baked_potato 5.1 0 1000\ncarrot 3.2 -4 1000\n";
+        assert_eq!((fresh(seen, "carrot", 1599), fresh(seen, "carrot", 1600), fresh(seen, "potato", 1500), fresh("", "carrot", 0)), (true, false, false, false));
     }
     #[test]
     fn reads_the_balance() {

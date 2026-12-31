@@ -57,6 +57,9 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         // log:幾個、sand:幾個 是去砍樹、挖沙，stone:幾個、slate:幾個 是到地底挖石頭和深板岩，glass:幾個 是燒玻璃，to:x,y,z 是走過去，up:幾格 是墊高，down:幾格 是往下挖
         // 莊園以前沒整過地：拆掉、整平，再一樣一樣蓋回來。後面接 visit 就馬上開始
         if what == "raze" { crate::build::raze(bot)?; continue; }
+        // 前面的指令被說沒有權限的話，開工單請管理員開放
+        if what == "ticket:test" { crate::ticket::test(bot).await?; continue; }
+        if what == "ticket" { crate::ticket::file(bot).await; continue; }
         if what == "estate" { crate::build::choose(bot).await?; continue; }
         if let Some((cmd, arg)) = what.split_once(':') {
             use azalea::registry::builtin::{BlockKind, ItemKind};
@@ -67,7 +70,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                 "make" => match arg.split_once('=') { Some((k, n)) => { let n: i32 = n.parse()?; let have = crate::stock::bag(bot)?.get(k).copied().unwrap_or(0); if crate::stock::known(k) { crate::stock::make(bot, k, (n - have).max(0)).await } else { crate::build::make(bot, k, n).await } } None => Err("要寫 make:東西=幾個".into()) },
                 "log" => crate::home::gather(bot, &fence, BlockKind::OakLog, ItemKind::OakLog, n).await,
                 "sand" => crate::home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, n).await,
-                "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match crate::build::cross(bot, BlockPos::new(x, y, z)).await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
+                "to" => match arg.split(',').filter_map(|n| n.parse().ok()).collect::<Vec<i32>>()[..] { [x, y, z] => match async { crate::wings::pack(bot, BlockPos::new(x, y, z)).await?; crate::build::cross(bot, BlockPos::new(x, y, z)).await }.await { Ok(_) => crate::go::travel(bot, BlockPos::new(x, y, z), true).await, Err(e) => Err(e) }, _ => Err("要寫 to:x,y,z".into()) },
                 "farm" => field(bot, n as u64).await,
                 "ranch" => ranch(bot, n as u32).await,
                 // 到看過最近的岩漿池做黑曜石，做到身上有幾個
@@ -110,8 +113,9 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
         if what == "peek" { crate::hell::trip(bot, None).await?; println!("  看完回來了，血 {:.1}", bot.health()?); continue; }
         // 進地獄找要塞、打烈焰人拿烈焰棒，最多待幾分鐘
         // pearls 是去找終界使者拿珍珠，end 是丟終界之眼找要塞、補滿傳送門、進終界看一眼；dragon 是一樣的路，進去以後打龍
-        if let Some((goal, m)) = [("rods:", crate::blaze::Goal::Rods), ("pearls:", crate::blaze::Goal::Pearls), ("debris:", crate::blaze::Goal::Debris), ("loot:", crate::blaze::Goal::Loot), ("end:", crate::blaze::Goal::Gate), ("dragon:", crate::blaze::Goal::Gate)].iter().find_map(|(k, g)| Some((*g, what.strip_prefix(k)?))) {
+        if let Some((goal, m)) = [("rods:", crate::blaze::Goal::Rods), ("pearls:", crate::blaze::Goal::Pearls), ("debris:", crate::blaze::Goal::Debris), ("loot:", crate::blaze::Goal::Loot), ("end:", crate::blaze::Goal::Gate), ("dragon:", crate::blaze::Goal::Gate), ("wings:", crate::blaze::Goal::Gate)].iter().find_map(|(k, g)| Some((*g, what.strip_prefix(k)?))) {
             crate::end::FIGHT.store(what.starts_with("dragon:"), std::sync::atomic::Ordering::Relaxed);
+            crate::end::WINGS.store(what.starts_with("wings:"), std::sync::atomic::Ordering::Relaxed);
             crate::hell::trip(bot, Some((goal, m.parse()?))).await?;
             println!("  回來了，血 {:.1}", bot.health()?);
             continue;
@@ -244,7 +248,7 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
                     bot.wait_ticks(10).await;
                     bot.set_crouching(false);
                 }
-                _ => bot.chat(what),
+                _ => crate::ticket::run(bot, what),
             }
         }
         bot.wait_ticks(40).await;
@@ -271,7 +275,7 @@ pub const MORE: &str = "墓碑裡還有東西，背包裝不下";
 /// 快速拿回第 n 個墓碑的東西：傳過去，旁邊有精英怪或苦力怕就馬上回家，沒有就兩三秒拿完回家。
 /// 真的發生過：站著慢慢拿，拿到一半又被打死
 pub async fn loot(bot: &Client, n: usize) -> Try {
-    bot.chat("/graves");
+    crate::ticket::run(bot, "/graves");
     opened(bot, "墓碑列表").await?;
     // 空的格子，或拿來當底的玻璃，就是沒有墓碑
     if bot.get_container()?.menu()?.slot(n).is_none_or(|s| s.is_empty() || s.kind().to_str().contains("glass")) { return Err(EMPTY.into()); }
@@ -294,7 +298,7 @@ pub async fn loot(bot: &Client, n: usize) -> Try {
     bot.wait_ticks(3).await; // 等旁邊的怪物送來
     let (me, hell) = (bot.position()?, crate::hell::inside(bot)?); // 在地獄的話，什麼怪物都危險
     let near = crate::act::elites(bot, 10.)?.len() + crate::see::foes(bot)?.iter().filter(|(e, k)| (hell || *k == mc_self_learn::world::Kind::Creeper) && e.position().is_ok_and(|p| p.distance_to(me) < 8.)).count();
-    if near > 0 { bot.chat("/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {near} 隻危險的怪物，先回家").into()); }
+    if near > 0 { crate::ticket::run(bot, "/home estate"); bot.wait_ticks(60).await; return Err(format!("墓碑旁邊有 {near} 隻危險的怪物，先回家").into()); }
     let head = head.ok_or("身邊沒有墓碑")?;
     let d = azalea::bot::direction_looking_at(bot.eye_position()?, head.center());
     bot.set_direction(d.y_rot(), d.x_rot());
@@ -310,7 +314,7 @@ pub async fn loot(bot: &Client, n: usize) -> Try {
     open.send_close();
     for _ in 0..15 {
         let at = bot.position()?;
-        bot.chat("/home estate");
+        crate::ticket::run(bot, "/home estate");
         for _ in 0..20 { bot.wait_ticks(1).await; if bot.position()?.distance_to(at) > 20. { break; } }
         if bot.position()?.distance_to(at) > 20. { break; }
     }
@@ -393,7 +397,7 @@ pub fn heard(p: &ClientboundGamePacket) {
     match p {
         SetActionBarText(t) => println!("  畫面下方：{}", t.text),
         SetTitleText(t) => println!("  畫面中間：{}", t.text),
-        ShowDialog(_) => println!("  收到對話框"),
+        ShowDialog(d) => println!("  收到表單：{:?}", d.dialog),
         BossEvent(e) => println!("  上方血條：{}", format!("{e:?}").chars().take(200).collect::<String>()),
         SetHeldSlot(s) => println!("  伺服器把手換到第 {} 格", s.slot + 1),
         AddEntity(e) => println!("  出現 {:?}", e.entity_type),
@@ -426,7 +430,7 @@ fn note(rpg: &mut Rpg, lore: &[String]) {
 /// 開 /foila 的選單，讀角色狀態給畫面用。不會點任何東西
 pub async fn read(bot: &Client) -> Try {
     for what in ["/foila hub", "/foila menu"] {
-        bot.chat(what);
+        crate::ticket::run(bot, what);
         for _ in 0..40 {
             bot.wait_ticks(1).await;
             if bot.get_container().is_ok_and(|o| o.id() != 0) { break; }

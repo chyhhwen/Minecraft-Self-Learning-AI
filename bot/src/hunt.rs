@@ -250,7 +250,7 @@ async fn watch(bot: &Client, p: &Post, until: Instant, kills: &mut u32) -> Try {
 async fn home(bot: &Client) -> Try {
     let door = build::door().ok_or("沒有家")?;
     for _ in 0..45 {
-        bot.chat("/home estate");
+        crate::ticket::run(bot, "/home estate");
         for _ in 0..40 {
             bot.wait_ticks(1).await;
             if bot.health()? <= 0. { return Err("死了".into()); }

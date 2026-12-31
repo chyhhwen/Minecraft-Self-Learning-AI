@@ -17,12 +17,12 @@ const NEW: usize = 80;
 const EYES: (i32, i32) = (16, 3);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Trip { Look, Debris, Loot, Rods, Pearls, Gate, Dragon }
+pub enum Trip { Look, Debris, Loot, Rods, Pearls, Gate, Dragon, Wings }
 use Trip::*;
 impl Trip {
     /// 記在檔案裡的名字、畫面上寫什麼、最多去幾分鐘
     fn info(self) -> (&'static str, &'static str, u64) {
-        match self { Look => ("peek", "進地獄看一眼", 2), Debris => ("debris", "去地獄挖遠古遺骸", 20), Loot => ("loot", "去堡壘遺跡找升級模板", 60), Rods => ("rods", "去地獄找堡壘", 60), Pearls => ("pearls", "去地獄找終界珍珠", 60), Gate => ("end", "找終界傳送門", 90), Dragon => ("dragon", "去打終界龍", 120) }
+        match self { Look => ("peek", "進地獄看一眼", 2), Debris => ("debris", "去地獄挖遠古遺骸", 20), Loot => ("loot", "去堡壘遺跡找升級模板", 60), Rods => ("rods", "去地獄找堡壘", 60), Pearls => ("pearls", "去地獄找終界珍珠", 60), Gate => ("end", "找終界傳送門", 90), Dragon => ("dragon", "去打終界龍", 120), Wings => ("wings", "去終界城找鞘翅", 120) }
     }
     pub fn label(self) -> &'static str { self.info().1 }
 }
@@ -32,13 +32,16 @@ impl Trip {
 struct Know {
     /** 地獄門蓋好了 */ gate: bool, /** 進過地獄 */ been: bool, /** 進過終界 */ end: bool, /** 龍已經倒了 */ won: bool,
     eyes: i32, /** 烈焰粉，一根烈焰棒算兩個 */ power: i32, pearls: i32,
-    /** 有弓，箭也夠打龍 */ armed: bool, /** 吃的和搭橋的方塊夠 */ packed: bool, /** 有鑽石鎬，還缺遠古遺骸 */ debris: bool, /** 有鑽石裝，還沒有升級模板 */ loot: bool,
+    /** 有弓，箭也夠打龍 */ armed: bool, /** 吃的和搭橋的方塊夠 */ packed: bool, /** 有鑽石鎬，還缺遠古遺骸 */ debris: bool, /** 有鑽石裝，還沒有升級模板 */ loot: bool, /** 拿過鞘翅了 */ wings: bool,
 }
 /// 現在有理由去的，先去的在前
 fn wants(k: &Know) -> Vec<Trip> {
     if !k.packed { return vec![]; }
     let (dig, loot) = (k.gate && k.been && k.debris, k.gate && k.been && k.loot);
-    if k.won { return [(Debris, dig), (Loot, loot)].into_iter().filter(|a| a.1).map(|a| a.0).collect(); }
+    // 龍倒了才有折躍門。眼睛還是要 3 顆找路，珍珠要多 3 顆丟。不夠的先去拿，打龍那趟會把珍珠都做成眼睛
+    let (fire, throw) = (k.eyes + k.power >= EYES.1, k.pearls >= 3 && k.eyes + k.pearls - 3 >= EYES.1);
+    let hell = !k.wings && k.gate && k.been;
+    if k.won { return [(Debris, dig), (Loot, loot), (Wings, !k.wings && fire && throw), (Rods, hell && !fire), (Pearls, hell && !throw)].into_iter().filter(|a| a.1).map(|a| a.0).collect(); }
     let need = if k.end { EYES.1 } else { EYES.0 };
     let (rods, pearls) = (k.eyes + k.power >= need, k.eyes + k.pearls >= need);
     [
@@ -84,6 +87,7 @@ fn know(bot: &Client) -> azalea::Result<Know> {
         gate: build::portal().is_some(), been: hell::gate().is_some(), end: done("end"), won: done("won"),
         eyes: of("ender_eye"), power: of("blaze_rod") * 2 + of("blaze_powder"), pearls: of("ender_pearl"),
         armed: of("bow") > 0 && act::count(bot, &vec![ItemKind::Arrow, ItemKind::SpectralArrow].into())? + boxes::holds("arrow") >= dragon::ARROWS,
+        wings: done("wings") || of("elytra") > 0,
         debris: crate::smith::wants(bot)? > 0, loot: crate::smith::seeks(bot)?,
         packed: act::count(bot, &act::food())? + boxes::holds("bread") >= 16 && ["dirt", "cobblestone", "netherrack", "cobbled_deepslate"].map(of).iter().sum::<i32>() >= 120,
     })
@@ -107,7 +111,8 @@ pub async fn go(bot: &Client, t: Trip) -> Try {
         // 門熄了就再點著
         if matches!(t, Look | Debris | Loot | Rods | Pearls) && let Some(p) = build::portal() && BlockKind::from(act::block(bot, p)?) != BlockKind::NetherPortal { nether::kindle(bot).await?; println!("        傳送門點著了"); }
         end::FIGHT.store(t == Dragon, Relaxed);
-        hell::trip(bot, match t { Look => None, Debris => Some((Goal::Debris, t.info().2)), Loot => Some((Goal::Loot, t.info().2)), Rods => Some((Goal::Rods, t.info().2)), Pearls => Some((Goal::Pearls, t.info().2)), Gate | Dragon => Some((Goal::Gate, t.info().2)) }).await
+        end::WINGS.store(t == Wings, Relaxed);
+        hell::trip(bot, match t { Look => None, Debris => Some((Goal::Debris, t.info().2)), Loot => Some((Goal::Loot, t.info().2)), Rods => Some((Goal::Rods, t.info().2)), Pearls => Some((Goal::Pearls, t.info().2)), Gate | Dragon | Wings => Some((Goal::Gate, t.info().2)) }).await
     }.await;
     // 路上可能記了大事，重新讀
     past.did = Past::load().did;
@@ -142,8 +147,8 @@ mod tests {
         assert_eq!(wants(&Know { packed: false, ..k }), [], "吃的和方塊不夠就不去");
         // 缺遺骸就先去挖，在休息的話才輪到下一個；龍倒了也還是會去
         assert_eq!(wants(&Know { debris: true, been: true, gate: true, packed: true, ..Default::default() })[0], Debris);
-        assert_eq!(wants(&Know { debris: true, won: true, ..k }), [Debris]);
-        assert_eq!(wants(&Know { debris: true, loot: true, won: true, ..k }), [Debris, Loot]);
+        assert_eq!(wants(&Know { debris: true, won: true, ..k }), [Debris, Wings]);
+        assert_eq!(wants(&Know { debris: true, loot: true, won: true, ..k }), [Debris, Loot, Wings]);
         assert_eq!(wants(&Know { loot: true, been: true, gate: true, packed: true, ..Default::default() }), [Loot, Rods, Pearls], "沒有模板就去找");
         assert_eq!(wants(&Know { debris: true, been: false, ..k })[0], Look, "還沒進過地獄先看一眼");
         // 進過終界，眼睛都放在框裡了：沒有弓就等，有弓只要再湊 3 顆
@@ -152,14 +157,22 @@ mod tests {
         k.power = 4;
         assert_eq!(wants(&k), []);
         assert_eq!(wants(&Know { armed: true, ..k }), [Dragon]);
-        assert_eq!(wants(&Know { armed: true, won: true, ..k }), [], "打倒了就不再去");
+        assert_eq!(wants(&Know { armed: true, won: true, ..k }), [Pearls], "打倒了就不再打，改成去拿鞘翅要的");
+        // 龍倒了去拿鞘翅，拿到就不用再去。珍珠要留 3 顆丟折躍門
+        assert_eq!(wants(&Know { won: true, pearls: 6, ..k }), [Wings]);
+        assert_eq!(wants(&Know { won: true, pearls: 5, ..k }), [Pearls], "打龍那趟用掉了，再去拿");
+        assert_eq!(wants(&Know { won: true, pearls: 9, power: 2, ..k }), [Rods]);
+        assert_eq!(wants(&Know { won: true, eyes: 3, pearls: 2, ..k }), [Pearls], "折躍門要丟的 3 顆另外算");
+        assert_eq!(wants(&Know { won: true, eyes: 3, pearls: 3, ..k }), [Wings]);
+        assert_eq!(wants(&Know { won: true, pearls: 6, wings: true, ..k }), []);
     }
     /// 眼睛加粉夠、眼睛加珍珠夠，但是湊起來不夠的話，不能卡住
     #[test]
     fn never_gets_stuck_between_steps() {
         for (eyes, power, pearls, end) in (0..20).flat_map(|a| (0..20).flat_map(move |b| (0..20).flat_map(move |c| [false, true].map(|e| (a, b, c, e))))) {
             let k = Know { packed: true, gate: true, been: true, armed: true, eyes, power, pearls, end, ..Default::default() };
-            assert!(!wants(&k).is_empty(), "{k:?}");
+            assert!(!wants(&k).is_empty() && !wants(&Know { won: true, ..k }).is_empty(), "{k:?}");
+            assert!(wants(&Know { won: true, wings: true, ..k }).is_empty());
         }
     }
     /// 成功隔半小時；連續失敗 1、2、4 小時，不會再長。存起來再讀回來一樣，每一種分開算
@@ -174,6 +187,6 @@ mod tests {
         assert_eq!(p.rest, [("rods".to_string(), 1000 + REST, 0)]);
         p.did.push("end".into());
         assert_eq!(Past::read(&p.text()), p);
-        assert_eq!([Look, Debris, Loot, Rods, Pearls, Gate, Dragon].map(|t| t.info().0), ["peek", "debris", "loot", "rods", "pearls", "end", "dragon"]);
+        assert_eq!([Look, Debris, Loot, Rods, Pearls, Gate, Dragon, Wings].map(|t| t.info().0), ["peek", "debris", "loot", "rods", "pearls", "end", "dragon", "wings"]);
     }
 }

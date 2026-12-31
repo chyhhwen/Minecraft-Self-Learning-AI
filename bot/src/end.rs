@@ -89,16 +89,19 @@ fn save(all: &[Throw]) {
 
 /// 這趟進去以後要打龍，不只看一眼
 pub static FIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 這趟進去以後要去外島拿鞘翅
+pub static WINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 從家出發，最多 minutes 分鐘。東西已經放好了才叫，不管怎樣結束，外面都會傳送回家
 pub async fn trip(bot: &Client, all: &[Option<BlockPos>], minutes: u64) -> Try {
-    let fight = FIGHT.load(std::sync::atomic::Ordering::Relaxed);
+    let (fight, wings) = (FIGHT.load(std::sync::atomic::Ordering::Relaxed), WINGS.load(std::sync::atomic::Ordering::Relaxed));
     let until = Instant::now() + Duration::from_secs(minutes * 60);
     let eye = ItemKind::EnderEye;
     // 箱子裡的眼睛都帶著，不夠 12 顆就用烈焰棒和珍珠做，多做幾顆找路用
     for (k, slots) in [("ender_eye", 2), ("blaze_rod", 1), ("ender_pearl", 2)] { if boxes::holds(k) > 0 { boxes::some(bot, all, k, slots).await?; } }
     let bag = stock::bag(bot)?;
     let has = |k: &str| bag.get(k).copied().unwrap_or(0);
-    let more = has("ender_pearl").min(has("blaze_rod") * 2 + has("blaze_powder"));
+    // 去外島要留兩顆珍珠，多帶一顆防丟歪
+    let more = (has("ender_pearl") - if wings { 3 } else { 0 }).max(0).min(has("blaze_rod") * 2 + has("blaze_powder"));
     if more > 0 { println!("        做 {more} 顆終界之眼"); stock::make(bot, "ender_eye", more).await?; }
     let n = act::count(bot, &eye.into())?;
     println!("        帶了 {n} 顆終界之眼");
@@ -112,7 +115,7 @@ pub async fn trip(bot: &Client, all: &[Option<BlockPos>], minutes: u64) -> Try {
     find(bot, &fence, until).await?;
     enter(bot, until).await?;
     crate::will::mark("end");
-    if fight { crate::dragon::slay(bot, until).await } else { peek(bot).await }
+    if fight { crate::dragon::slay(bot, until).await } else if wings { crate::wings::fetch(bot, until).await } else { peek(bot).await }
 }
 
 /// 走到要塞上面，再挖到看得見石磚
@@ -401,7 +404,7 @@ mod tests {
         let (_near, chunks) = put(&room);
         let at = |p: BlockPos| Some(room.get(&p).copied().unwrap_or(BlockKind::Stone.into()));
         let from = BlockPos::new(5, 31, 1);
-        let rules = trek::Rules { blocks: 60, keep: &|_| false, shun: &|_| false, low: -58, soft: trek::brick };
+        let rules = trek::Rules { blocks: 60, keep: &|_| false, shun: &|_| false, low: -58, high: trek::HIGH, soft: trek::brick };
         let frames: Vec<BlockPos> = room.iter().filter(|(_, s)| BlockKind::from(**s) == BlockKind::EndPortalFrame).map(|p| *p.0).collect();
         assert_eq!(frames.len(), FRAMES);
         for &f in &frames {

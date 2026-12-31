@@ -218,7 +218,7 @@ async fn through(bot: &Client, into: BlockPos, home: bool) -> Try<bool> {
         if bot.position().is_ok_and(|p| see::block_at(p) != into) { let _ = act::walk(bot, into).await; }
         if bot.world_name().is_ok_and(|w| w != here) { bot.walk(azalea::WalkDirection::None); bot.set_jumping(false); return arrive(bot).await.map(|_| true); }
         if bot.health().is_ok_and(|h| h <= 0.) { return Err("死了".into()); }
-        if home && begin.elapsed().as_secs() >= asked { asked += 3; bot.chat("/home estate"); }
+        if home && begin.elapsed().as_secs() >= asked { asked += 3; crate::ticket::run(bot, "/home estate"); }
         bot.wait_ticks(1).await;
     }
     Ok(false)
@@ -244,7 +244,7 @@ pub async fn recall(bot: &Client) -> Try { call(bot, 20).await }
 pub async fn call(bot: &Client, n: usize) -> Try {
     let here = bot.world_name()?;
     for _ in 0..n {
-        bot.chat(crate::trial::back());
+        crate::ticket::run(bot, crate::trial::back());
         for _ in 0..40 {
             bot.wait_ticks(1).await;
             if bot.world_name().is_ok_and(|w| w != here) { return arrive(bot).await; }

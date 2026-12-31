@@ -136,7 +136,7 @@ pub fn pluses(i: &ItemStack) -> Vec<String> {
     i.get_component::<AttributeModifiers>().iter().flat_map(|a| &a.modifiers).filter(|m| m.modifier.amount != 0.).map(|m| show(m.kind, &m.modifier)).collect()
 }
 /// 附魔的名字和等級
-fn magic(i: &ItemStack) -> Vec<(String, i32)> { i.get_component::<Enchantments>().iter().flat_map(|e| &e.levels).map(|(e, n)| (azalea::Identifier::from(e.clone()).path().to_string(), *n)).collect() }
+pub fn magic(i: &ItemStack) -> Vec<(String, i32)> { i.get_component::<Enchantments>().iter().flat_map(|e| &e.levels).map(|(e, n)| (azalea::Identifier::from(e.clone()).path().to_string(), *n)).collect() }
 /// 四件的「保護」加起來少受多少傷害：一級 4%，最多 80%。回傳能承受的傷害變幾倍
 fn warded(levels: i32) -> f64 { 1. / (1. - levels.clamp(0, 20) as f64 * 0.04) }
 fn shelter(on: &[&ItemStack]) -> f64 { warded(on.iter().flat_map(|i| magic(i)).filter(|m| m.0 == "protection").map(|m| m.1).sum()) * whole(on) }
@@ -486,7 +486,7 @@ async fn put_on(bot: &Client, me: BlockPos, all: Vec<(ItemKind, ItemStack)>) -> 
             grab(bot, from, first)?;
             bot.wait_ticks(5).await;
             from = first + bot.selected_hotbar_slot()? as usize;
-            bot.chat("/hat");
+            crate::ticket::run(bot, "/hat");
             bot.wait_ticks(40).await;
         }
         if stuck(bot)? && bot.menu()?.slot(from).is_some_and(|i| worn_as(i, iron)) {
@@ -573,7 +573,7 @@ static SHUT: AtomicU32 = AtomicU32::new(0);
 pub async fn bin(bot: &Client, junk: &[(usize, ItemKind)]) -> Try<bool> {
     let now = crate::TICKS.load(Relaxed);
     if now < SHUT.load(Relaxed) { return Ok(false); }
-    bot.chat("/trash");
+    crate::ticket::run(bot, "/trash");
     let mut open = None;
     for _ in 0..30 {
         bot.wait_ticks(1).await;
@@ -960,11 +960,12 @@ pub fn mark_own(p: BlockPos) { OWN.lock().unwrap().insert((p.x, p.y, p.z)); }
 pub fn own(p: BlockPos, s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Cobblestone | BlockKind::CobbledDeepslate | BlockKind::Blackstone | BlockKind::Netherrack) && OWN.lock().unwrap().contains(&(p.x, p.y, p.z)) }
 /// 拿著要墊的東西，跟迷你世界一樣先用土
 fn hold_fill(bot: &Client) -> Try {
-    if bot.hold(dirt()).is_err() && bot.hold(items::STONE_TOOL_MATERIALS).is_err() { bot.hold(ItemKind::Netherrack)?; }
-    Ok(())
+    for k in pads() { if bot.hold(k).is_ok() { return Ok(()); } }
+    Err("沒有可以墊的方塊".into())
 }
+fn pads() -> [Kinds; 4] { [dirt(), items::STONE_TOOL_MATERIALS.into(), ItemKind::Netherrack.into(), ItemKind::EndStone.into()] }
 /// 拿來搭橋、圍牆的
-pub fn filler() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt, ItemKind::Cobblestone, ItemKind::CobbledDeepslate, ItemKind::Blackstone, ItemKind::Netherrack].into() }
+pub fn filler() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt, ItemKind::Cobblestone, ItemKind::CobbledDeepslate, ItemKind::Blackstone, ItemKind::Netherrack, ItemKind::EndStone].into() }
 pub fn dirt() -> Kinds { vec![ItemKind::Dirt, ItemKind::CoarseDirt].into() }
 
 /// 封住頭頂：貼著旁邊的牆，在頭上那格放一塊
@@ -1450,7 +1451,7 @@ fn meat() -> Kinds {
 /// 吃得飽的東西：肉和麵包
 pub fn food() -> Kinds {
     use ItemKind::*;
-    vec![Bread, Beef, CookedBeef, Porkchop, CookedPorkchop, Mutton, CookedMutton, Chicken, CookedChicken].into()
+    vec![Bread, BakedPotato, Beef, CookedBeef, Porkchop, CookedPorkchop, Mutton, CookedMutton, Chicken, CookedChicken].into()
 }
 pub fn has_food(bot: &Client) -> bool { count(bot, &food()).is_ok_and(|n| n > 0) }
 
@@ -1505,7 +1506,7 @@ pub fn use_held(bot: &Client) -> azalea::Result<()> {
 /// 有食物又吃得下就吃一個。熟的先吃，生的留著煮，快餓壞了才吃。回傳有沒有吃到
 pub async fn eat(bot: &Client) -> Try<bool> {
     let (full, now) = (bot.hunger()?.food, bot.direction()?);
-    let mut ready = vec![ItemKind::Bread];
+    let mut ready = vec![ItemKind::Bread, ItemKind::BakedPotato];
     ready.extend(RAW.map(|r| r.1));
     let mut what: Kinds = ready.into();
     if full <= STARVING && count(bot, &what)? == 0 { what = food(); }
@@ -1874,6 +1875,13 @@ pub mod tests {
     use azalea::world::{Chunk, PartialChunkStorage};
     use azalea::{ClientMovementState, movement::{StartSprintEvent, StartWalkEvent}};
 
+    /// 算得出來有幾塊的，都真的拿得出來墊。漏掉一種的話，會以為夠卻一直放不出來
+    #[test]
+    fn every_filler_can_be_held() {
+        for k in [ItemKind::Dirt, ItemKind::CoarseDirt, ItemKind::Cobblestone, ItemKind::CobbledDeepslate, ItemKind::Blackstone, ItemKind::Netherrack, ItemKind::EndStone] {
+            assert!(filler().contains(k, &VANILLA_TAGS) && pads().iter().any(|f| f.contains(k, &VANILLA_TAGS)), "{k:?}");
+        }
+    }
     #[test]
     fn ducks_only_into_solid_rock() {
         let me = BlockPos::new(5, 30, 5);

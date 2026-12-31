@@ -299,7 +299,7 @@ fn rail(s: BlockState) -> bool { let k = BlockKind::from(s).to_str(); k.ends_wit
 /// 長在或掉在洞裡的東西：落葉堆、草、花，要先清掉才填得了。莊園裡面連柵欄和小麥也算，外面的可能是別人的。樹苗留著
 fn litter(s: BlockState, core: bool) -> bool {
     let k = BlockKind::from(s).to_str();
-    if rail(s) || k.ends_with(":wheat") { return core; }
+    if rail(s) || crate::farm::crop(s) { return core; }
     !s.is_air() && !crate::go::wet(s) && s.is_collision_shape_empty() && !["_sapling", "_portal", "_sign", "_banner", "rail"].iter().any(|e| k.ends_with(e))
 }
 /// 水比這個深，就不從底下填了
@@ -355,7 +355,7 @@ fn leaning(base: BlockPos, p: BlockPos) -> Vec3 { let d = p.up(1) - base; base.c
 /// 門口被土坡或舊田埋住的話，要挖掉哪些才走得出去：門前面一格，再往旁邊或往前一階一階上去。
 /// 真的發生過：附魔區的門外就是坡，蓋好了也進不去
 fn stoop(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockPos, (x, y, z): (i32, i32, i32), out: (i32, i32)) -> Vec<BlockPos> {
-    let earthy = |s: BlockState| soil(s) || matches!(BlockKind::from(s), BlockKind::Farmland | BlockKind::Wheat);
+    let earthy = |s: BlockState| soil(s) || BlockKind::from(s) == BlockKind::Farmland || crate::farm::crop(s);
     let full = |c: (i32, i32, i32)| at(from + BlockPos::new(c.0, c.1, c.2)).is_some_and(|s| see::solid(s).is_some() && !crate::go::wet(s));
     let ours = |c: (i32, i32, i32)| at(from + BlockPos::new(c.0, c.1, c.2)).is_some_and(earthy) && (c == (x, y + 1, z) || !plan.contains_key(&c));
     // 一條路要挖哪些；路上有不能挖的就不行
@@ -369,7 +369,7 @@ fn stoop(at: impl Fn(BlockPos) -> Option<BlockState>, plan: &Draft, from: BlockP
     // 有一邊本來就走得通就不用挖
     let dig: Vec<BlockPos> = ways.into_iter().filter_map(side).min_by_key(|a| a.len()).unwrap_or_default().into_iter().map(|(a, b, c)| from + BlockPos::new(a, b, c)).collect();
     // 上面長著小麥的話先割掉。真的發生過：小麥擋住視線，看不到底下的田土，門口一直挖不開
-    let crops: Vec<BlockPos> = dig.iter().map(|p| p.up(1)).filter(|p| at(*p).is_some_and(|s| BlockKind::from(s) == BlockKind::Wheat)).collect();
+    let crops: Vec<BlockPos> = dig.iter().map(|p| p.up(1)).filter(|p| at(*p).is_some_and(crate::farm::crop)).collect();
     crops.into_iter().chain(dig).collect()
 }
 /// 蓋在水上的話，水的源頭在哪裡。本來就要有水的不算

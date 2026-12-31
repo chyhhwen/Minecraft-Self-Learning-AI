@@ -1,5 +1,6 @@
 //! 蓋一間自己的家：5×5 的石屋，裡面有箱子、工作台和熔爐。用不到的東西放箱子，死了才不會全掉。
 use crate::act::{self, Try};
+use crate::grove::Crop;
 use crate::mood::{self, Mood};
 use crate::see::{self, Fence};
 use azalea::block::{BlockState, fluid_state::{FluidKind, FluidState}};
@@ -106,7 +107,7 @@ pub async fn stand(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
     if see::block_at(bot.position()?) == to { Ok(()) } else { Err("站不到該站的位置".into()) }
 }
 /// 在 at 放一個 item。已經有實心方塊就不用放
-async fn lay(bot: &Client, fence: &Fence, from: BlockPos, at: BlockPos, item: ItemKind, done: impl Fn(BlockState) -> bool) -> Try {
+pub async fn lay(bot: &Client, fence: &Fence, from: BlockPos, at: BlockPos, item: ItemKind, done: impl Fn(BlockState) -> bool) -> Try {
     let mut why = String::new();
     for _ in 0..4 {
         if done(act::block(bot, at)?) { return Ok(()); }
@@ -290,7 +291,7 @@ fn inside(p: BlockPos) -> bool { old(p) || crate::build::indoors(p) }
 pub async fn warp(bot: &Client) -> Try<bool> {
     if inside(see::block_at(bot.position()?)) { return Ok(true); }
     act::halt(bot, see::block_at(bot.position()?)).await?;
-    bot.chat(if crate::build::door().is_some() { "/home estate" } else { "/home" }); // 新家在伺服器上的名字是 estate
+    crate::ticket::run(bot, if crate::build::door().is_some() { "/home estate" } else { "/home" }); // 新家在伺服器上的名字是 estate
     for _ in 0..160 {
         bot.wait_ticks(1).await;
         if inside(see::block_at(bot.position()?)) { bot.wait_ticks(40).await; return Ok(true); } // 等四周載入
@@ -306,7 +307,9 @@ pub async fn visit(bot: &Client) -> Try<bool> {
         if let Err(e) = crate::grave::collect(bot).await { println!("        墓碑：{e}"); }
         if !warp(bot).await? { return Ok(false); }
         if let Err(e) = crate::manor::settle(bot).await { println!("        {e}"); }
-        if let Err(e) = crate::grove::pack(bot).await { println!("        樹苗沒拿到：{e}"); }
+        for crop in [Crop::Oak, Crop::Cane] { if let Err(e) = crate::grove::pack(bot, crop).await { println!("        樹苗或甘蔗沒拿到：{e}"); } }
+        let beacon = crate::beacon::pack(bot).await.unwrap_or_else(|e| { println!("        烽火台的材料沒拿到：{e}"); false });
+        let bloom = crate::bloom::pack(bot).await.unwrap_or_else(|e| { println!("        骨粉沒做成：{e}"); false });
         // 附魔和釀藥水要的，在家裡先帶上
         let gear = crate::enchant::pack(bot).await.unwrap_or_else(|e| { println!("        青金石沒拿到：{e}"); false });
         let potion = crate::potion::pack(bot).await.unwrap_or_else(|e| { println!("        藥水的材料沒拿到：{e}"); None });
@@ -315,7 +318,9 @@ pub async fn visit(bot: &Client) -> Try<bool> {
           if let Err(e) = crate::potion::visit(bot, &fence, gear, potion).await { println!("        附魔區：{e}"); } }
         if let Err(e) = crate::farm::plough(bot, 240).await { println!("        大田：{e}"); }
         let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
-        if let Err(e) = crate::grove::tend(bot, &fence, 180).await { println!("        橡樹園：{e}"); }
+        for (crop, secs) in [(Crop::Oak, 180), (Crop::Cane, 120)] { if let Err(e) = crate::grove::tend(bot, &fence, crop, secs).await { println!("        橡樹園和甘蔗：{e}"); } }
+        if beacon && let Err(e) = crate::beacon::raise(bot, &fence).await { println!("        烽火台：{e}"); }
+        if bloom && let Err(e) = crate::bloom::tend(bot, &fence).await { println!("        骨粉催花：{e}"); }
         if let Err(e) = crate::build::shut(bot, &fence).await { println!("        外圍的門：{e}"); }
         return Ok(true);
     }
@@ -474,7 +479,7 @@ pub fn keep(k: ItemKind) -> bool {
     use ItemKind::*;
     let s = k.to_str();
     act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS)
-        || matches!(k, GoldenApple | EnchantedGoldenApple | Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | WheatSeeds | Wheat | CraftingTable | Furnace)
+        || matches!(k, GoldenApple | EnchantedGoldenApple | Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | WheatSeeds | Wheat | Carrot | Potato | CraftingTable | Furnace | Emerald)
         || ["_log", "_planks", "_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e))
 }
 /// 站在家裡，把用不到的放進箱子

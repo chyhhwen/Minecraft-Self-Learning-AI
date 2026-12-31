@@ -9,7 +9,7 @@ pub type Pile = BTreeMap<String, i32>;
 /// 做什麼、一次做出幾個、怎麼排（一列一列，用 / 隔開）、每個字母是什麼
 type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
 /// 排在後面的只用得到前面的，所以照這個順序做就對了
-const RECIPES: [Recipe; 56] = [
+const RECIPES: [Recipe; 62] = [
     ("oak_planks", 4, "L", &[('L', "oak_log")]),
     ("stick", 4, "P/P", &[('P', "oak_planks")]),
     ("torch", 4, "C/S", &[('C', "coal"), ('S', "stick")]),
@@ -67,9 +67,15 @@ const RECIPES: [Recipe; 56] = [
     // 要先有一個才能複製，所以缺的時候不會自己去做，見 smith.rs
     (crate::smith::TEMPLATE, 2, "DTD/DND/DDD", &[('D', "diamond"), ('T', crate::smith::TEMPLATE), ('N', "netherrack")]),
     ("ender_eye", 1, "PE", &[('P', "blaze_powder"), ('E', "ender_pearl")]),
+    ("composter", 1, "S S/S S/SSS", &[('S', "oak_slab")]),
+    ("iron_block", 1, "III/III/III", &[('I', "iron_ingot")]),
+    ("anvil", 1, "BBB/ I /III", &[('B', "iron_block"), ('I', "iron_ingot")]),
+    ("white_bed", 1, "WWW/PPP", &[('W', "white_wool"), ('P', "oak_planks")]),
+    ("firework_rocket", 3, "PG", &[('P', "paper"), ('G', "gunpowder")]),
+    ("beacon", 1, "GGG/GNG/OOO", &[('G', "glass"), ('N', "nether_star"), ('O', "obsidian")]),
 ];
 /// 要用熔爐燒的：燒出什麼、拿什麼燒
-pub const SMELT: [(&str, &str); 5] = [("iron_ingot", "raw_iron"), ("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris")];
+pub const SMELT: [(&str, &str); 6] = [("iron_ingot", "raw_iron"), ("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris"), ("baked_potato", "potato")];
 /// 自己知道去哪裡拿的原料。做得出來、又只要這些的才會等材料；其他的缺了也算蓋好，有了再補
 const FOUND: [&str; 3] = ["oak_log", "cobblestone", "cobbled_deepslate"];
 

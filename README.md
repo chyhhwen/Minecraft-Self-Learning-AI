@@ -49,8 +49,9 @@ cargo test --release                   # 不用連伺服器
 | `raze visit` | 拆掉莊園、整平、重蓋。**拆了就回不去** |
 | `merge:2` | 把 `estate2` 併進 `estate`，不退錢 |
 | `rods:60`、`pearls:60`、`debris:20`、`loot:60` | 去地獄拿烈焰棒、珍珠、遠古遺骸、模板（未驗） |
-| `end:90`、`dragon:120` | 找終界傳送門、打終界龍（未驗） |
+| `end:90`、`dragon:120`、`wings:120` | 找終界傳送門、打終界龍、去終界城拿鞘翅（未驗） |
 | `/指令 數字` | 開伺服器的選單再點第幾格，**可能會花錢**，見 [classes.md](tip/classes.md) |
+| `ticket` | 前面的指令被說沒有權限的話，開工單請管理員開放。例如 `menu /trash ticket`。`ticket:test` 是開一張寫明是測試的 |
 | `trial`、`trial:5`、`trial:long` | 只在本機測試伺服器：自己試各項功能，結果在 `runs/trial.txt` |
 
 ## 看畫面
@@ -90,11 +91,13 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/hunt.rs`：地底狩獵點，躲在石頭裡開一格窗用火球打怪
 - `bot/src/reclaim.rs`：回收自己放的工作台和熔爐
 - `bot/src/ranch.rs`：養動物，引進柵欄、餵食、養多了才吃
-- `bot/src/farm.rs`：種小麥、收成、做麵包
+- `bot/src/farm.rs`：種小麥、胡蘿蔔、馬鈴薯，收成、做麵包
+- `bot/src/bloom.rs`：多的種子做成骨粉，灑在自己的草地長花
+- `bot/src/villager.rs`：跟路上的村民交易
 - `bot/src/swim.rs`：趴平快泳
 - `bot/src/menu.rs`：讀伺服器外掛的選單，筆記在 [classes.md](tip/classes.md)
 - `bot/src/home.rs`：蓋家、修家、放東西進箱子
-- `bot/src/grove.rs`：自己的橡樹園，種樹苗、長大了砍、砍完補種
+- `bot/src/grove.rs`：自己的橡樹園和水邊的甘蔗，自己種、自己收
 - `bot/src/fell.rs`：砍完整棵樹，高的墊上去砍
 - `bot/src/magic.rs`：用技能模式放魔法打怪物
 - `bot/src/estate.rs`：設計帝國的樣子和先後順序
@@ -108,12 +111,16 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，什麼時候講
 - `bot/src/words.rs`：她會講的句子，要加就加在這裡
 - `bot/src/talk.rs`：跟玩家聊天
-- `bot/src/trial.rs`：在本機測試伺服器上自己試 22 項
+- `bot/src/trial.rs`：在本機測試伺服器上自己試 30 項
 - `bot/src/brawl.rs`：近身打架的腳步，和敢不敢打精英怪
 - `bot/src/smith.rs`：金蘋果和獄髓裝，算還缺多少金子和遠古遺骸
 - `bot/src/bow.rs`：射箭，算要抬多高、先瞄前面多少、會不會撞到東西
 - `bot/src/potion.rs`：喝藥水、釀藥水
 - `bot/src/enchant.rs`：附魔，走進走出附魔區
+- `bot/src/anvil.rs`：用鐵砧補鑽石裝、合附魔書
+- `bot/src/bed.rs`：天黑躺一下
+- `bot/src/wings.rs`：去終界城拿鞘翅，走遠路用飛的
+- `bot/src/beacon.rs`：蓋烽火台
 - `bot/src/forage.rs`：順路找花、甘蔗、羊毛這些材料
 - `bot/src/grave.rs`：記下死過幾次，回家先拿墓碑
 - `bot/src/light.rs`：地底太黑就插火把

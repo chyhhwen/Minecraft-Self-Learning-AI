@@ -20,7 +20,7 @@ const AROUND: [(i32, i32); 8] = [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (-1
 /// 一次找路最多看幾格，才不會卡住
 const MOST: usize = 40_000;
 /// 只走到這麼高，再上去是地獄的基岩頂
-const HIGH: i32 = 118;
+pub const HIGH: i32 = 118;
 
 pub fn lava(s: BlockState) -> bool { FluidState::from(s).kind == FluidKind::Lava }
 fn next_to(p: BlockPos) -> [BlockPos; 6] { [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)] }
@@ -79,6 +79,8 @@ pub struct Rules<'a> {
     pub shun: &'a dyn Fn(BlockPos) -> bool,
     /// 最低走到哪裡，地獄 6 以下是岩漿海底
     pub low: i32,
+    /// 最高走到哪裡，地獄頂上是基岩
+    pub high: i32,
     /// 挖得動、也可以挖的方塊
     pub soft: fn(BlockState) -> bool,
 }
@@ -131,7 +133,7 @@ fn seek(at: &impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, aim: Block
         if let Some(dig) = open(&[me.up(2)]) { ways.push((8, Step { to: me.up(1), dig, put: None, up: true })); }
         for (c, s) in ways {
             let to = s.to;
-            if !(rules.low..=HIGH).contains(&to.y) || !near(to.x, from.x, aim.x) || !near(to.z, from.z, aim.z) || scalds(at, to) || (rules.shun)(to) { continue; }
+            if !(rules.low..=rules.high).contains(&to.y) || !near(to.x, from.x, aim.x) || !near(to.z, from.z, aim.z) || scalds(at, to) || (rules.shun)(to) { continue; }
             let c = cost + c + s.dig.len() as u32 + risk(at, to) / dare + if bare(at, to) { 2 } else { 0 };
             if best.get(&to).is_some_and(|b| b.0 <= c) { continue; }
             best.insert(to, (c, Some((me, s))));
@@ -273,7 +275,7 @@ pub mod tests {
     pub fn start(at: impl Fn(BlockPos) -> Option<BlockState> + Copy) -> BlockPos {
         (0..40).flat_map(|r| (-r..=r).flat_map(move |x| (40..90).map(move |y| BlockPos::new(x, y, r)))).find(|&p| stands(at, p) && risk(at, p) == 0).unwrap()
     }
-    const OPEN: Rules = Rules { blocks: 128, keep: &|_| false, shun: &|_| false, low: 6, soft };
+    const OPEN: Rules = Rules { blocks: 128, keep: &|_| false, shun: &|_| false, low: 6, high: HIGH, soft };
 
     /// 照路一步一步做，每一步都檢查：不挖到岩漿、不碰岩漿。路上挖掉了自己後來要踩的地，就停在那裡，跟真的走一樣。
     /// now 是改過的方塊。回傳走到哪裡、有沒有走完

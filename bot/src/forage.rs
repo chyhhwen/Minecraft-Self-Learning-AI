@@ -29,6 +29,8 @@ static BAD: Mutex<Vec<BlockPos>> = Mutex::new(vec![]);
 
 /// 缺的東西裡有沒有要用剪刀的
 pub fn sheary(lack: &Pile) -> bool { SHEARY.iter().any(|k| lack.contains_key(*k)) }
+/// 缺的東西裡有沒有出門找得到的。皮革是殺自己養的牛來的；沒有剪刀就拿不到要剪的
+pub fn seek(lack: &Pile, shears: bool) -> bool { WILD.iter().any(|k| *k != "leather" && (shears || !SHEARY.contains(k)) && lack.contains_key(*k)) }
 /// 附近可以拿的，近的在前面：在哪裡、拿來做什麼、怎麼拿
 fn spots(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, &'static str, How)> {
     let want: Vec<_> = PLANTS.iter().filter(|p| lack.get(p.0).is_some_and(|&n| n > 0) && (shears || !matches!(p.2, How::Shear | How::Carve))).collect();
@@ -80,22 +82,37 @@ async fn take(bot: &Client, p: BlockPos, how: How) -> Try {
 
 /// 附近有缺的就去拿一次。回傳有沒有做，做了的話人會移動
 pub async fn step(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
-    if act::room(bot)? < 2 || !WILD.iter().any(|k| lack.contains_key(*k)) { return Ok(false); }
-    let me = see::block_at(bot.position()?);
     let shears = act::count(bot, &ItemKind::Shears.into())? > 0;
+    if act::room(bot)? < 2 || !seek(lack, shears) { return Ok(false); }
+    let me = see::block_at(bot.position()?);
     let land = build::land();
     let mine = |p: BlockPos| land.as_ref().is_some_and(|l| l.holds(p)) || fence.farms.iter().any(|f| f.has(p) || f.has(p.down(1)));
+    if pluck(bot, fence, lack, shears, mine).await? { return Ok(true); }
+    // 羊毛
+    if shears && lack.contains_key("white_wool") {
+        let built = { let world = bot.world()?; let world = world.read(); nether::others(|p| world.get_block_state(p), me, WIDE, fence) };
+        for s in woolly(bot)? {
+            let Ok(p) = s.position().map(see::block_at) else { continue };
+            if nether::apart(p, me) > WIDE || (p.y - me.y).abs() > 6 || mine(p) || see::close(p, &built) || BAD.lock().unwrap().contains(&p) { continue; }
+            match shear(bot, fence, &s).await { Ok(()) => println!("        找材料：剪了一隻羊"), Err(e) => { println!("        剪羊毛：{e}"); BAD.lock().unwrap().push(p); } }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// 拿附近長在地上的，no 是不能拿的地方。回傳有沒有做
+pub async fn pluck(bot: &Client, fence: &Fence, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Try<bool> {
     let look = |me: BlockPos| -> azalea::Result<Vec<(BlockPos, &'static str, How)>> {
         let bad = BAD.lock().unwrap().clone();
         let world = bot.world()?;
         let world = world.read();
         let at = |p| world.get_block_state(p);
-        let all = spots(at, me, lack, shears, |p| bad.contains(&p) || mine(p) || fence.out(p));
+        let all = spots(at, me, lack, shears, |p| bad.contains(&p) || no(p) || fence.out(p));
         if all.is_empty() { return Ok(all); }
         let built = nether::others(at, me, WIDE, fence);
         Ok(all.into_iter().filter(|a| !see::close(a.0, &built)).collect())
     };
-    if let Some(&(p, what, _)) = look(me)?.first() {
+    if let Some(&(p, what, _)) = look(see::block_at(bot.position()?))?.first() {
         if act::aim(bot, p, false)?.is_none() && let Err(e) = go::hop_by(bot, fence, p, 60, 2).await { println!("        走不到 {what}：{e}"); BAD.lock().unwrap().push(p); return Ok(true); }
         act::halt(bot, see::block_at(bot.position()?)).await?;
         let of = || -> Try<i32> { Ok(act::count(bot, &vec![what.parse::<ItemKind>().map_err(|_| "沒有這種東西")?].into())?) };
@@ -113,16 +130,6 @@ pub async fn step(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
         println!("        找材料：{what} 拿到 {} 個，還缺 {} 個", of()? - had, (want - of()? + had).max(0));
         return Ok(true);
     }
-    // 羊毛
-    if shears && lack.contains_key("white_wool") {
-        let built = { let world = bot.world()?; let world = world.read(); nether::others(|p| world.get_block_state(p), me, WIDE, fence) };
-        for s in woolly(bot)? {
-            let Ok(p) = s.position().map(see::block_at) else { continue };
-            if nether::apart(p, me) > WIDE || (p.y - me.y).abs() > 6 || mine(p) || see::close(p, &built) || BAD.lock().unwrap().contains(&p) { continue; }
-            match shear(bot, fence, &s).await { Ok(()) => println!("        找材料：剪了一隻羊"), Err(e) => { println!("        剪羊毛：{e}"); BAD.lock().unwrap().push(p); } }
-            return Ok(true);
-        }
-    }
     Ok(false)
 }
 
@@ -131,6 +138,14 @@ mod tests {
     use super::*;
     use BlockKind::*;
     /// 只挑缺的；甘蔗留最底下那格；沒有剪刀就不剪樹葉
+    /// 皮革不用出門找；要剪的，有剪刀才算
+    #[test]
+    fn seeks_only_what_is_out_there() {
+        let lack = |all: &[&str]| all.iter().map(|k| (k.to_string(), 3)).collect::<Pile>();
+        for (all, bare, sharp) in [(&[][..], false, false), (&["leather", "glass"], false, false), (&["oak_leaves", "white_wool", "leather"], false, true), (&["poppy"], true, true), (&["sugar_cane", "oak_leaves"], true, true)] {
+            assert_eq!((seek(&lack(all), false), seek(&lack(all), true)), (bare, sharp), "{all:?}");
+        }
+    }
     #[test]
     fn picks_only_what_is_missing() {
         let me = BlockPos::new(0, 64, 0);

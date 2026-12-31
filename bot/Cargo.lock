@@ -2011,6 +2011,7 @@ dependencies = [
  "mc-self-learn",
  "rustls",
  "serde_json",
+ "simdnbt",
  "tokio",
 ]
 

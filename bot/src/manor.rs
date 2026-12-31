@@ -97,6 +97,9 @@ pub async fn settle(bot: &Client) -> Try {
     let mut lack = tally(&build::todo_now(bot)?, &have).2;
     // 挖回來的金子和遠古遺骸也順便燒
     for (k, n) in crate::smith::smelts(&have) { let old = lack.entry(k).or_default(); *old = n.max(*old); }
+    // 種得有剩的馬鈴薯燒來吃
+    let spuds = have.get("potato").map_or(0, |n| n - crate::farm::STOCK);
+    if spuds >= 8 && ["bread", "baked_potato"].iter().filter_map(|k| have.get(*k)).sum::<i32>() < LOAVES { lack.insert("baked_potato".into(), spuds.min(64)); }
     if let Err(e) = kiln(bot, &lack).await { println!("        熔爐：{e}"); }
     // 有要剪的東西才做剪刀，鐵的裝備都齊了才用鐵錠
     if crate::forage::sheary(&lack) && act::lacks(bot)?.is_empty() && let Err(e) = craft(bot, &[("shears".to_string(), 1)].into()).await { println!("        剪刀沒做成：{e}"); }
@@ -115,6 +118,7 @@ pub async fn settle(bot: &Client) -> Try {
         }
     }
     if let Err(e) = crate::smith::work(bot).await { println!("        獄髓裝和金蘋果：{e}"); }
+    if let Err(e) = crate::anvil::work(bot).await { println!("        鐵砧：{e}"); }
     if let Err(e) = armoury(bot).await { println!("        弓箭沒做成：{e}"); }
     // 蓋完把剩的材料放回去。真的發生過：拿出來的木頭一直帶著，背包滿了，挖到的東西撿不起來
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
@@ -125,10 +129,15 @@ pub async fn settle(bot: &Client) -> Try {
     // 大田出門才種，種子要帶夠。真的發生過：種子都在箱子裡，48 株只種了 31 株
     if !build::fields().is_empty() && act::count(bot, &ItemKind::WheatSeeds.into())? < crate::farm::BIG && boxes::holds("wheat_seeds") > 0
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), "wheat_seeds", ((crate::farm::BIG - act::count(bot, &ItemKind::WheatSeeds.into())?) as usize).div_ceil(64)).await { println!("        拿不出種子：{e}"); }
+    // 胡蘿蔔和馬鈴薯各種一排，也是拿出來種
+    for (k, name) in [(ItemKind::Carrot, "carrot"), (ItemKind::Potato, "potato")] {
+        if !build::fields().is_empty() && act::count(bot, &k.into())? < 9 && boxes::holds(name) > 0 && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), name, 1).await { println!("        拿不出{name}：{e}"); }
+    }
     // 真的發生過：鋤頭收進箱子以後沒人拿出來，大田一直沒翻土
     if !build::fields().is_empty() && act::count(bot, &crate::farm::HOES.to_vec().into())? == 0
         && let Some(hoe) = crate::farm::HOES.iter().map(|&k| boxes::name(k)).find(|n| boxes::holds(n) > 0)
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), &hoe, 1).await { println!("        拿不出鋤頭：{e}"); }
+    if let Err(e) = crate::bed::rest(bot).await { println!("        睡覺：{e}"); }
     // 沒受傷也不餓就不用休息
     if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
     Ok(())
@@ -213,7 +222,7 @@ fn wants(bag: &Pile, there: &Pile, gear: &[(String, String)], shears: bool) -> P
     let (of, box_) = (|k: &str| bag.get(k).copied().unwrap_or(0), |k: &str| there.get(k).copied().unwrap_or(0));
     let mut want = Pile::new();
     let mut add = |k: &str, n: i32| { let n = n.min(box_(k)); if n > 0 { want.insert(k.into(), n); } n.max(0) };
-    let foods = ["bread", "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_chicken"];
+    let foods = ["bread", "baked_potato", "cooked_beef", "cooked_porkchop", "cooked_mutton", "cooked_chicken"];
     let mut food = foods.iter().map(|k| of(k)).sum::<i32>();
     if food < 12 { for k in foods { food += add(k, 24 - food); } }
     for (k, few, most) in TAKE { if of(k) < few { add(k, most - of(k)); } }
@@ -384,7 +393,7 @@ const SAND: i32 = 32;
 const CROPS: u32 = 48;
 /// 家和田的近況。離遠了看不到，所以記著最後一次在附近看到的
 #[derive(Default)]
-pub struct Ledger { /** 沒東西可蓋，有空去挖石頭賣或釣魚 */ pub idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
+pub struct Ledger { /** 沒東西可蓋，有空去挖石頭賣或釣魚 */ pub idle: bool, /** 還缺幾個金子 */ gold: i32, /** 家被弄壞了幾格 */ pub hurt: usize, /** 要挖和要拆的 */ digs: u32, /** 設計圖上還沒放的每一塊 */ pub need: Vec<String>, boxes: Pile, out: u32, ripe: u32, crops: u32, /** 還缺哪些原料 */ pub lack: Pile }
 impl Ledger {
     pub fn new() -> Ledger { Ledger { boxes: boxes::all(), ..Default::default() } }
     /// 剛從家裡出來，箱子裡的東西會變
@@ -428,7 +437,7 @@ impl Ledger {
     }
 }
 /// 還差幾塊、其中手上的材料做得出幾塊、還缺哪些原料。不知道去哪裡拿原料的，有材料才算
-fn tally(need: &[String], have: &Pile) -> (u32, u32, Pile) {
+pub fn tally(need: &[String], have: &Pile) -> (u32, u32, Pile) {
     let ready: i32 = stock::afford(need.iter().map(|k| k.as_str()), have, i32::MAX).values().sum();
     let (mut sure, mut rest) = (Pile::new(), Pile::new());
     for k in need { *if stock::common(k) { &mut sure } else { &mut rest }.entry(k.clone()).or_default() += 1; }

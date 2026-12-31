@@ -35,6 +35,7 @@ pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
 pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if really { rise(bot).await?; } // 泡在水裡會一直扣血，不能等
     bot.wait_ticks(40).await; // 等四周載入
+    if really && let Err(e) = crate::wings::hop(bot, to).await { println!("        飛到一半：{e}"); }
     if really { hike(bot, to).await?; }
     let start = see::block_at(bot.position()?);
     for _ in 0..30 {
@@ -122,7 +123,7 @@ pub async fn depart(bot: &Client, fence: &Fence, turn: f64) -> act::Try {
 pub async fn retreat(bot: &Client) -> azalea::Result<bool> {
     let from = bot.position()?;
     if !crate::build::door().is_some_and(|d| d.center().distance_to(from) > 24.) { return Ok(false); }
-    bot.chat("/home estate");
+    crate::ticket::run(bot, "/home estate");
     for _ in 0..14 { bot.wait_ticks(1).await; if bot.position()?.distance_to(from) > 20. { bot.wait_ticks(20).await; return Ok(true); } }
     Ok(false)
 }
