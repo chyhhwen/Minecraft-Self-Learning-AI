@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 69 個程式檔、1748 個函式、102 個型別、66 節文件。測試不算。
-- 5,362 條找到的關係（程式或文件裡真的寫著），486 條推測的（用名字或用字猜的，可能錯）。
+- 69 個程式檔、1765 個函式、102 個型別、66 節文件。測試不算。
+- 5,416 條找到的關係（程式或文件裡真的寫著），490 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -15,7 +15,7 @@
 | `see` | 49 | 把真的方塊分成迷你世界的種類 |
 | `build` | 40 | 量地、整地、照設計圖蓋、驗收 |
 | `trial` | 38 | 在本機測試伺服器上自己試 30 項 |
-| `play` | 35 | 讓 AI 玩一場，每一步印「任務：動作」 |
+| `play` | 36 | 讓 AI 玩一場，每一步印「任務：動作」 |
 | `boxes` | 31 | 新家的分類箱，放東西和拿東西 |
 | `go` | 30 | 走到指定的座標、游泳、掉進水裡游上岸 |
 | `menu` | 29 | 讀伺服器外掛的選單，筆記在 classes.md |
@@ -39,7 +39,7 @@
 
 呼叫越多的檔案越會分在同一群，群名是裡面連最多的三個檔。
 
-- **boxes、manor、mood**：`boxes`、`manor`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`bed`、`talk`、`words`、`again`
+- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`bed`、`talk`、`words`、`again`
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
 - **act、home、grove**：`act`、`home`、`grove`、`brawl`、`soil`、`light`、`fell`、`beacon`、`grave`
@@ -66,10 +66,10 @@
 
 兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 69 對。
 
-- `act` 和 `see`：64 條
+- `act` 和 `see`：65 條
 - `act` 和 `build`：56 條
 - `go` 和 `see`：56 條
-- `farm` 和 `see`：51 條
+- `farm` 和 `see`：53 條
 - `act` 和 `nether`：38 條
 - `build` 和 `manor`：37 條
 
@@ -85,7 +85,7 @@
 - 養動物：`ranch`
 - 進地獄的準備：`nether`、`dig`
 - 地獄和終界：`blaze`
-- 種田：`farm`、`coin`
+- 種田：`farm`
 - 帝國：`build`、`coin`、`act`
 - OS 和心情：`mood`、`talk`
 - 走路和游泳：`go`
@@ -97,5 +97,5 @@
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `brawl::track` 為什麼要用 `words::beast`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 147 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 148 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`anvil`、`beacon`、`bed`、`bloom` 對不到規則的哪一節，規則漏寫了嗎？

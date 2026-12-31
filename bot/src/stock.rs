@@ -9,7 +9,7 @@ pub type Pile = BTreeMap<String, i32>;
 /// 做什麼、一次做出幾個、怎麼排（一列一列，用 / 隔開）、每個字母是什麼
 type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
 /// 排在後面的只用得到前面的，所以照這個順序做就對了
-const RECIPES: [Recipe; 62] = [
+const RECIPES: [Recipe; 63] = [
     ("oak_planks", 4, "L", &[('L', "oak_log")]),
     ("stick", 4, "P/P", &[('P', "oak_planks")]),
     ("torch", 4, "C/S", &[('C', "coal"), ('S', "stick")]),
@@ -26,6 +26,7 @@ const RECIPES: [Recipe; 62] = [
     ("cobblestone_slab", 6, "CCC", &[('C', "cobblestone")]),
     ("cobblestone_stairs", 4, "C  /CC /CCC", &[('C', "cobblestone")]),
     ("stone_pickaxe", 1, "CCC/ S / S ", &[('C', "cobblestone"), ('S', "stick")]),
+    ("stone_hoe", 1, "CC/ S/ S", &[('C', "cobblestone"), ('S', "stick")]),
     ("stone_shovel", 1, "C/S/S", &[('C', "cobblestone"), ('S', "stick")]),
     ("cobbled_deepslate_slab", 6, "DDD", &[('D', "cobbled_deepslate")]),
     ("cobbled_deepslate_stairs", 4, "D  /DD /DDD", &[('D', "cobbled_deepslate")]),

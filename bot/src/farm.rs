@@ -52,6 +52,9 @@ fn sows(p: BlockPos, has: impl Fn(ItemKind) -> bool) -> Option<(ItemKind, BlockK
 fn seed(bot: &Client, p: BlockPos) -> Option<(ItemKind, BlockKind)> { sows(p, |k| act::count(bot, &k.into()).is_ok_and(|n| n > 0)) }
 /// 不用木鋤：真伺服器的外掛拿它來畫領地，點了不會翻土
 pub const HOES: [ItemKind; 3] = [ItemKind::StoneHoe, ItemKind::IronHoe, ItemKind::DiamondHoe];
+/// 鋤頭還能用 left 次，要再做幾把石鋤。翻一塊大田要 80 次，帶兩塊田的份。
+/// 真的發生過：只會從箱子拿，不會做，翻到第二塊就用壞了，後面的都不能種
+pub fn hoes(left: u32) -> i32 { (2 * BIG as u32).saturating_sub(left).div_ceil(131) as i32 }
 
 /// 一塊 3×3 的田：站在正中間，九格都點得到，掉的東西也撿得到。九格全部種，腳下的也是（使用者要的）。
 /// 中間一排是走道：也種小麥，但是走得過去，不然出不來
@@ -404,6 +407,7 @@ async fn tend(bot: &Client, cells: &[BlockPos], plots: &[BlockPos]) -> Try<u32> 
         safe(bot)?;
         if !here.is_air() { act::break_block(bot, p).await?; }
         if act::aim(bot, p.down(1), true)?.is_none() { continue; }
+        if act::count(bot, &HOES.to_vec().into())? == 0 { return Err("鋤頭用壞了，下次再翻".into()); }
         bot.hold(HolderSet::from(HOES.to_vec()))?;
         // 真伺服器上站著點鋤頭會被攔掉，蹲著才翻得動
         bot.set_crouching(true);
@@ -1082,6 +1086,7 @@ mod tests {
     /// 在田裡走不會踩到水，也不會走出木框
     #[test]
     fn strolls_around_the_water() {
+        assert_eq!([0, 29, 100, 160, 500].map(hoes), [2, 1, 1, 0, 0]);
         // 人在田外面，田裡整片都不能走：直接走到中間沒有路，走到木框邊才有，再從裡面走過去
         let water = BlockPos::new(0, 63, 0);
         let fence = Fence { farms: big(water), ..Default::default() };

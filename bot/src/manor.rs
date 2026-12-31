@@ -137,6 +137,8 @@ pub async fn settle(bot: &Client) -> Try {
     if !build::fields().is_empty() && act::count(bot, &crate::farm::HOES.to_vec().into())? == 0
         && let Some(hoe) = crate::farm::HOES.iter().map(|&k| boxes::name(k)).find(|n| boxes::holds(n) > 0)
         && let Err(e) = boxes::some(bot, &build::boxes(bot)?.unwrap_or_default(), &hoe, 1).await { println!("        拿不出鋤頭：{e}"); }
+    let hoes = if build::fields().is_empty() { 0 } else { crate::farm::hoes(see::total(bot, &crate::farm::HOES)?) };
+    if hoes > 0 && let Err(e) = craft(bot, &[("stone_hoe".to_string(), hoes + act::count(bot, &ItemKind::StoneHoe.into())?)].into()).await { println!("        鋤頭沒做成：{e}"); }
     if let Err(e) = crate::bed::rest(bot).await { println!("        睡覺：{e}"); }
     // 沒受傷也不餓就不用休息
     if bot.health()? < *crate::MOST.lock().unwrap() - 1. || bot.hunger()?.food < 18 && act::has_food(bot) { act::mend(bot).await?; }
