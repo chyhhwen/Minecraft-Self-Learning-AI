@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 71 個程式檔、1796 個函式、104 個型別、66 節文件。測試不算。
-- 5,491 條找到的關係（程式或文件裡真的寫著），493 條推測的（用名字或用字猜的，可能錯）。
+- 71 個程式檔、1804 個函式、104 個型別、66 節文件。測試不算。
+- 5,525 條找到的關係（程式或文件裡真的寫著），493 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -39,13 +39,13 @@
 
 呼叫越多的檔案越會分在同一群，群名是裡面連最多的三個檔。
 
-- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`enchant`、`anvil`、`main`、`villager`、`bed`、`talk`、`words`、`again`
+- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`beacon`、`bed`、`talk`、`words`、`again`
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
 - **menu、coin、web**：`menu`、`coin`、`web`、`trace`、`claim`、`lucky`、`ticket`、`points`、`chart`、`daily`、`pack`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
-- **see、farm、ranch**：`see`、`farm`、`ranch`、`brawl`、`forage`、`soil`、`fish`、`light`
-- **act、home、grove**：`act`、`home`、`grove`、`bloom`、`fell`、`beacon`、`grave`
+- **act、home、farm**：`act`、`home`、`farm`、`grove`、`brawl`、`soil`、`light`、`fell`、`grave`
 - **go、nether、magic**：`go`、`nether`、`magic`、`dig`、`hunt`、`reclaim`、`swim`
+- **see、ranch、forage**：`see`、`ranch`、`forage`、`fish`、`villager`
 - **build、estate**：`build`、`estate`
 - **單獨的檔案**：`lib`、`scenes`
 
@@ -67,18 +67,18 @@
 兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 70 對。
 
 - `act` 和 `see`：65 條
+- `farm` 和 `see`：57 條
 - `act` 和 `build`：56 條
 - `go` 和 `see`：56 條
-- `farm` 和 `see`：54 條
 - `act` 和 `nether`：38 條
-- `build` 和 `manor`：37 條
+- `build` 和 `manor`：38 條
 
 ## 規則和程式的對應（推測）
 
 看 `tip/rules.md` 的每一節和哪些檔的說明用字最像。
 
 - 每一步的順序：`ticket`、`play`
-- 保命：`magic`、`brawl`、`act`
+- 保命：`brawl`、`magic`、`act`
 - 火把和木炭：`light`
 - 練等級：`points`
 - 地底狩獵點：`hunt`

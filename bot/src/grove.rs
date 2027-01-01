@@ -401,7 +401,8 @@ mod tests {
         if std::env::var("LAND").is_err() { return; }
         let got = pick(&build::vacant(CLEAR));
         println!("橡樹園 {} 棵：{got:?}", got.len());
-        assert!(got.len() >= 8);
+        // 2026-12-31 開始蓋角樓，空地變少，從 8 棵以上剩 6 棵
+        assert!(got.len() >= 6);
         let pen = build::pen().unwrap();
         println!("畜欄 {pen:?}");
         assert!((pen[2] - pen[0]) < 30 && (pen[3] - pen[1]) < 30, "畜欄不會大到佔掉整塊地");

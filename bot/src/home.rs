@@ -90,12 +90,30 @@ fn peckish(hp: f32, most: f32, food: u32) -> bool { hp <= act::HURT || food <= P
 /// 真的發生過：整地的時候帶著 14 個麵包，飽食掉到 6 都沒吃，血也一直回不來
 pub async fn guard(bot: &Client) -> Try {
     for _ in 0..5 {
+        // 打不贏的先跑，手上的事不做了。跑到別的地方了，所以一定要回報，不能接著做
+        if !crate::brawl::dread(bot, act::CLOSE)?.is_empty() { bolt(bot).await?; return Err("打不贏的精英怪來了，先跑了".into()); }
         let Some(at) = act::close(bot)? else { break };
         if let Err(e) = act::fight(bot, at).await { println!("        {e}"); }
     }
     let most = *crate::MOST.lock().unwrap();
     if peckish(bot.health()?, most, bot.hunger()?.food) { while act::eat(bot).await.unwrap_or(false) {} }
     Ok(())
+}
+/// 打不贏就真的跑：先試傳送，戰鬥中傳不了就往反方向衝刺，停下來再試；沒有路可以跑才打。回傳有沒有甩掉。
+/// 真的發生過：說了不打，還是站在原地打完 5 回合，再站著等傳送，被打死
+pub async fn bolt(bot: &Client) -> Try<bool> {
+    let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
+    println!("        打不贏，先跑，血 {:.1}", bot.health()?);
+    for _ in 0..8 {
+        let bad = crate::brawl::dread(bot, act::WARY)?;
+        if bad.is_empty() { println!("        甩掉了，血 {:.1}", bot.health()?); return Ok(true); }
+        if crate::go::retreat(bot).await? { println!("        傳送回家躲開了，血 {:.1}", bot.health()?); return Ok(true); }
+        if let Err(e) = crate::go::flee(bot, &fence, &bad, 24.).await {
+            println!("        沒跑掉：{e}");
+            match act::close(bot)? { Some(at) => if let Err(e) = act::fight(bot, at).await { println!("        {e}"); }, None => bot.wait_ticks(5).await }
+        }
+    }
+    Ok(false)
 }
 /// 站回 to。被打退或還沒走到都會重試
 pub async fn stand(bot: &Client, fence: &Fence, to: BlockPos) -> Try {
@@ -302,9 +320,14 @@ pub async fn warp(bot: &Client) -> Try<bool> {
     if inside(see::block_at(bot.position()?)) { return Ok(true); }
     act::halt(bot, see::block_at(bot.position()?)).await?;
     crate::ticket::run(bot, if crate::build::door().is_some() { "/home estate" } else { "/home" }); // 新家在伺服器上的名字是 estate
-    for _ in 0..160 {
+    let mut hp = bot.health()?;
+    for t in 0..160 {
         bot.wait_ticks(1).await;
         if inside(see::block_at(bot.position()?)) { bot.wait_ticks(40).await; return Ok(true); } // 等四周載入
+        // 正在被打就傳不走，不要站著等。真的發生過：剩 14 滴血站著等，被打死
+        let now = bot.health()?;
+        if act::struck(hp, now) || t >= 20 && act::close(bot)?.is_some() { println!("        旁邊有怪物，傳不走"); return Ok(false); }
+        hp = now;
     }
     Ok(false)
 }
@@ -317,6 +340,8 @@ pub async fn visit(bot: &Client) -> Try<bool> {
         if let Err(e) = crate::grave::collect(bot).await { println!("        墓碑：{e}"); }
         if !warp(bot).await? { return Ok(false); }
         if let Err(e) = crate::manor::settle(bot).await { println!("        {e}"); }
+        // 蓋到一半被打，人還在外面，就先顧命
+        if !warp(bot).await? { return Ok(false); }
         for crop in [Crop::Oak, Crop::Cane] { if let Err(e) = crate::grove::pack(bot, crop).await { println!("        樹苗或甘蔗沒拿到：{e}"); } }
         let beacon = crate::beacon::pack(bot).await.unwrap_or_else(|e| { println!("        烽火台的材料沒拿到：{e}"); false });
         let bloom = crate::bloom::pack(bot).await.unwrap_or_else(|e| { println!("        骨粉沒做成：{e}"); false });

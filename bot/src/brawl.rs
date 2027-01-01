@@ -8,7 +8,7 @@ use azalea::prelude::*;
 use azalea::registry::builtin::BlockKind;
 use azalea::{BlockPos, EntityRef, Vec3, WalkDirection};
 use mc_self_learn::world::Kind;
-use std::sync::{Mutex, atomic::{AtomicU32, Ordering::Relaxed}};
+use std::sync::{Mutex, atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed}};
 use std::time::Instant;
 
 /// 再過 LEAD tick 會離這麼近就退。怪物大約 1.4 格打得到人，多留的是網路慢的那幾 tick。
@@ -68,12 +68,14 @@ pub fn rival(bot: &Client) -> azalea::Result<Option<(EntityRef, Kind, Vec3)>> {
     Ok(None)
 }
 
-/// 精英怪打中一下掉幾滴血：2026-12-27 真伺服器上兩下 25 滴
-const BLOW: f64 = 12.5;
+/// 精英怪打中一下掉幾滴血。2027-01-01 穿著全套，被打死的那架一下掉 14 到 25 滴
+const BLOW: f64 = 22.;
+/// 實際打出來是算出來的幾成。算起來一秒 44，重播裡 17 架精英怪平均一秒只有 20：要走位、等冷卻、吃東西
+const REAL: f64 = 0.45;
 /// 退著打的時候，平均一秒還是會被打中幾下。模擬裡最多 0.05，精英怪還有技能，當成 3 倍
 const LEAK: f64 = 0.15;
-/// 在隧道裡沒地方退，會多挨幾下。真的量到：血差不多的精英殭屍，地面上掉 3 滴，地底掉 20 滴
-const TIGHT: f64 = 6.;
+/// 在隧道裡沒地方退，會多挨幾下。真的量到：地底打一隻 75 滴血的精英殭屍，掉 20 滴；地面上打 83 滴的只掉 3 滴
+const TIGHT: f64 = 1.8;
 /// 每隻普通怪一秒大約多掉幾滴
 const MOB: f64 = 0.3;
 /// 最多同時打幾隻精英怪、旁邊幾隻普通怪。地面上有 18 隻一群的，不惹
@@ -85,7 +87,7 @@ const BEGIN: f64 = 0.6;
 /// 滿血 34 的時候是 13.6，還挨得住一下
 const QUIT: f64 = 0.4;
 /// 再打這麼幾秒就倒了的話，血少一點也打完。打起來不能傳送，逃跑不會比較安全
-const DONE: (f64, f64) = (1.5, 0.25);
+const DONE: (f64, f64) = (2.1, 0.25);
 
 /// 決定敢不敢打要知道的
 #[derive(Clone, Default, Debug)]
@@ -96,17 +98,20 @@ pub struct Odds {
     /** 過得來的精英怪各有幾滴血 */ elites: Vec<f64>,
     /** 過得來的普通怪有幾隻 */ pack: usize,
     /** 在地底，沒地方退 */ tight: bool,
+    /** 打到一半，精英怪又多了 */ grew: bool,
 }
 /// 敢不敢打精英怪。on 是已經在打了：打起來不能傳送，所以血還夠就打完。
-/// 真的發生過：隔著 19 格打一隻，旁邊 18 隻一起追來，被打死。所以一群的不打
+/// 真的發生過：隔著 19 格打一隻，旁邊 18 隻一起追來，被打死。所以一群的不打。
+/// 又發生過：開打的時候只有一隻，中途來了第二隻，血從 71 掉到 24 才收手，逃不掉。所以多來一隻就重新算，打不贏趁血還多就走
 pub fn dares(o: &Odds, on: bool) -> bool {
     let n = o.elites.len();
     if n == 0 || n > MANY.0 || !o.geared || o.pack > MANY.1 { return false; }
-    let secs = o.elites.iter().sum::<f64>() / o.dps.max(1.);
-    if on { return o.hp >= o.most * QUIT || secs <= DONE.0 && o.hp >= o.most * DONE.1; }
+    let secs = o.elites.iter().sum::<f64>() / (o.dps * REAL).max(1.);
     // 一隻一隻打倒，所以平均挨 (n + 1) / 2 隻的打
     let hurt = LEAK * BLOW * (n + 1) as f64 / 2. * if o.tight { TIGHT } else { 1. } + MOB * o.pack as f64;
-    o.hp >= o.most * BEGIN && o.food >= 8 && o.hp - secs * hurt >= o.most * QUIT
+    let wins = o.hp - secs * hurt >= o.most * QUIT;
+    if on { return secs <= DONE.0 && o.hp >= o.most * DONE.1 || o.hp >= o.most * QUIT && (wins || !o.grew); }
+    o.hp >= o.most * BEGIN && o.food >= 8 && wins
 }
 /// 頭上四格內有石頭，就當成在隧道裡
 fn hole(bot: &Client) -> azalea::Result<bool> {
@@ -117,6 +122,8 @@ fn hole(bot: &Client) -> azalea::Result<bool> {
 }
 /// 最近一次敢打是第幾 tick。隔 10 秒沒再看到就算打完了，下一隻重新想
 static ON: AtomicU32 = AtomicU32::new(0);
+/// 上次說敢打的時候有幾隻精英怪
+static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// 附近有精英怪，而且敢打
 pub fn nerve(bot: &Client) -> azalea::Result<bool> {
     let me = see::block_at(bot.position()?);
@@ -134,9 +141,11 @@ pub fn nerve(bot: &Client) -> azalea::Result<bool> {
     }
     let (last, tick) = (ON.load(Relaxed), crate::TICKS.load(Relaxed).max(1));
     let was = last > 0 && tick.saturating_sub(last) < 200;
+    o.grew = was && o.elites.len() > COUNT.load(Relaxed);
     let now = dares(&o, was);
+    if now { COUNT.store(o.elites.len(), Relaxed); }
     ON.store(if now { tick } else { 0 }, Relaxed);
-    if now != was { if now { println!("        敢打：精英怪 {} 隻，血一共 {:.0}，普通怪 {} 隻，我 {:.1}，一秒打 {:.0}", o.elites.len(), o.elites.iter().sum::<f64>(), o.pack, o.hp, o.dps); } else if !o.elites.is_empty() { println!("        不打了：精英怪 {} 隻，普通怪 {} 隻，血 {:.1}", o.elites.len(), o.pack, o.hp); } }
+    if now != was { if now { println!("        敢打：精英怪 {} 隻，血一共 {:.0}，普通怪 {} 隻，我 {:.1}，一秒打 {:.0}", o.elites.len(), o.elites.iter().sum::<f64>(), o.pack, o.hp, o.dps); } else if !o.elites.is_empty() { println!("        不打了{}：精英怪 {} 隻，普通怪 {} 隻，血 {:.1}", if o.grew { "，又多來了精英怪" } else { "" }, o.elites.len(), o.pack, o.hp); } }
     Ok(now)
 }
 /// far 格內要躲的精英怪，近的在前。敢打的話就沒有要躲的
@@ -302,16 +311,28 @@ mod tests {
     /// 血夠、裝備齊、不是一大群才打；打到一半血不夠就收手
     #[test]
     fn picks_fights_it_can_win() {
-        let o = Odds { hp: 34., most: 34., food: 20, geared: true, dps: 44., elites: vec![115.], pack: 0, tight: false };
+        let o = Odds { hp: 34., most: 34., food: 20, geared: true, dps: 44., elites: vec![115.], pack: 0, tight: false, grew: false };
         assert!(dares(&o, false));
         assert!(!dares(&Odds { hp: 18., ..o.clone() }, false) && dares(&Odds { hp: 18., ..o.clone() }, true), "開打要六成血，打起來就打完");
         assert!(!dares(&Odds { hp: 12., ..o.clone() }, true) && dares(&Odds { hp: 12., elites: vec![40.], ..o.clone() }, true), "剩不到四成就逃，快打倒了就打完");
-        assert!(dares(&Odds { elites: vec![115., 115.], ..o.clone() }, false) && dares(&Odds { pack: 3, ..o.clone() }, false) && dares(&Odds { tight: true, elites: vec![65.], ..o.clone() }, false), "兩隻、旁邊有普通怪、在隧道裡遇到血少的也打");
+        assert!(!dares(&Odds { elites: vec![115., 115.], ..o.clone() }, false) && !dares(&Odds { pack: 3, ..o.clone() }, false), "血只有 34，兩隻或旁邊有三隻普通怪就不打");
+        assert!(dares(&Odds { elites: vec![40., 40.], ..o.clone() }, false) && dares(&Odds { tight: true, elites: vec![65.], ..o.clone() }, false), "兩隻血少的、在隧道裡遇到血少的也打");
         assert!(!dares(&Odds { tight: true, ..o.clone() }, false), "在隧道裡，血多的不打");
         assert!(!dares(&Odds { elites: vec![65.; 4], ..o.clone() }, true) && !dares(&Odds { pack: 6, ..o.clone() }, true), "一大群就逃");
         assert!(!dares(&Odds { geared: false, ..o.clone() }, false) && !dares(&Odds { food: 7, ..o.clone() }, false));
         assert!(!dares(&Odds { elites: vec![1000.], ..o.clone() }, false), "世界王打不完");
         assert!(!dares(&Odds { elites: vec![], ..o }, false));
+    }
+    /// 2027-01-01 被打死的那架，用當時的數字重算一次
+    #[test]
+    fn leaves_when_another_elite_joins() {
+        let o = Odds { hp: 71., most: 71., food: 20, geared: true, dps: 44., elites: vec![105.], pack: 2, tight: false, grew: false };
+        assert!(dares(&o, false), "一隻精英怪帶兩隻普通怪，滿血打得贏");
+        let two = Odds { elites: vec![107., 105.], pack: 0, grew: true, ..o.clone() };
+        assert!(!dares(&two, true) && !dares(&Odds { hp: 46., ..two.clone() }, true), "多來一隻就打不贏，趁血還多就走");
+        assert!(!dares(&Odds { grew: false, ..two.clone() }, false), "走了以後不會又回頭開打");
+        assert!(dares(&Odds { elites: vec![20., 20.], ..two.clone() }, true), "兩隻都快倒了就打完");
+        assert!(dares(&Odds { hp: 46., elites: vec![60.], ..o }, true), "沒有多來的，照樣打完");
     }
     /// 血、食物、裝備、武器、精英怪幾隻多少血、普通怪幾隻的每一種組合：圍攻和沒裝備一定不打，
     /// 自己更強或對手更弱的時候不會反而不敢，敢開打的就不會下一刻馬上收手
@@ -319,14 +340,14 @@ mod tests {
     fn nerve_makes_sense_for_every_mix() {
         let (mut n, mut yes) = (0, 0);
         let foes: Vec<Vec<f64>> = (0..5).flat_map(|k| [20., 65., 100., 200., 400.].map(|h| vec![h; k])).collect();
-        for hp in 1..=40 { for food in [0, 7, 8, 12, 20] { for geared in [false, true] { for dps in [2., 6., 11.2, 44.] { for elites in &foes { for pack in 0..7 { for tight in [false, true] { for on in [false, true] {
-            let o = Odds { hp: hp as f64, most: 40., food, geared, dps, elites: elites.clone(), pack, tight };
+        for hp in 1..=40 { for food in [0, 7, 8, 12, 20] { for geared in [false, true] { for dps in [2., 6., 11.2, 44.] { for elites in &foes { for pack in 0..7 { for tight in [false, true] { for (on, grew) in [(false, false), (true, false), (true, true)] {
+            let o = Odds { hp: hp as f64, most: 40., food, geared, dps, elites: elites.clone(), pack, tight, grew };
             let d = dares(&o, on);
             (n, yes) = (n + 1, yes + d as i32);
             if !d { continue; }
             assert!(geared && (1..=MANY.0).contains(&elites.len()) && pack <= MANY.1 && o.hp >= o.most * DONE.1, "{o:?}");
             assert!(dares(&Odds { hp: (o.hp + 1.).min(40.), ..o.clone() }, on) && dares(&Odds { dps: dps + 1., ..o.clone() }, on) && dares(&Odds { elites: elites.iter().map(|h| h / 2.).collect(), ..o.clone() }, on), "{o:?}");
-            assert!(on || dares(&o, true), "{o:?}");
+            assert!(on || dares(&o, true) && dares(&Odds { grew: true, ..o.clone() }, true), "{o:?}");
         } } } } } } } }
         println!("{n} 種情況，敢打 {yes} 種");
         assert!(yes > 0);

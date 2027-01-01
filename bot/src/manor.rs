@@ -64,6 +64,8 @@ pub async fn settle(bot: &Client) -> Try {
     if digs >= 32 && let Err(e) = craft(bot, &[("stone_shovel".to_string(), 2)].into()).await { println!("        石鏟沒做成：{e}"); }
     let (high, holes) = build::grades(bot)?;
     if build::ready(bot)? {
+        // 外圍的角樓和城牆常有精英怪，血有八成才去。真的發生過：剛從墓碑拿回東西，血 41／71 就出門去蓋
+        if build::frail(bot)? { println!("        血 {:.0}，不到八成，先在家補", bot.health()?); if let Err(e) = act::mend(bot).await { println!("        {e}"); } }
         let done = build::work(bot, if digs as usize + holes >= 100 { RAZE } else if act::lacks(bot)?.is_empty() { BUILD.0 } else { BUILD.1 }).await;
         build::remember(bot)?;
         build::progress(bot)?;
@@ -90,7 +92,7 @@ pub async fn settle(bot: &Client) -> Try {
             build::remember(bot)?;
         }
         // 在城裡蓋完，人在外面，傳送回來比較快
-        if !build::indoors(see::block_at(bot.position()?)) { home::warp(bot).await?; }
+        if !build::indoors(see::block_at(bot.position()?)) && !home::warp(bot).await? { return Err("蓋完回不了家".into()); }
         dream(bot, false).await?; // 先想好，出門才知道要帶什麼回來
     }
     // 蓋完還是很滿，就先放好，不然下面的工具沒地方放

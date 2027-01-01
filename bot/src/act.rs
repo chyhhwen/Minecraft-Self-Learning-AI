@@ -1183,7 +1183,7 @@ pub async fn duck(bot: &Client) -> Try<Option<Vec<BlockPos>>> {
     Ok((shut && see::solid(block(bot, now.up(2))?).is_some()).then_some(put))
 }
 /// 一次掉這麼多才是被打。中毒一次只掉 1 滴，不能因為這樣就跑出去：真的發生過，牆圍好了，自己挖開走出去被打死
-fn struck(before: f32, now: f32) -> bool { before - now >= 2.5 }
+pub fn struck(before: f32, now: f32) -> bool { before - now >= 2.5 }
 /// 躲在裡面吃東西、等血回滿。被打就是還有洞，馬上回去處理。最多一分半
 pub async fn mend(bot: &Client) -> Try {
     let mut hp = bot.health()?;

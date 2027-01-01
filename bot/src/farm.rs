@@ -7,7 +7,7 @@ use azalea::prelude::*;
 use azalea::registry::{HolderSet, builtin::ItemKind};
 use azalea::{BlockPos, ecs::query::With, entity::metadata::{Item, ItemItem}};
 use mc_self_learn::{task::{self, Near}, world::*};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Mutex, time::Instant};
 
 /// 種過的田記在這裡，下一場還找得到
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/farms.txt");
@@ -529,6 +529,8 @@ pub async fn plough(bot: &Client, secs: u64) -> Try {
         }
         if let Err(e) = sow(bot, water, left).await { println!("        大田 {} {}：{e}", water.x, water.z); }
     }
+    // 被怪物打斷的，怪物走了就回去撿完
+    if safe(bot).is_ok() && let Err(e) = gather(bot).await { println!("        沒撿完：{e}"); }
     // 噴水池蓋好了就倒水
     if let Some(at) = build::fountain(bot)? {
         let fence = Fence { farms: load(), lit: crate::light::load(), ..Default::default() };
@@ -605,6 +607,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
             let mine: Vec<BlockPos> = cells.iter().copied().filter(|p| { let d = *p - water; d.x * c.0.signum() >= 0 && d.z * c.1.signum() >= 0 }).collect();
             if !mine.iter().any(|&p| due(bot, p).unwrap_or(false)) { continue; }
             cross(bot, water, c).await?;
+            spill(water);
             let cut = tend(bot, &mine, &mine).await?;
             got += cut;
             if cut > 0 { glean(bot, water).await?; }
@@ -618,6 +621,7 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
             if seed(bot, p).is_none() { continue; }
             cross(bot, water, (p.x - water.x, p.z - water.z)).await?;
             let near: Vec<BlockPos> = cells.iter().copied().filter(|q| (q.x - p.x).abs() <= 1 && (q.z - p.z).abs() <= 1).collect();
+            spill(water);
             got += tend(bot, &near, &near).await?;
         }
         // 出去以前再看一次，走路踢到別的角落的也撿
@@ -625,6 +629,8 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
         Try::Ok(())
     }.await;
     bot.set_crouching(false);
+    // 不是怪物打斷的，就先撿完再回報。真的發生過：有一格種不下去，整塊田割下來的都沒撿
+    if did.is_err() && safe(bot).is_ok() && let Err(e) = glean(bot, water).await { println!("        沒撿完：{e}"); }
     did?;
     // 走出去，才不會站在田裡
     for s in stroll(here(bot)?, edge) { if act::walk(bot, spot(s)).await.is_err() { break; } }
@@ -634,6 +640,38 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
 }
 /// 收大田以前，背包至少要空幾格：小麥、種子、胡蘿蔔、馬鈴薯各一格，再多兩格
 pub const HARVEST: usize = 6;
+/// 割了還沒撿完的田：哪一塊、最後一次割是什麼時候、回去過幾次
+static SPILT: Mutex<Vec<(BlockPos, Instant, u32)>> = Mutex::new(vec![]);
+/// 還值得回去撿嗎：掉在地上的五分鐘就不見了，走過去也要時間；太遠或去過三次的算了
+fn worth(secs: u64, tries: u32, far: i32) -> bool { secs < 240 && tries < 3 && far <= 96 }
+/// 開始割這塊田，在撿完以前都記著
+fn spill(water: BlockPos) {
+    let mut all = SPILT.lock().unwrap();
+    match all.iter_mut().find(|s| s.0 == water) { Some(s) => s.1 = Instant::now(), None => all.push((water, Instant::now(), 0)) }
+}
+/// 割了還沒撿完、還值得回去的田
+pub fn spilt(bot: &Client) -> azalea::Result<Option<BlockPos>> {
+    let me = see::block_at(bot.position()?);
+    let mut all = SPILT.lock().unwrap();
+    all.retain(|s| worth(s.1.elapsed().as_secs(), s.2, 0));
+    Ok(all.iter().filter(|s| worth(s.1.elapsed().as_secs(), s.2, (s.0.x - me.x).abs().max((s.0.z - me.z).abs()))).min_by_key(|s| s.0.distance_squared_to(me)).map(|s| s.0))
+}
+/// 身上有幾個收成和種子
+fn crops(bot: &Client) -> azalea::Result<i32> { act::count(bot, &KINDS.iter().flat_map(|k| [k.0, k.2]).collect::<HashSet<_>>().into_iter().collect::<Vec<_>>().into()) }
+/// 回到割了一半的田，把掉在地上的撿完。真的發生過：怪物一來就停手，打完也沒回去，一塊田掉了 10 堆
+pub async fn gather(bot: &Client) -> Try {
+    let Some(water) = spilt(bot)? else { return Ok(()) };
+    if let Some(s) = SPILT.lock().unwrap().iter_mut().find(|s| s.0 == water) { s.2 += 1; }
+    println!("        回大田 {} {}，把沒撿完的撿起來", water.x, water.z);
+    let fence = Fence { farms: load(), lit: crate::light::load(), ..Default::default() };
+    let had = crops(bot)?;
+    let edge = board(bot, &fence, water).await?;
+    glean(bot, water).await?;
+    println!("        撿回 {} 個", crops(bot)? - had);
+    let d = see::block_at(bot.position()?) - water;
+    for s in stroll((d.x, d.z), edge) { if act::walk(bot, water.up(1) + BlockPos::new(s.0, 0, s.1)).await.is_err() { break; } }
+    Ok(())
+}
 /// 接下來去哪一格撿：最近的先，去過還撿不起來的不再去，中間那格水不去
 fn dropped(me: (i32, i32), all: &[(i32, i32)], tried: &HashSet<(i32, i32)>) -> Option<(i32, i32)> {
     all.iter().copied().filter(|c| *c != (0, 0) && !tried.contains(c)).min_by_key(|c| ((c.0 - me.0).abs() + (c.1 - me.1).abs(), *c))
@@ -650,7 +688,7 @@ async fn glean(bot: &Client, water: BlockPos) -> Try {
         let me = (d.x, d.z);
         let all: Vec<(i32, i32)> = see::near::<With<Item>>(bot)?.into_iter().filter(|e| e.get_component::<ItemItem>().is_some_and(|i| want.contains(&i.0.kind())))
             .filter_map(|e| e.position().ok()).map(|p| BlockPos::from(p) - water).filter(|d| d.x.abs() <= 5 && d.z.abs() <= 5 && (0..=1).contains(&d.y)).map(|d| (d.x, d.z)).collect();
-        let Some(to) = dropped(me, &all, &tried) else { return Ok(()) };
+        let Some(to) = dropped(me, &all, &tried) else { break };
         safe(bot)?;
         // 剛掉下來的要等半秒才撿得起來。等了還在，就是撿不到，不再來
         if to == me {
@@ -662,6 +700,7 @@ async fn glean(bot: &Client, water: BlockPos) -> Try {
         let Some(&(x, z)) = stroll(me, to).first() else { tried.insert(to); continue };
         if act::walk(bot, water.up(1) + BlockPos::new(x, 0, z)).await.is_err() { safe(bot)?; tried.insert(to); }
     }
+    SPILT.lock().unwrap().retain(|s| s.0 != water);
     Ok(())
 }
 /// 這格熟了、可以翻土，或可以種
@@ -1127,6 +1166,12 @@ mod tests {
             assert!(f.all().contains(&ME) && !f.lane().iter().any(|&p| f.grows(p)));
         }
         for f in big(ME.down(1)) { assert_eq!(f.all(), f.plots()); }
+    }
+    /// 剛割的才回去撿，快不見的、太遠的、去過三次的都算了
+    #[test]
+    fn goes_back_only_while_it_lasts() {
+        assert!(worth(0, 0, 0) && worth(239, 2, 96));
+        assert!(!worth(240, 0, 0) && !worth(0, 3, 0) && !worth(0, 0, 97));
     }
     /// 在田裡走不會踩到水，也不會走出木框
     #[test]

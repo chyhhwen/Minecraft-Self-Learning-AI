@@ -600,6 +600,16 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             all = crate::bag(bot)?;
             continue;
         }
+        // 收田被怪物打斷的，打完就回去撿，五分鐘就不見了
+        if !weak && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::farm::spilt(bot)?.is_some() && act::menace(bot, act::HORDE)?.is_empty() {
+            println!("[{}] 第 {} 步  回田裡撿東西", online(&state.0.lock().unwrap()), step + 1);
+            state.0.lock().unwrap().doing = "回田裡撿東西".into();
+            mood::think(bot, "回田裡撿東西");
+            act::halt(bot, me).await?;
+            if let Err(e) = crate::farm::gather(bot).await { println!("        沒撿完：{e}"); }
+            (roamed, job, no, all) = (true, None, 0, crate::bag(bot)?);
+            continue;
+        }
         // 身上有抽獎鑰匙，人在領地裡就去抽
         if done && !weak && healthy && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && crate::lucky::ready(bot)? {
             println!("[{}] 第 {} 步  拿鑰匙去抽獎", online(&state.0.lock().unwrap()), step + 1);

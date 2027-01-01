@@ -1676,6 +1676,9 @@ pub static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// 正被打嗎：從最多的時候掉了 4 滴以上，附近又有怪物。餓肚子和摔傷不算。
 /// 真的發生過：掠奪者從遠處射，貼身的和精英怪才會理，站在城牆上繼續蓋了一分鐘，被射死
 fn beset(top: f32, hp: f32, foe: bool) -> bool { foe && top - hp >= 4. }
+/// 血不到八成，先不去外圍
+fn faint(hp: f32, most: f32) -> bool { hp < most * 0.8 }
+pub fn frail(bot: &Client) -> azalea::Result<bool> { Ok(faint(bot.health()?, *crate::MOST.lock().unwrap())) }
 /// 蓋到一半被打：血夠又看得到就上去打，打完回傳 true 可以繼續蓋。不然就回家，回不去就跑開
 async fn repel(bot: &Client, fence: &Fence) -> Try<bool> {
     for _ in 0..8 {
@@ -1688,6 +1691,7 @@ async fn repel(bot: &Client, fence: &Fence) -> Try<bool> {
         if let Err(e) = went { println!("        {e}"); break; }
         if crate::brawl::prey(bot, act::WARY)?.is_none() && act::bold(bot)? { return Ok(true); }
     }
+    if !crate::brawl::dread(bot, act::WARY)?.is_empty() { crate::home::bolt(bot).await?; return Ok(false); }
     let me = bot.position()?;
     let foes: Vec<BlockPos> = see::foes(bot)?.iter().filter_map(|(e, _)| e.position().ok()).filter(|p| p.distance_to(me) < act::HORDE).map(see::block_at).collect();
     if crate::go::retreat(bot).await? { println!("        蓋到一半被打，傳送回家，血 {:.1}", bot.health()?); }
@@ -1782,7 +1786,14 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         if stuffed && able.is_empty() { println!("        背包滿了，先放東西，做了 {did} 件"); return Ok(total); }
         crate::mood::topic(if site.razing() { "拆莊園" } else if able.first().is_some_and(|a| { let d = a.1 - from; !plan.contains_key(&(d.x, d.y, d.z)) }) { "整地" } else if able.first().is_some_and(|a| aside(from, a.1) != 0) { "蓋城鎮" } else { "蓋莊園" }, total);
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
-        if !act::menace(bot, act::WARY)?.is_empty() { println!("        有精英怪，先不蓋了，做了 {did} 件"); return Ok(total); }
+        // 敢打就打完再蓋，打不贏就跑。真的發生過：不蓋了以後站著等傳送，被打死
+        if !act::menace(bot, act::WARY)?.is_empty() {
+            if !repel(bot, &fence).await? { println!("        有精英怪，先不蓋了，做了 {did} 件"); return Ok(total); }
+            top = bot.health()?;
+            bad.clear();
+            continue;
+        }
+        if able.first().is_some_and(|a| aside(from, a.1) != 0) && frail(bot)? { println!("        血 {:.0}，不到八成，先不去外圍，做了 {did} 件", bot.health()?); return Ok(total); }
         let pos = bot.position()?;
         if beset(top, bot.health()?, see::foes(bot)?.iter().any(|(e, _)| e.position().is_ok_and(|p| p.distance_to(pos) < act::HORDE))) {
             if !repel(bot, &fence).await? { println!("        先不蓋了，做了 {did} 件"); return Ok(total); }
@@ -3056,6 +3067,11 @@ mod tests {
     fn shot_while_building() {
         assert!(beset(37.5, 33.4, true));
         assert!(!beset(37.5, 35.4, true) && !beset(37.5, 20., false));
+    }
+    /// 血 41／71 就去蓋角樓，後來不再發生
+    #[test]
+    fn heals_before_going_far() {
+        assert!(faint(41., 71.) && faint(56., 71.) && !faint(57., 71.) && !faint(20., 20.));
     }
     /// 牆被拆了、被換成別的、地上被炸出洞，都看得出來；本來就還沒蓋的、修好的不算
     #[test]
