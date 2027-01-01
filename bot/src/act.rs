@@ -795,7 +795,9 @@ pub async fn walk(bot: &Client, to: BlockPos) -> Try {
         let (at, body, to) = (bot.position()?, bot.physics()?, to.center_bottom());
         // 隔壁那格最遠也只有這麼遠，再遠就是被怪打飛或掉下去了，不要硬走
         if (to - at).horizontal_distance() > 1.7 || (to.y - at.y).abs() > 1.5 { return Err("被推開了".into()); }
-        let Some(keys) = steer(at, body.velocity, body.on_ground(), to) else { return Ok(()) };
+        // 到了一定要放開。真的發生過：從梯子走出來帶著速度，往回按一下剛好停住，前進鍵就一直按著，
+        // 又走回梯子裡，頂著梯子爬到最上面，掛在那裡半分鐘
+        let Some(keys) = steer(at, body.velocity, body.on_ground(), to) else { press(bot, (None, false)); return Ok(()) };
         press(bot, keys);
         bot.wait_ticks(1).await;
     }
@@ -805,7 +807,7 @@ pub async fn walk(bot: &Client, to: BlockPos) -> Try {
 }
 
 /// 這一刻要往幾度按前進、要不要跳，才會剛好停在 to。不用按就讓它自己滑過去，到了就是 None
-fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, bool)> {
+pub fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, bool)> {
     let up = to.y - at.y;
     // 放開之後還會滑：地上每 tick 剩 0.546 倍，加起來 2.2 倍。往下走會有一段在空中，要更早放
     let slide = if up < -0.6 { 5. } else { 2.2 };

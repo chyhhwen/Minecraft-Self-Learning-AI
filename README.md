@@ -113,6 +113,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/fish.rs`：釣魚，釣到的賣掉
 - `bot/src/coin.rs`：賣石頭、魚、肉和多的農作物存金幣，用來買地和神話套裝
 - `bot/src/build.rs`：量地、整地、照設計圖蓋、驗收
+- `bot/src/loft.rs`：角樓的樓板和梯子，爬上去站在樓上蓋
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，什麼時候講
 - `bot/src/words.rs`：她會講的句子，要加就加在這裡
 - `bot/src/talk.rs`：跟玩家聊天

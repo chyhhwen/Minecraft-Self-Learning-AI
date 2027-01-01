@@ -267,7 +267,7 @@ fn head(from: BlockPos, m: &Move) -> Option<BlockPos> { match m.to.y - from.y { 
 #[cfg(test)]
 thread_local! { /** 測試用：照舊的做法，頭頂那格也補 */ static BUMPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// 做完 path 的第一步，身邊通到洞穴、要補起來的格子。後面要走的不補，頭會經過的也要等走過去才補。
-/// 真的發生過：把自己頭頂補起來，下一步要往上跳，一直撞頭，一格站了 30 秒，一趟五次；斜上方要挖的也被擋住看不到。
+/// 真的發生過：把自己頭頂補起來，下一步要往上跳，一直撞頭，一格站了 30 秒，一趟五次。
 /// 本來就在洞穴裡走的也不補，快點走過去比較安全。
 /// 底下是岩漿的也不補：怪物走不過來，補了反而把等一下要用的岸邊堵住，模擬裡會在池子旁邊一直繞
 fn leaks(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, path: &[Move]) -> Vec<BlockPos> {

@@ -23,8 +23,18 @@ pub fn part((x, y, z): (i32, i32, i32), kind: &str) -> bool {
     if GROUNDED.get() { return false; }
     inside(x, z).is_some() && (y > 0 && kind == "oak_planks" || y >= 0 && kind == "ladder")
 }
-/// p 剛好是第幾座角樓的哪一層樓上
-pub fn on(from: BlockPos, p: BlockPos) -> Option<(usize, i32)> { let d = p - from; Some((inside(d.x, d.z)?, d.y)).filter(|a| LEVELS[1..].contains(&a.1)) }
+/// p 剛好是第幾座角樓的哪一層樓上。梯子那一格不算，那裡站不住
+pub fn on(from: BlockPos, p: BlockPos) -> Option<(usize, i32)> { let d = p - from; Some((inside(d.x, d.z)?, d.y)).filter(|a| LEVELS[1..].contains(&a.1) && !shaft(from, a.0, p)) }
+/// p 在第 n 座角樓的梯子那一欄
+fn shaft(from: BlockPos, n: usize, p: BlockPos) -> bool { let c = landing(from, n, 0).north(1); (p.x, p.z) == (c.x, c.z) }
+/// 人掛在角樓的梯子上，或站在最上面那格梯子上：要爬去哪一層才站得住。沒有就是 None。
+/// 真的發生過：在梯子上選下一個位置，什麼都做不到，想了 29 秒才傳送回家
+pub fn hung(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, p: BlockPos) -> Option<BlockPos> {
+    let d = p - from;
+    let n = inside(d.x, d.z).filter(|&n| shaft(from, n, p))?;
+    if ![p, p.down(1)].iter().any(|&q| at(q).is_some_and(|s| BlockKind::from(s) == BlockKind::Ladder)) { return None; }
+    LEVELS.iter().filter(|&&y| open(&at, from, n, y)).min_by_key(|&&y| (d.y - y).abs()).map(|&y| landing(from, n, y))
+}
 /// 第 n 座角樓 y 那一層上得去嗎：樓板鋪好了，梯子從地上一路通到跟樓板一樣高。
 /// 再上面那格等人上去了才裝得到，從底下會被樓板擋住
 pub fn open(at: impl Fn(BlockPos) -> Option<BlockState>, from: BlockPos, n: usize, y: i32) -> bool {
@@ -97,6 +107,11 @@ mod tests {
             let at = |p| chunks.get_block_state(p);
             for y in LEVELS { assert!(open(at, from, n, y), "第 {n} 座的 {y}"); assert_eq!(on(from, landing(from, n, y)), (y > 0).then_some((n, y))); }
             assert_eq!(above(at, from, landing(from, n, 6).up(4)), Some((n, 6)), "站在柱子上");
+            // 梯子那一欄不算樓上。掛在上面的話，就近回到一層樓
+            let shaft = landing(from, n, 0).north(1);
+            for (y, back) in [(1, 0), (5, 6), (6, 6), (8, 6), (10, 12), (12, 12)] { assert!(on(from, shaft.up(y)).is_none()); assert_eq!(hung(at, from, shaft.up(y)), Some(landing(from, n, back)), "掛在 {y}"); }
+            for y in LEVELS { assert!(hung(at, from, landing(from, n, y)).is_none()); }
+            assert!(see::solid(estate::state("ladder facing=south,waterlogged=false").unwrap()) == Some(mc_self_learn::world::Block::Water), "梯子上不能站");
             assert_eq!(above(at, from, landing(from, n, 0).up(4)), None);
             // 最上面那格還沒裝也上得去，中間少一格就不行
             for y in [6, 12] { chunks.set_block_state(landing(from, n, y).north(1), BlockState::AIR); }
@@ -104,6 +119,53 @@ mod tests {
             chunks.set_block_state(landing(from, n, 3).north(1), BlockState::AIR);
             assert!(!open(at, from, n, 6));
         }
+    }
+    /// 爬到了、站好了，接下來什麼都不按的時候要留在原地。放梯子的時候臉會轉向北邊的牆。
+    /// 真的發生過：前進鍵沒有放開，三次都又走回梯子裡，頂著梯子爬到最上面
+    #[test]
+    fn stays_put_after_climbing() {
+        let (_near, chunks, from) = tower(0);
+        // 梯子裝到第 top 格，從 a 爬到 b
+        let gone = [false, true].map(|free| {
+            let (mut all, mut gone) = (0, 0);
+            for top in 6..=13 { for (a, b) in [(0, 6), (12, 6), (0, 12), (top, 6)] { for i in 0..9 {
+                if a.max(b) > top && a != top { continue; }
+                for h in 0..13 { chunks.set_block_state(landing(from, 0, h).north(1), if h >= top { BlockState::AIR } else { estate::state("ladder facing=south,waterlogged=false").unwrap() }); }
+                let goal = landing(from, 0, b);
+                // 最後一種是掛在最上面那格梯子上，貼著牆
+                let start = if a == top { landing(from, 0, a).north(1).center_bottom() + Vec3::new(0., 0., -0.2) } else { landing(from, 0, a).center_bottom() + Vec3::new((i % 3 - 1) as f64 * 0.1, 0., (i / 3 - 1) as f64 * 0.1) };
+                let mut sim = Simulation::new(chunks.clone(), SimulatedPlayerBundle::new(start));
+                let mut held = (None, false);
+                let tick = |sim: &mut Simulation, k: (Option<f32>, bool)| {
+                    let mut me = sim.app.world_mut().entity_mut(sim.entity);
+                    if let Some(yaw) = k.0 { me.insert(LookDirection::new(yaw, 0.)); }
+                    me.get_mut::<ClientMovementState>().unwrap().move_direction = if k.0.is_some() { WalkDirection::Forward } else { WalkDirection::None };
+                    **me.get_mut::<Jumping>().unwrap() = k.1;
+                    sim.tick();
+                };
+                tick(&mut sim, held);
+                let (mut t, mut there) = (0, false);
+                while t < 400 {
+                    let (at, body) = (sim.position(), sim.component::<Physics>().clone());
+                    if !there && keys(at, body.velocity, body.on_ground(), goal).is_none() { (there, held) = (true, (None, false)); }
+                    let k = if there { act::steer(at, body.velocity, body.on_ground(), goal.center_bottom()) } else { keys(at, body.velocity, body.on_ground(), goal) };
+                    let Some(k) = k else { break };
+                    held = k;
+                    tick(&mut sim, k);
+                    t += 1;
+                }
+                assert!(there && t < 400, "梯子到 {top}，{a} 到 {b} 沒有站好：{:?}", sim.position() - from.center_bottom());
+                if free { held = (None, false); }
+                if held.0.is_some() { held.0 = Some(180.); }
+                for _ in 0..60 { tick(&mut sim, held); }
+                all += 1;
+                if see::block_at(sim.position()) != goal { gone += 1; }
+            } } }
+            println!("{}：{all} 次裡有 {gone} 次沒留在原地", if free { "到了就放開" } else { "以前" });
+            gone
+        });
+        assert!(gone[0] > 0, "沒有重現以前的問題");
+        assert_eq!(gone[1], 0);
     }
     /// 照真的物理爬：每一層到每一層，上去下來都停得住，不摔下去，也不會爬過頭
     #[test]

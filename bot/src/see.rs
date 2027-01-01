@@ -273,9 +273,9 @@ fn harmful(s: BlockState) -> bool {
 }
 /// 身體可以穿過去
 fn space(s: BlockState) -> bool { s.is_collision_shape_empty() && !harmful(s) }
-/// 可以站在上面。柵欄和牆高 1.5 格，跳不上去
+/// 可以站在上面。柵欄和牆高 1.5 格，跳不上去；梯子只有靠牆的一小條，站上去會滑下來
 fn stand(s: BlockState) -> bool {
-    !s.is_collision_shape_empty() && !harmful(s) && s.base_collision_shape().bounds().max.y <= 1.0
+    BlockKind::from(s) != BlockKind::Ladder && !s.is_collision_shape_empty() && !harmful(s) && s.base_collision_shape().bounds().max.y <= 1.0
 }
 
 /// 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好

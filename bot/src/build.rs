@@ -251,7 +251,7 @@ const _: () = assert!(5 * TOWER + 1_000 < SWAP && SWAP + 64 < TOWN / 2);
 /// 這一格在第幾座角樓，屋簷也算
 fn turret(from: BlockPos, p: BlockPos) -> Option<usize> { let d = p - from; estate::CORNERS.iter().position(|c| (d.x - c.0).abs().max((d.z - c.1).abs()) <= 5) }
 #[cfg(test)]
-thread_local! { /** 測試用：四座照高低一起蓋，拿來比 */ static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; /** 測試用：補缺的走了幾格、換了幾次角落，做滿一趟的量時走了幾格 */ static WALKED: std::cell::Cell<(f64, i32, f64)> = const { std::cell::Cell::new((0., 0, 0.)) }; /** 暫時 */ static HIGHS: std::cell::RefCell<BTreeMap<(i32, bool, i32), (i32, i32)>> = const { std::cell::RefCell::new(BTreeMap::new()) }; /** 測試用：爬了幾格梯子 */ static RUNGS: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
+thread_local! { /** 測試用：四座照高低一起蓋，拿來比 */ static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; /** 測試用：補缺的走了幾格、換了幾次角落，做滿一趟的量時走了幾格 */ static WALKED: std::cell::Cell<(f64, i32, f64)> = const { std::cell::Cell::new((0., 0, 0.)) }; /** 測試用：爬了幾格梯子 */ static RUNGS: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
 /// 測試用：一趟差不多做幾件
 #[cfg(test)]
 const TRIP: i32 = 150;
@@ -646,7 +646,7 @@ fn next_in(around: i32, chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me:
     walk.retain(|p, _| { let d = *p - from; !plan.lodges.contains(&(d.x, d.y, d.z)) });
     let mut columns: HashMap<(i32, i32), Vec<(BlockPos, i32)>> = HashMap::new();
     // 只從地面和角樓的樓板開始墊。站到樹上或屋頂上的話，會下不來
-    for (&p, &n) in walk.iter().filter(|(p, _)| (p.y <= from.y + 2 || loft::on(from, **p).is_some() || at(p.down(1)).is_some_and(earth)) && !bad.contains(&lost(**p))) { columns.entry((p.x, p.z)).or_default().push((p, n)); }
+    for (&p, &n) in walk.iter().filter(|(p, _)| (p.y <= from.y + 2 || loft::on(from, **p).is_some() || at(p.down(1)).is_some_and(earth)) && loft::hung(at, from, **p).is_none() && !bad.contains(&lost(**p))) { columns.entry((p.x, p.z)).or_default().push((p, n)); }
     let empty = |p| at(p).is_some_and(|s| see::solid(s).is_none());
     let (mut seen, mut tried) = (vec![], 0);
     for &(target, need) in left {
@@ -1780,8 +1780,10 @@ async fn attend(bot: &Client, fence: &Fence, from: BlockPos, to: BlockPos) -> Tr
 async fn descend(bot: &Client, fence: &Fence, from: BlockPos) -> Try {
     let me = see::block_at(bot.position()?); // 要在拿地圖之前，不然會互等鎖死
     let Some((n, y)) = ({ let world = bot.world()?; let world = world.read(); loft::above(|p| world.get_block_state(p), from, me) }) else { return Ok(()) };
+    let hung = { let world = bot.world()?; let world = world.read(); loft::hung(|p| world.get_block_state(p), from, me).is_some() };
     let went = async {
         if !act::menace(bot, act::WARY)?.is_empty() { return Err("底下有精英怪".into()); }
+        if hung { return loft::climb(bot, loft::landing(from, n, 0)).await; }
         // 還站在墊腳的柱子上就先拆掉
         for _ in 0..12 { if see::block_at(bot.position()?).y <= from.y + y { break; } act::sink(bot).await?; }
         crate::home::stand(bot, fence, loft::landing(from, n, y)).await?;
@@ -1975,6 +1977,13 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
             if !repel(bot, &fence).await? { println!("        先不蓋了，做了 {did} 件"); return Ok(total); }
             top = bot.health()?;
             bad.clear();
+            continue;
+        }
+        // 人掛在梯子上就先站回樓板，這裡不是做事的地方
+        let hung = { let world = bot.world()?; let world = world.read(); loft::hung(|p| world.get_block_state(p), from, me) };
+        if let Some(to) = hung {
+            println!("        掛在梯子上 {} {} {}，先站回去", me.x, me.y, me.z);
+            if let Err(e) = loft::climb(bot, to).await { println!("        {e}"); if !crate::go::retreat(bot).await? { return Err("掛在角樓的梯子上下不來".into()); } }
             continue;
         }
         // 接下來不在這座角樓的樓上做，就先爬下來。其他的都是從地面走
@@ -2297,9 +2306,6 @@ mod tests {
             let (here, there) = (loft::on(from, *me), loft::on(from, perch.base));
             let y = |a: Option<(usize, i32)>| a.map_or(0, |a| a.1);
             RUNGS.set(RUNGS.get() + if here.map(|a| a.0) == there.map(|a| a.0) { (y(here) - y(there)).abs() } else { y(here) + y(there) });
-            let was = did;
-            HIGHS.with_borrow_mut(|h| { let b = perch.base - from; let e = h.entry((b.y, turret(from, perch.base).is_some_and(|n| { let c = estate::CORNERS[n]; (b.x - c.0).pow(2) + (b.z - c.1).pow(2) <= 10 }), (left[0].0.y - from.y) / 3 * 3)).or_default(); e.0 += 1; e.1 += perch.high; });
-            let _ = was;
             *me = perch.base;
             climbed += perch.high;
             // 墊腳的方塊真的放上去，才知道會不會擋到或被當成要清的
@@ -2346,6 +2352,7 @@ mod tests {
                 any = true;
             }
             assert!(any, "選了 {perch:?} 卻什麼都做不了");
+            assert!(loft::hung(|p| chunks.get_block_state(p), from, *me).is_none(), "站在梯子上 {:?}", *me - from);
             // 站在角樓樓上的時候，都要爬得下來、走得出去，不會把自己關在裡面
             if let Some((n, _)) = loft::on(from, *me) {
                 let at = |p: BlockPos| chunks.get_block_state(p);
@@ -3019,12 +3026,39 @@ mod tests {
             let secs = climbed as f64 * 2.5 + rungs as f64 * 0.4 + walked * 0.23;
             println!("{}：缺 {gone} 塊，做了 {did} 件，墊 {climbed} 格，爬梯子 {rungs} 格，走 {walked:.0} 格，路上約 {:.0} 分鐘，剩 {} 件", if n == 0 { "從地面" } else { "站樓上" }, secs / 60., left.len());
             for (p, need) in left.iter().take(8) { println!("   {need:?} {:?} {}", *p - from, wanted(&plan, from, *p)); }
-            HIGHS.with_borrow(|h| for ((y, inside, goal), (times, high)) in h { if *high > 0 { println!("   從 {y} {}，做 {goal} 格高的：{times} 次，墊 {high} 格", if *inside { "塔裡" } else { "塔外" }); } });
             (secs, left.len())
         });
         let [old, new] = tries[..] else { unreachable!() };
         assert!(new.1 <= old.1, "站樓上蓋反而多剩 {} 件", new.1 as i32 - old.1 as i32);
         assert!(new.0 < old.0 * 0.7, "沒有快多少：{:.0} 秒和 {:.0} 秒", old.0, new.0);
+    }
+    /// 梯子那一格不是站的地方。
+    /// 真的發生過：西北角樓只差上面兩格梯子，她選了梯子那格要站上去，一直滑下來，6 秒後放棄
+    #[test]
+    fn never_stands_on_a_ladder() {
+        let t = Taste::new(2, true);
+        let done: Vec<Part> = PARTS.into_iter().take_while(|p| *p != Part::Gate).collect();
+        let from = BlockPos::new(4, 70, 4);
+        let plan: Draft = estate::design(&t, &done).into();
+        let (_near, chunks) = meadow();
+        for (&(x, y, z), w) in plan.iter() { if !(turret(from, from + BlockPos::new(x, y, z)).is_some() && gateway(w)) && let Some(s) = estate::state(w) { chunks.set_block_state(from + BlockPos::new(x, y, z), s); } }
+        let at = |p| chunks.get_block_state(p);
+        let rung = estate::state("ladder facing=south,waterlogged=false").unwrap();
+        for n in 0..4 { for top in 6..13 {
+            let shaft = loft::landing(from, n, 0).north(1);
+            for h in 0..13 { chunks.set_block_state(shaft.up(h), if h < top { rung } else { BlockState::AIR }); }
+            let left: Vec<(BlockPos, Need)> = (top..13).map(|h| (shaft.up(h), Need::Put)).collect();
+            // 從門外、從樓上，和人掛在梯子上的時候
+            for me in [loft::landing(from, n, 0), loft::landing(from, n, 6), shaft.up(6), shaft.up(top)] {
+                // 掛在梯子上會先站回樓板，見 work
+                let me = loft::hung(at, from, me).unwrap_or(me);
+                let perch = next_in(8, &chunks, &plan, from, me, &left, 4.5 - SLACK, &HashSet::new()).unwrap_or_else(|e| panic!("{n} 梯子到 {top}，人在 {:?}，{} 件都做不到", me - from, e.len()));
+                assert_ne!((perch.base.x, perch.base.z), (shaft.x, shaft.z), "{n} 梯子到 {top}，人在 {:?}", me - from);
+                // 就算還沒站回去，也不選梯子那一格
+                let perch = next_in(8, &chunks, &plan, from, shaft.up(6), &left, 4.5 - SLACK, &HashSet::new());
+                assert!(perch.is_err() || perch.is_ok_and(|p| (p.base.x, p.base.z) != (shaft.x, shaft.z)));
+            }
+        } }
     }
     /// 角樓一座補完才補下一座，不會在四個角落之間一直跑，也補得跟一起蓋一樣完整。
     /// 真的發生過：四座照高低一起蓋，一趟 5 分鐘走了 633 格，只做了 45 件
@@ -3038,8 +3072,8 @@ mod tests {
             MIXED.set(mixed);
             WALKED.set((0., 0, 0.));
             let (_near, chunks) = meadow();
-            // 四座的牆都蓋到 6 格高，城牆上的火把和角樓裡的樓板、梯子還沒有，跟她現在一樣
-            let gap = |p: BlockPos, y: i32, w: &str| if turret(from, p).is_some() { y >= 6 || y >= 0 && ["oak_planks", "ladder"].contains(&kind(w)) } else { aside(from, p) != 0 && y == 6 && kind(w) == "torch" };
+            // 四座的牆都蓋到 6 格高，城牆上的火把和角樓裡的樓板、梯子、門還沒有，跟她現在一樣
+            let gap = |p: BlockPos, y: i32, w: &str| if turret(from, p).is_some() { y >= 6 || gateway(w) || y >= 0 && ["oak_planks", "ladder"].contains(&kind(w)) } else { aside(from, p) != 0 && y == 6 && kind(w) == "torch" };
             for (&(x, y, z), w) in plan.iter() { let p = from + BlockPos::new(x, y, z); if !gap(p, y, w) && let Some(s) = estate::state(w) { chunks.set_block_state(p, s); } }
             let all = queue(|p| chunks.get_block_state(p), &plan, from);
             let gone = all.iter().filter(|a| a.2 == Need::Put).count();
