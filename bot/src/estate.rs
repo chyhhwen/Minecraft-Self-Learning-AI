@@ -144,14 +144,14 @@ pub fn wish_from(t: &Taste, done: &[Part], life: Life, ok: impl Fn(Part) -> bool
     PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().iter().all(|n| done.contains(n)) && ok(*p)).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
 }
 
-/// 城堡和宮殿用石磚，還是深板岩磚。石磚要燒：改成 true 的話，熔爐會自己開始燒
-const BRICKS: bool = false;
-/// 換成石磚的話，這兩種換成淺色的
-fn lighter(b: &mut Build) {
-    for w in b.values_mut() { for (from, to) in [("deepslate_bricks", "stone_bricks"), ("polished_deepslate", "polished_andesite")] { if w == from { *w = to.into(); } } }
-}
+/// 外觀換到哪一步：0 原本的深色石牆，1 城牆、角樓和以後的城堡用淺色石磚，2 整個中世紀小鎮，房子和紅屋頂也換。
+/// 使用者 2027-01-01 看過預覽圖，同意先換 1。改成 2 要先問，紅磚要買
+pub const LOOK: u8 = 1;
 /// 有這些東西的時候，整塊地該長什麼樣子。改造就是跟現在的樣子比，差哪裡就補哪裡
-pub fn design(t: &Taste, done: &[Part]) -> Build {
+pub fn design(t: &Taste, done: &[Part]) -> Build { plan(t, done, LOOK) }
+/// look 是外觀換到哪一步，見 LOOK
+pub fn plan(t: &Taste, done: &[Part], look: u8) -> Build {
+    let (light, town) = (look >= 1, look >= 2);
     let has = |p| done.contains(&p);
     let mut b = Build::new();
     if has(Path) { path(t, &mut b, has(Porch), has(Field), has(Pen)); }
@@ -170,22 +170,23 @@ pub fn design(t: &Taste, done: &[Part]) -> Build {
     let b = &mut b;
     if has(Avenue) { avenue(b); }
     if has(Plaza) { plaza(b, has(Statue)); }
-    if has(Huts) { for (n, (x, z)) in [(11, 69), (21, 69), (31, 69), (21, 79), (31, 79)].into_iter().enumerate() { hut(t, b, (t.at(x, 7), z), (7, 7), n); } }
-    if has(Granary) { hut(t, b, (t.at(11, 11), 55), (11, 9), 1); for n in 0..4 { for h in 0..2 { set(b, (t.at(11, 11) + 2 + n * 2, h, 56), CASE); } } }
+    if has(Huts) && town { for &h in &HOMES { home(t, b, h); } }
+    if has(Huts) && !town { for (n, (x, z)) in [(11, 69), (21, 69), (31, 69), (21, 79), (31, 79)].into_iter().enumerate() { hut(t, b, (t.at(x, 7), z), (7, 7), n); } }
+    if has(Granary) { shop(t, b, (t.at(11, 11), 55), (11, 9), town.then_some(RED)); for n in 0..4 { for h in 0..2 { set(b, (t.at(11, 11) + 2 + n * 2, h, 56), CASE); } } }
     if has(Farms) { for z in [13, 27, 41] { field(b, t.at(11, 11), z, t.post); } }
-    if has(Smithy) { smithy(t, b); }
+    if has(Smithy) { smithy(t, b, town); }
     if has(Market) { market(t, b); }
     if has(Yard) { yard(t, b); }
-    for (p, side) in [(WallNorth, 0), (WallEast, 1), (WallSouth, 2), (WallWest, 3)] { if has(p) { wall(b, side); } }
-    if has(Towers) { for (x, z) in [(6, 6), (89, 6), (6, 89), (89, 89)] { tower(b, (x, z), 4, 13, "cobblestone", if z < AXIS { (0, 1) } else { ((AXIS - x).signum(), 0) }); } }
-    if has(Gate) { gate(b); }
-    if has(Palace) { palace(t, b); }
+    for (p, side) in [(WallNorth, 0), (WallEast, 1), (WallSouth, 2), (WallWest, 3)] { if has(p) { stone(b, light, 99, SLATE, |b| wall(b, side)); } }
+    // 紅的和灰的塔對角放，從哪邊看都有兩種
+    if has(Towers) { for (x, z) in [(6, 6), (89, 6), (6, 89), (89, 89)] { stone(b, light, 13, if !town || (x < AXIS) == (z < AXIS) { SLATE } else { RED }, |b| tower(b, (x, z), 4, 13, "cobblestone", if z < AXIS { (0, 1) } else { ((AXIS - x).signum(), 0) })); } }
+    if has(Gate) { stone(b, light, 99, SLATE, gate); }
+    if has(Palace) { stone(b, light, 14, SLATE, |b| palace(t, b)); }
     // 尖塔站在宮殿外面。嵌在四個角的話，要拆進蓋好的宮殿裡，裡面隔著樓板搆不到
-    if has(Spires) { for x in [26, 70] { for z in [10, 20] { tower(b, (x, z), 3, 19, "deepslate_bricks", (0, 1)); } } }
-    if has(Mage) { mage(t, b); }
+    if has(Spires) { for x in [26, 70] { for z in [10, 20] { stone(b, light, 19, SLATE, |b| tower(b, (x, z), 3, 19, "deepslate_bricks", (0, 1))); } } }
+    if has(Mage) { stone(b, light, 25, SLATE, |b| mage(t, b)); }
     if has(Park) { park(t, b); }
     if has(Flags) { flags(t, b, done); }
-    if BRICKS { lighter(b); }
     std::mem::take(b)
 }
 
@@ -469,6 +470,91 @@ fn hut(t: &Taste, b: &mut Build, (x, z): (i32, i32), (w, d): (i32, i32), n: usiz
     gable(b, (x, 3, z), w, d, roof, wall);
     for (a, c) in [(x + 1, z + 1), (x + w - 2, z + 1)] { b.insert((a, 0, c), "torch ".into()); }
 }
+/// 屋頂兩種：紅磚和深板岩
+const RED: &str = "brick";
+const SLATE: &str = "cobbled_deepslate";
+/// 蓋 make 說的東西，light 就把石頭換成淺色的。top 以上的深板岩是屋頂，換成 roof
+fn stone(b: &mut Build, light: bool, top: i32, roof: &str, make: impl FnOnce(&mut Build)) {
+    if !light { return make(b); }
+    let mut new = Build::new();
+    make(&mut new);
+    for ((x, y, z), w) in new {
+        let (kind, rest) = w.split_once(' ').map_or((w.as_str(), None), |(k, r)| (k, Some(r)));
+        let kind = match kind {
+            "cobbled_deepslate" | "cobbled_deepslate_stairs" | "cobbled_deepslate_slab" if y > top => if roof == RED { kind.replace("cobbled_deepslate_", "brick_").replace("cobbled_deepslate", "bricks") } else { kind.into() },
+            // 夾幾塊舊的，才不會太平
+            "cobblestone" | "deepslate_bricks" | "cobbled_deepslate" => match (x * 31 + y * 17 + z * 13).rem_euclid(23) { 3 => "andesite", 9 | 14 => "cobblestone", _ => "stone_bricks" }.into(),
+            "polished_deepslate" => "polished_andesite".into(),
+            "chiseled_deepslate" => "stone_bricks".into(),
+            k => k.to_string(),
+        };
+        b.insert((x, y, z), match rest { Some(r) => format!("{kind} {r}"), None => kind });
+    }
+}
+/// 一間木樑屋：西北角、寬和深、幾層樓、屋脊是不是東西向、屋頂
+type Home = ((i32, i32), (i32, i32), i32, bool, &'static str);
+/// 原本五間小屋的位置，加上城裡還空著的四塊。山牆輪流朝不同邊，才不會像排隊
+const HOMES: [Home; 9] = [
+    ((11, 69), (7, 7), 2, false, RED), ((21, 69), (7, 7), 2, true, RED), ((31, 69), (7, 7), 2, false, SLATE),
+    ((21, 79), (7, 7), 2, true, RED), ((31, 79), (7, 7), 2, false, RED),
+    ((13, 78), (5, 9), 2, false, RED), ((58, 82), (13, 7), 2, true, RED), ((76, 7), (7, 7), 2, false, RED), ((13, 7), (7, 5), 1, true, RED),
+];
+/// 木樑屋：石頭牆腳，白牆露出橡木的柱子和橫樑，陡屋頂，角落一根煙囪
+fn home(t: &Taste, b: &mut Build, ((x, z), (w, d), floors, flat, roof): Home) {
+    let x = t.at(x, w);
+    let (top, mut panes) = (floors * 4, vec![]);
+    for a in x..x + w { for c in z..z + d {
+        set(b, (a, -1, c), "cobblestone");
+        let (ex, ez) = (a == x || a == x + w - 1, c == z || c == z + d - 1);
+        let (n, last) = if ez { (a - x, w - 1) } else { (c - z, d - 1) };
+        // 柱子：四個角，中間每三格一根，離角太近的不放
+        let post = ex && ez || n % 3 == 0 && n < last - 1;
+        for h in 0..top {
+            let beam = h % 4 == 3;
+            if !ex && !ez { set(b, (a, h, c), if beam && h < top - 1 { "oak_planks" } else { "air" }); }
+            else if beam && !(ex && ez) { b.insert((a, h, c), log("oak_log", if ez { 'x' } else { 'z' })); }
+            else if post || beam { b.insert((a, h, c), log("oak_log", 'y')); }
+            // 窗戶開在靠中間的那一格，不貼著牆角
+            else if h % 4 == 1 && (n % 3 == if n * 2 < last { 2 } else { 1 } || last == 4) { panes.push((a, h, c)); }
+            else { set(b, (a, h, c), if h == 0 { "stone_bricks" } else { "calcite" }); }
+        }
+    } }
+    connect(b, panes, "glass_pane", true);
+    pitch(b, (x, top, z), (w, d), flat, roof);
+    let mid = x + w / 2;
+    for h in 1..3 { set(b, (mid, h, z + d - 1), "calcite"); }
+    door(b, (mid, 0, z + d - 1), "north");
+    // 煙囪從屋裡的角落一路穿過屋頂，比屋脊高一格
+    let high = top + if flat { d } else { w } / 2 + 3;
+    for h in 0..high { set(b, (x + 1, h, z + 1), if h % 5 == 3 { "andesite" } else { "cobblestone" }); }
+    if floors > 1 { b.insert((x + w - 2, 3, z + 1), "ladder facing=south,waterlogged=false".into()); for h in 0..3 { b.insert((x + w - 2, h, z + 1), "ladder facing=south,waterlogged=false".into()); } }
+    b.insert((x + w - 2, 0, z + d - 2), "torch ".into());
+}
+/// 斜屋頂，屋脊可以南北向。山牆是白的，中間一根柱子
+fn pitch(b: &mut Build, (x, top, z): At, (w, d): (i32, i32), flat: bool, roof: &str) {
+    // 照屋脊東西向算，南北向的再把 x 和 z 對調
+    let (long, wide) = if flat { (w, d) } else { (d, w) };
+    let at = |a: i32, h: i32, c: i32| if flat { (x + a, top + h, z + c) } else { (x + c, top + h, z + a) };
+    let (low, high) = if flat { ("south", "north") } else { ("east", "west") };
+    let (step, flag) = (format!("{roof}_stairs"), format!("{roof}_slab"));
+    for n in 0..=wide / 2 + 1 { for a in -1..=long {
+        let (near, far) = (n - 1, wide - n);
+        if near == far { b.insert(at(a, n, near), slab(&flag)); continue; }
+        b.insert(at(a, n, near), stairs(&step, low));
+        b.insert(at(a, n, far), stairs(&step, high));
+        if a < 0 || a >= long { continue; }
+        for c in near + 1..far {
+            let end = a == 0 || a == long - 1;
+            if !end { if n > 0 || c > 0 && c < wide - 1 { set(b, at(a, n, c), "air"); } else { set(b, at(a, n, c), "calcite"); } }
+            else if c == wide / 2 && n <= wide / 2 { b.insert(at(a, n, c), log("oak_log", 'y')); }
+            else { set(b, at(a, n, c), "calcite"); }
+        }
+    } }
+}
+/// 大倉庫和鐵匠鋪：roof 有指定就蓋成木樑屋，沒有就是原本的小屋
+fn shop(t: &Taste, b: &mut Build, (x, z): (i32, i32), size: (i32, i32), roof: Option<&'static str>) {
+    match roof { None => hut(t, b, (x, z), size, 1), Some(roof) => home(t, b, ((t.at(x, size.0), z), size, 1, size.0 < 10, roof)) }
+}
 fn paving(a: i32, c: i32) -> &'static str { match (a * 7 + c * 5).rem_euclid(9) { 0 | 2 | 4 | 7 => "cobbled_deepslate", _ => "cobblestone" } }
 /// 從莊園門口直通城門的大道，兩邊鑲邊、種樹，再一條橫的通到兩邊
 fn avenue(b: &mut Build) {
@@ -506,9 +592,9 @@ fn market(t: &Taste, b: &mut Build) {
     }
 }
 /// 鐵匠鋪：石頭小屋，裡面一排熔爐，外面有煙囪
-fn smithy(t: &Taste, b: &mut Build) {
+fn smithy(t: &Taste, b: &mut Build, town: bool) {
     let (x, z) = (t.at(74, 9), 69);
-    hut(t, b, (x, z), (9, 7), 1);
+    shop(t, b, (x, z), (9, 7), town.then_some(SLATE));
     for a in x + 2..x + 7 { set(b, (a, 0, z + 1), if a == x + 4 { "crafting_table" } else { "furnace facing=south,lit=false" }); }
     let side = if t.east { x + 9 } else { x - 1 };
     for h in 0..10 { for c in [z + 2, z + 3] { set(b, (side, h, c), "cobblestone"); } }
@@ -743,16 +829,22 @@ mod tests {
         assert!(rails(&t, |x, z| if (x, z) == CORE { None } else { land(x, z) }).is_none(), "沒看清楚就先不蓋");
         assert!(enclosed((CORE.0 + 1, 0, CORE.1 + 1)) && !enclosed((CORE.0, 0, CORE.1 + 5)));
     }
-    /// 換成石磚以後，每一塊都是真的方塊，都做得出來。順便印要燒幾塊
+    /// 換外觀的每一步，方塊都是真的，石牆的材料都做得出來；城牆的形狀跟原本一樣，只是換材料。順便印要燒幾塊
     #[test]
     fn lighter_castle_is_real() {
-        let mut b = design(&Taste::new(2, true), &PARTS);
-        let dark = b.values().filter(|w| *w == "deepslate_bricks").count();
-        lighter(&mut b);
-        for w in b.values() { assert!(state(w).is_some(), "沒有這種方塊：{w}"); }
-        let n = b.values().filter(|w| *w == "stone_bricks").count();
-        println!("石磚 {n} 塊，要燒 {n} 個鵝卵石，要 {} 個煤，一爐 64 個燒 640 秒，5 個熔爐一起燒要 {:.1} 小時", n.div_ceil(8), n as f64 * 10. / 5. / 3600.);
-        assert!(n == dark && n > 0 && !b.values().any(|w| w == "deepslate_bricks") && crate::stock::common("stone_bricks"));
+        let t = Taste::new(2, true);
+        let kinds = |b: &Build| b.values().map(|w| w.split(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+        for look in 0..3 { for w in plan(&t, &PARTS, look).values() { assert!(state(w).is_some(), "沒有這種方塊：{w}"); } }
+        let (old, new) = (plan(&t, &PARTS, 0), plan(&t, &PARTS, 1));
+        assert!(old.keys().eq(new.keys()), "只換石牆的話，形狀要一樣");
+        let wall: Vec<Part> = PARTS.into_iter().filter(|p| [WallNorth, WallEast, WallSouth, WallWest, Towers].contains(p)).collect();
+        for (what, parts) in [("城牆和角樓", wall), ("整座", PARTS.to_vec())] {
+            let b = plan(&t, &parts, 1);
+            let n = kinds(&b).iter().filter(|k| *k == "stone_bricks").count();
+            println!("{what}：石磚 {n} 塊，要 {} 個煤，5 個熔爐一起燒要 {:.1} 小時", n.div_ceil(8), n as f64 * 10. / 5. / 3600.);
+            for k in kinds(&b).iter().filter(|k| k.contains("stone") || k.contains("slate")) { assert!(crate::stock::common(k) || k.contains("andesite"), "{k} 不會做"); }
+            if what != "整座" { assert!(!kinds(&b).iter().any(|k| k == "deepslate_bricks" || k == "polished_deepslate"), "還有深色的牆"); }
+        }
     }
     /// 附魔台旁邊剛好 15 個書櫃，中間是空的才有用
     #[test]

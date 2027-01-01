@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 71 個程式檔、1804 個函式、104 個型別、66 節文件。測試不算。
-- 5,525 條找到的關係（程式或文件裡真的寫著），493 條推測的（用名字或用字猜的，可能錯）。
+- 71 個程式檔、1816 個函式、104 個型別、66 節文件。測試不算。
+- 5,561 條找到的關係（程式或文件裡真的寫著），498 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -16,7 +16,7 @@
 | `build` | 40 | 量地、整地、照設計圖蓋、驗收 |
 | `trial` | 38 | 在本機測試伺服器上自己試 30 項 |
 | `play` | 36 | 讓 AI 玩一場，每一步印「任務：動作」 |
-| `boxes` | 31 | 新家的分類箱，放東西和拿東西 |
+| `boxes` | 32 | 新家的分類箱，放東西和拿東西 |
 | `go` | 30 | 走到指定的座標、游泳、掉進水裡游上岸 |
 | `manor` | 30 | 回新家要做的事：看房子、備料、加蓋 |
 
@@ -30,9 +30,9 @@
 | `act::face` | 20 | （沒寫說明） |
 | `trial::save` | 18 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
 | `act::aim` | 18 | 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面 |
+| `boxes::holds` | 17 | 照上次的紀錄，箱子裡有幾個這種東西 |
 | `act::room` | 17 | 背包還空幾格 |
 | `see::solid` | 16 | 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好 |
-| `boxes::holds` | 16 | 照上次的紀錄，箱子裡有幾個這種東西 |
 | `build::door` | 16 | 主屋蓋好了的話，大門在哪裡 |
 
 ## 分成幾群
@@ -44,7 +44,7 @@
 - **menu、coin、web**：`menu`、`coin`、`web`、`trace`、`claim`、`lucky`、`ticket`、`points`、`chart`、`daily`、`pack`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
 - **act、home、farm**：`act`、`home`、`farm`、`grove`、`brawl`、`soil`、`light`、`fell`、`grave`
-- **go、nether、magic**：`go`、`nether`、`magic`、`dig`、`hunt`、`reclaim`、`swim`
+- **go、nether、dig**：`go`、`nether`、`dig`、`magic`、`hunt`、`reclaim`、`swim`
 - **see、ranch、forage**：`see`、`ranch`、`forage`、`fish`、`villager`
 - **build、estate**：`build`、`estate`
 - **單獨的檔案**：`lib`、`scenes`
@@ -98,5 +98,5 @@
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `manor::settle` 為什麼要用 `daily::claim`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 149 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 150 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`anvil`、`beacon`、`bed`、`bloom` 對不到規則的哪一節，規則漏寫了嗎？

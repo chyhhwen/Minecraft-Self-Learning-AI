@@ -1,7 +1,7 @@
 //! 從家旁邊往地底挖：找岩漿池做黑曜石，或挖蓋東西要的石頭。
 //! 整路都在石頭裡走，寧可多挖也不走進洞穴、不挖破洞穴的牆；破了就馬上補，走過的地方也堵起來，怪物才過不來。
 //! 不透視：岩漿露在空氣裡會冒泡，遊戲裡 16 格內都聽得到，聽到了才往那邊挖
-use crate::{act::{self, Try}, go::{self, Move, Rules, Way}, nether::{self, Bank, FRAME}, see::{self, Fence}};
+use crate::{act::{self, Try}, boxes, go::{self, Move, Rules, Way}, nether::{self, Bank, FRAME}, see::{self, Fence}};
 use azalea::{BlockPos, block::BlockState, prelude::*, registry::builtin::{BlockKind, ItemKind}};
 use mc_self_learn::world::{Block, DIRS};
 use std::{collections::{HashMap, HashSet}, slice::from_ref, sync::atomic::{AtomicBool, Ordering::Relaxed}};
@@ -37,10 +37,14 @@ pub static PLAIN: AtomicBool = AtomicBool::new(false);
 static FINE: AtomicBool = AtomicBool::new(false);
 /// 身上有鑽石鎬，挖得動遠古遺骸
 static HARD: AtomicBool = AtomicBool::new(false);
-/// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬
+/// 煤不夠燒石磚，路上看到的煤礦也挖
+static COLD: AtomicBool = AtomicBool::new(false);
+/// 煤不到這麼多就順路挖。換淺色石牆要燒三千多塊石頭，一個煤燒 8 塊
+const FUEL: i32 = 512;
+/// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬，煤不夠才挖
 fn gem(k: BlockKind) -> bool {
     use BlockKind::*;
-    matches!(k, LapisOre | DeepslateLapisOre) || k == AncientDebris && HARD.load(Relaxed) || FINE.load(Relaxed) && matches!(k, DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre)
+    matches!(k, LapisOre | DeepslateLapisOre) || k == AncientDebris && HARD.load(Relaxed) || COLD.load(Relaxed) && matches!(k, CoalOre | DeepslateCoalOre) || FINE.load(Relaxed) && matches!(k, DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre)
 }
 
 /// 聽得到的岩漿裡最近的一池，和聽到幾格。bad 是去過不行的
@@ -187,6 +191,7 @@ impl Trip {
                 let hard = act::count(bot, &vec![ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe].into())? > 0;
                 HARD.store(hard, Relaxed);
                 FINE.store(hard || act::count(bot, &vec![ItemKind::IronPickaxe].into())? > 0, Relaxed);
+                COLD.store(act::count(bot, &vec![ItemKind::Coal, ItemKind::Charcoal].into())? + boxes::holds("coal") + boxes::holds("charcoal") < FUEL, Relaxed);
                 let wide = self.rock.map(|_| &mut self.dug);
                 let did = tokio::select! { d = bore(bot, &path, wide) => d, d = alarm(bot) => d };
                 PLAIN.store(false, Relaxed);
