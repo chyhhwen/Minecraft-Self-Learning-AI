@@ -33,6 +33,7 @@ mod hell;
 mod home;
 mod hunt;
 mod light;
+mod loft;
 mod lucky;
 mod magic;
 mod manor;

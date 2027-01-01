@@ -4,6 +4,7 @@ AI 在迷你版 Minecraft 裡從零自己學生存，再進真的伺服器玩。
 
 - bot 會做什麼、不會做什麼：[rules.md](tip/rules.md)
 - 進度和計畫：[plan.md](tip/plan.md)
+- 每一版改了什麼：[versions.md](tip/versions.md)
 - 伺服器的職業、技能、商店：[classes.md](tip/classes.md)
 
 ## 訓練

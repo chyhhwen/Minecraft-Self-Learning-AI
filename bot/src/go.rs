@@ -471,7 +471,12 @@ async fn follow(bot: &Client, path: &[Move], fast: bool) -> act::Try {
         if m.way != Way::Swim && !fast && bot.health()? <= act::HURT { heal(bot).await?; }
         tokio::time::timeout(Duration::from_secs(30), async {
             if m.way != Way::Swim { bot.walk(WalkDirection::None); bot.set_jumping(false); }
-            for &p in &m.dig { act::break_block(bot, p).await?; }
+            for &p in &m.dig {
+                // 挖寬隧道的時候可能已經順手挖掉了。真的發生過：要轉彎的那格已經是空的，一直說看不到那個方塊，
+                // 同一層連續失敗六次就回家了
+                if act::block(bot, p).is_ok_and(|s| see::solid(s).is_none()) { continue; }
+                act::break_block(bot, p).await?;
+            }
             match m.way {
                 Way::Walk => act::walk(bot, m.to).await,
                 Way::Down => act::sink(bot).await,

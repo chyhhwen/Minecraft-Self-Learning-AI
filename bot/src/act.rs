@@ -837,7 +837,8 @@ pub fn level(from: BlockPos, ahead: &[BlockPos]) -> bool {
 }
 /// 照 flow 走到 to。fast 是直線的地方用衝刺，轉彎和跳高還是用走的，才不會衝過頭
 pub async fn glide(bot: &Client, to: BlockPos, on: Option<(i32, i32)>, fast: bool) -> Try {
-    loop {
+    // 跟 walk 一樣，一格 6 秒還走不到就算了
+    for _ in 0..120 {
         let (at, body, c) = (bot.position()?, bot.physics()?, to.center_bottom());
         // 連續下坡會來不及落地，所以可以比 to 高一點
         if (c - at).horizontal_distance() > 1.7 || !(-2.6..=1.5).contains(&(c.y - at.y)) { return Err("被推開了".into()); }
@@ -850,6 +851,8 @@ pub async fn glide(bot: &Client, to: BlockPos, on: Option<(i32, i32)>, fast: boo
         } else { press(bot, keys); }
         bot.wait_ticks(1).await;
     }
+    press(bot, (None, false));
+    Err("被擋住，走不過去".into())
 }
 /// 照 steer 說的按
 pub fn press(bot: &Client, (yaw, jump): (Option<f32>, bool)) {
