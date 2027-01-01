@@ -27,7 +27,6 @@ pub async fn settle(bot: &Client) -> Try {
     // 挖回來的先賣掉再放箱子，存夠了就買套裝，買到等一下就穿上
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = crate::coin::reap(bot).await { println!("        農作物沒賣成：{e}"); }
-    if let Err(e) = crate::daily::claim(bot).await { println!("        每日獎勵沒領成：{e}"); }
     if let Err(e) = crate::coin::outfit(bot).await { println!("        套裝沒買成：{e}"); }
     if let Err(e) = boxes::resort(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        箱子沒分好：{e}"); }
     // 先穿好再收東西，好的裝備才不會被收走
@@ -50,6 +49,8 @@ pub async fn settle(bot: &Client) -> Try {
     // 整地要挖很多土，背包也要空
     let wide = build::grades(bot)?.0 >= 100;
     if (build::razing() || wide || act::room(bot)? < 6) && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+    // 東西都放好了，背包空出來才領得到
+    if let Err(e) = crate::daily::claim(bot).await { println!("        每日獎勵沒領成：{e}"); }
     dream(bot, true).await?;
     // 先整完地才蓋，建材不用帶；只有被弄壞的要修才帶
     if (!wide || build::razing() || build::hurting()) && let Err(e) = prepare(bot).await { println!("        材料沒準備好：{e}"); }
@@ -123,6 +124,9 @@ pub async fn settle(bot: &Client) -> Try {
     if let Err(e) = armoury(bot).await { println!("        弓箭沒做成：{e}"); }
     // 蓋完把剩的材料放回去。真的發生過：拿出來的木頭一直帶著，背包滿了，挖到的東西撿不起來
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        剩的材料沒放完：{e}"); }
+    // 出門就要收大田，收成要有地方放。蓋房子的石頭每種留 4 格，下次回家會再拿。
+    // 真的發生過：36 格全滿去收田，小麥、胡蘿蔔和馬鈴薯掉了一地，五分鐘後就不見了
+    if !build::fields().is_empty() && act::room(bot)? < crate::farm::HARVEST + 6 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     if let Err(e) = pad(bot).await { println!("        墊腳的沒拿到：{e}"); }
     if let Err(e) = restock(bot, &lack).await { println!("        沒補齊：{e}"); }
     // 上面放東西只留兩把，剩的次數不夠下礦就再拿

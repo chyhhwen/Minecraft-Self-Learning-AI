@@ -10,13 +10,15 @@ pub const KINDS: [&str; 6] = ["礦物", "石頭", "木頭", "吃的和種子", "
 
 pub fn name(k: ItemKind) -> String { k.to_str().trim_start_matches("minecraft:").to_string() }
 
+/// 裝備是第幾類
+const GEAR: usize = 4;
 /// 這種東西放第幾個箱子
 pub fn sort(k: ItemKind) -> usize {
     let s = name(k);
     let ends = |all: &[&str]| all.iter().any(|e| s.ends_with(e));
     let is = |all: &[&str]| all.contains(&s.as_str());
     // 裝備要先看，不然鐵劍會被當成別的
-    if ends(&["_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_spear", "_helmet", "_chestplate", "_leggings", "_boots"]) || is(&["mace", "trident", "bow", "crossbow", "arrow", "shield", "shears", "fishing_rod", "flint_and_steel"]) { return 4; }
+    if ends(&["_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_spear", "_helmet", "_chestplate", "_leggings", "_boots"]) || is(&["mace", "trident", "bow", "crossbow", "arrow", "shield", "shears", "fishing_rod", "flint_and_steel"]) { return GEAR; }
     if act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS) || ends(&["_seeds", "_sapling"]) || is(&["wheat", "carrot", "potato", "poisonous_potato", "egg", "sugar_cane", "cocoa_beans", "bone_meal", "hay_block", "rotten_flesh"]) { return 3; }
     if ends(&["_ingot", "_nugget", "_ore"]) || s.starts_with("raw_") || is(&["diamond", "emerald", "coal", "charcoal", "redstone", "lapis_lazuli", "quartz", "amethyst_shard", "flint", "netherite_scrap"]) { return 0; }
     if ends(&["_log", "_wood", "_planks"]) || ["oak_", "birch_", "spruce_", "dark_oak_", "acacia_", "jungle_", "cherry_", "mangrove_"].iter().any(|w| s.starts_with(w)) && !ends(&["_leaves"]) || is(&["stick"]) { return 2; }
@@ -31,9 +33,12 @@ fn carry(k: ItemKind) -> usize {
 
 /// 往上疊幾層。第 n 層的箱子編號要加 n × 6
 const LAYERS: usize = crate::estate::LAYERS as usize;
-const ALL: usize = KINDS.len() * LAYERS;
-/// 這一類的箱子是哪幾個，從下往上
-fn column(n: usize) -> impl Iterator<Item = usize> { (0..LAYERS).map(move |l| n + l * KINDS.len()) }
+/// 最後 6 個在梯子旁邊，一類多一個
+pub const ALL: usize = KINDS.len() * (LAYERS + 1);
+/// 最高那格的舊箱子從這個編號開始記，別的地方的從 100 開始
+pub const TOP: usize = 50;
+/// 這一類的箱子是哪幾個，從下往上，最後是梯子旁邊的
+fn column(n: usize) -> impl Iterator<Item = usize> { (n..ALL).step_by(KINDS.len()) }
 /// 這次開箱子看到真的占了幾格。紀錄只寫每種幾個，旗幟和書這種疊不滿的算不準。
 /// 真的發生過：兩個滿的雜物箱算成還有空，每次回家都白開一次
 static TAKEN: std::sync::Mutex<std::collections::BTreeMap<usize, i32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -54,6 +59,9 @@ fn used(n: usize) -> i32 {
 fn owner(b: usize, there: &str) -> usize {
     let own = b % KINDS.len();
     let all: Vec<Option<usize>> = there.lines().filter_map(|l| l.split_once(' ')).map(|a| a.1.parse().ok().map(sort)).collect();
+    // 有自己名字的認不出是什麼，幾乎都是刀和護甲。
+    // 真的發生過：兩個箱子只放了 8 把刀，被當成石頭的，裝備箱滿了也不拿來用
+    if b >= KINDS.len() && own != KINDS.len() - 1 && !all.is_empty() && all.iter().all(|a| a.is_none_or(|k| k == GEAR)) { return GEAR; }
     match all.first() { Some(&Some(k)) if b >= KINDS.len() && all.iter().all(|a| *a == Some(k)) => k, _ => own }
 }
 fn there(b: usize) -> String { std::fs::read_to_string(file(b)).unwrap_or_default() }
@@ -61,6 +69,17 @@ fn there(b: usize) -> String { std::fs::read_to_string(file(b)).unwrap_or_defaul
 fn homes(n: usize, there: impl Fn(usize) -> String) -> Vec<usize> {
     let (mine, rest): (Vec<usize>, Vec<usize>) = (0..ALL).partition(|&b| owner(b, &there(b)) == n);
     mine.into_iter().chain(rest.into_iter().rev().filter(|&b| b >= KINDS.len() && there(b).trim().is_empty())).collect()
+}
+/// 上面幾層沒有空箱子了，就挑一個借來放別類、東西又少的搬空，還給缺位子的。那一類別的箱子要放得下，不然白搬。
+/// 真的發生過：吃的占了 6 個箱子，有的只放一格，別類就說沒有箱子可放
+fn vacate(there: impl Fn(usize) -> String, used: impl Fn(usize) -> i32, built: impl Fn(usize) -> bool) -> Option<usize> {
+    let upper: Vec<usize> = (KINDS.len()..ALL).filter(|&b| built(b)).collect();
+    if upper.iter().any(|&b| there(b).trim().is_empty()) { return None; }
+    let whose = |b: usize| owner(b, &there(b));
+    upper.into_iter().filter(|&b| whose(b) != b % KINDS.len()).filter(|&b| {
+        let free: i32 = (0..ALL).filter(|&o| o != b && built(o) && whose(o) == whose(b)).map(|o| (27 - used(o)).max(0)).sum();
+        used(b) <= 9 && free >= used(b) + 6
+    }).min_by_key(|&b| used(b))
 }
 /// 給畫面看：每一類用了幾格、一共幾格。照上次開箱子的紀錄
 pub fn shelf() -> Vec<(&'static str, i32, i32)> {
@@ -95,6 +114,19 @@ pub async fn resort(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         room -= n;
         println!("        {}箱裡放錯類的拿出 {n} 格，等一下放回自己的箱子", KINDS[own]);
     }
+    // 一次只搬空一個，背包才裝得下
+    let Some(b) = vacate(there, used, |b| all.get(b).is_some_and(|p| p.is_some())) else { return Ok(()) };
+    let (Some(at), whose) = (all.get(b).copied().flatten(), owner(b, &there(b))) else { return Ok(()) };
+    if (room as i32) < used(b).max(1) { return Ok(()); }
+    let chest = open(bot, at).await?;
+    let menu = chest.menu()?;
+    let size = menu.slots().len() - 36;
+    for i in (0..size).filter(|&i| menu.slot(i).is_some_and(|s| s.is_present())).take(room) { chest.shift_click(i); bot.wait_ticks(3).await; }
+    bot.wait_ticks(10).await;
+    note(b, &chest.menu()?.slots()[..size])?;
+    chest.close();
+    bot.wait_ticks(10).await;
+    println!("        沒有空箱子了，把只放一點{}的那個搬出來，給別類用", KINDS[whose]);
     Ok(())
 }
 /// 木桶和放歪的箱子搬空了才拆，拆完馬上放新的，位子才不會越來越少。搬不空就留著，下次回家再搬
@@ -157,7 +189,7 @@ pub async fn swap(bot: &Client) -> Try {
     build::remember(bot)
 }
 /// 拆掉以後要放一個新的回去的：最高那格不用，別的地方的（編號從 100 開始）要
-fn again(n: usize) -> bool { !(ALL..100).contains(&n) }
+fn again(n: usize) -> bool { !(TOP..100).contains(&n) }
 /// 箱子裡有伺服器的裝備就拿出來比，比較好的帶走。看過不好的不再看。
 /// 真的發生過：新春戰盔的外型不是頭盔，被當成雜物收走
 pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
@@ -385,9 +417,22 @@ mod tests {
         assert_eq!(owner(11, &there(11)), 5, "混著放的還是雜物箱");
         assert_eq!(owner(5, "384 wheat"), 5, "最下面一層不換類");
         let food = homes(3, there);
-        assert!(food.starts_with(&[3, 9, 15, 17, 16]) && food[5] == 14, "{food:?}");
+        assert!(food.starts_with(&[3, 9, 15, 17, 21, 23]) && food[6] == 22, "{food:?}");
         assert!([0, 1, 2, 4, 5, 7, 11].iter().all(|b| !food.contains(b)), "別類的和最下面一層的不放：{food:?}");
         assert!(!homes(5, there).contains(&17));
+    }
+    /// 2027-01-01 她真的箱子：只放刀的算裝備箱；沒有空箱子的時候，把只放一點的那個讓出來
+    #[test]
+    fn frees_a_box_that_is_hardly_used() {
+        let there = |b: usize| match b { 7 => "1 折疊刀｜深海水母\n1 武士刀｜裂冰", 13 => "1 折疊刀｜封鎖線\n1 iron_sword", 17 => "1 屍鬼暗骨牌", 5 | 11 | 23 => "1 anvil", 0 | 6 | 12 | 18 => "9 coal", 1 | 19 => "9 stone", 2 | 8 | 14 | 20 => "9 oak_log", 4 | 22 => "1 iron_axe", _ => "57 bread" }.to_string();
+        assert_eq!([7, 13, 17, 10, 1].map(|b| owner(b, &there(b))), [GEAR, GEAR, 5, 3, 1]);
+        assert!(homes(GEAR, there).starts_with(&[4, 7, 13, 22]), "{:?}", homes(GEAR, there));
+        let used = |b: usize| match b { 10 => 1, 16 => 3, 7 | 13 => 2, 4 => 10, _ => 20 };
+        assert_eq!(vacate(there, used, |_| true), Some(10), "吃的借來的，只放一格");
+        assert_eq!(vacate(|b| if b == 9 { String::new() } else { there(b) }, used, |_| true), None, "還有空箱子就不用搬");
+        assert_eq!(vacate(there, |_| 27, |_| true), None, "都滿了就搬不了");
+        assert_eq!(vacate(there, |b| if b == 10 { 1 } else { 27 }, |_| true), None, "別的箱子放不下就不搬");
+        assert_eq!(vacate(there, used, |b| b < 10), Some(7), "還沒做的箱子不算");
     }
     /// 2026-12-28 她真的背包：只留要用的，至少空 10 格
     #[test]

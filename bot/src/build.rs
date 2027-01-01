@@ -953,13 +953,17 @@ pub fn boxes(bot: &Client) -> Try<Option<Vec<Option<BlockPos>>>> {
 /// 要換掉的舊箱子，和紀錄是第幾個：木桶、放歪的，還有最高那格的。最高的先，它們壓著底下的箱子
 pub fn relics(bot: &Client) -> Try<Vec<(usize, BlockPos)>> {
     let Some(site) = Site::load() else { return Ok(vec![]) };
-    let row = estate::boxes(&Taste::new(site.seed, site.east));
+    let t = Taste::new(site.seed, site.east);
+    // 最高那格的編號從 50 開始，才不會跟梯子旁邊那兩排撞到
+    let top = estate::boxes(&t).into_iter().enumerate().map(|(i, (x, _, z))| (crate::boxes::TOP + i, (x, estate::LAYERS, z)));
+    let mut all: Vec<(usize, (i32, i32, i32))> = top.chain(estate::shelves(&t).into_iter().enumerate()).collect();
+    all.sort_by_key(|a| -a.1.1);
     let mut old = vec![];
-    for h in (0..=estate::LAYERS).rev() { for (i, &(x, _, z)) in row.iter().enumerate() {
+    for (i, (x, h, z)) in all {
         let p = site.from + BlockPos::new(x + estate::CORE.0, h, z + estate::CORE.1);
         let s = act::block(bot, p)?;
-        if relic(s, h) { old.push((h as usize * row.len() + i, p)); }
-    } }
+        if relic(s, h) { old.push((i, p)); }
+    }
     Ok(old)
 }
 /// 分類箱的位置裡還空著的
@@ -2628,6 +2632,14 @@ mod tests {
             let t = Taste::new(seed, east);
             let plan = estate::design(&t, &[Part::House, Part::Shelves]);
             for (x, _, z) in estate::boxes(&t) { for h in 0..=estate::LAYERS { assert_eq!(plan[&(x + estate::CORE.0, h, z + estate::CORE.1)].trim_end(), if h < estate::LAYERS { estate::CASE } else { "air" }); } }
+            // 梯子旁邊的也是箱子，不重複，也不擋到梯子
+            let all = estate::shelves(&t);
+            assert!(all.len() <= crate::boxes::ALL && all.iter().collect::<HashSet<_>>().len() == all.len(), "{all:?}");
+            assert!(all.iter().all(|&(x, h, z)| plan[&(x + estate::CORE.0, h, z + estate::CORE.1)].trim_end() == estate::CASE), "{all:?}");
+            let plan = estate::design(&t, &estate::PARTS);
+            assert!(all.iter().all(|&(x, h, z)| kind(&plan[&(x + estate::CORE.0, h, z + estate::CORE.1)]) == "chest"), "全部蓋好以後箱子還在");
+            let last = all[all.len() - 1];
+            assert!((0..5).all(|h| kind(&plan[&(last.0 + 1 + estate::CORE.0, h, last.2 + estate::CORE.1)]) == "ladder"), "梯子還在");
         }
         let all = estate::design(&Taste::new(2, true), &estate::PARTS);
         assert!(all.values().all(|w| kind(w) != "barrel"), "木桶全部換成箱子");

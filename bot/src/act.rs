@@ -617,6 +617,11 @@ async fn fill(bot: &Client, open: &ContainerHandleRef, junk: &[(usize, ItemKind)
 
 /// 背包還空幾格
 pub fn room(bot: &Client) -> azalea::Result<usize> { let m = bot.menu()?; Ok(m.player_slots_range().filter(|&i| m.slot(i).is_none_or(|s| s.is_empty())).count()) }
+/// 這種疊得到 64 個的普通東西還撿得進背包嗎：有空格，或有一格還沒疊滿
+pub fn takes(bot: &Client, k: ItemKind) -> azalea::Result<bool> {
+    let m = bot.menu()?;
+    Ok(m.player_slots_range().any(|i| m.slot(i).is_none_or(|s| s.is_empty() || s.kind() == k && s.count() < 64 && crate::menu::title(s).is_none())))
+}
 /// 背包快滿了，該回家放箱子
 pub fn crowded(bot: &Client) -> azalea::Result<bool> { Ok(room(bot)? < ROOM) }
 /// 背包一格都不空，撿不了新的東西

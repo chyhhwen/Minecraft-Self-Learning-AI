@@ -240,8 +240,12 @@ pub fn boxes(t: &Taste) -> Vec<At> { (3..9).map(|n| (t.west() + n, 0, NORTH + 1)
 
 /// 疊幾層，全部用箱子。木桶是實心的，壓在箱子上面，底下那個就打不開，所以最高那格也空著
 pub const LAYERS: i32 = 3;
-/// 連上面幾層一起，從下往上，一層六個
-pub fn shelves(t: &Taste) -> Vec<At> { (0..LAYERS).flat_map(|h| boxes(t).into_iter().map(move |(x, _, z)| (x, h, z))).collect() }
+/// 連上面幾層一起，從下往上，一層六個。
+/// 後面再接分類箱和梯子中間空著的那幾排，寬的房子有兩排
+pub fn shelves(t: &Taste) -> Vec<At> {
+    let more = (9..t.wide - 2).map(|n| (t.west() + n, 0, NORTH + 1));
+    (0..LAYERS).flat_map(|h| boxes(t).into_iter().map(move |(x, _, z)| (x, h, z))).chain((0..LAYERS).flat_map(move |h| more.clone().map(move |(x, _, z)| (x, h, z)))).collect()
+}
 /// 分類箱。並排會合成一個大箱子，所以要蹲著放
 pub const CASE: &str = "chest facing=south,type=single,waterlogged=false";
 

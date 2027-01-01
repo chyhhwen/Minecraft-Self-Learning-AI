@@ -26,7 +26,10 @@ fn wait(cells: &[Cell]) -> Option<u64> {
 
 /// 站在家裡：時間到了就領今天的獎勵
 pub async fn claim(bot: &Client) -> Try {
-    if NEXT.lock().unwrap().is_some_and(|t| Instant::now() < t) || act::room(bot)? < SPACE { return Ok(()); }
+    if NEXT.lock().unwrap().is_some_and(|t| Instant::now() < t) { return Ok(()); }
+    // 真的發生過：背包滿的，每次回家都沒領，也沒說為什麼
+    let room = act::room(bot)?;
+    if room < SPACE { return Err(format!("背包只空 {room} 格，鑰匙沒地方放").into()); }
     *NEXT.lock().unwrap() = Some(Instant::now() + AGAIN);
     let did = tokio::time::timeout(Duration::from_secs(60), take(bot)).await.unwrap_or_else(|_| Err("60 秒內沒領完".into()));
     points::shut(bot).await;

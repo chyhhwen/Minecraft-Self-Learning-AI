@@ -598,6 +598,8 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
         for i in 0..4 {
             if begin.elapsed().as_secs() >= secs { println!("        時間到，大田剩下的下次再弄"); break; }
             let c = STANDS[(first + i) % 4];
+            // 留在田裡不會壞，割下來撿不起來，五分鐘就不見了
+            if !act::takes(bot, ItemKind::Wheat)? { println!("        背包滿了，大田剩下的下次再收"); return Ok(()); }
             crate::mood::topic("收成大田", 0);
             // 這一角負責的格子，中間那排兩邊都算
             let mine: Vec<BlockPos> = cells.iter().copied().filter(|p| { let d = *p - water; d.x * c.0.signum() >= 0 && d.z * c.1.signum() >= 0 }).collect();
@@ -618,6 +620,8 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
             let near: Vec<BlockPos> = cells.iter().copied().filter(|q| (q.x - p.x).abs() <= 1 && (q.z - p.z).abs() <= 1).collect();
             got += tend(bot, &near, &near).await?;
         }
+        // 出去以前再看一次，走路踢到別的角落的也撿
+        if got > 0 { glean(bot, water).await?; }
         Try::Ok(())
     }.await;
     bot.set_crouching(false);
@@ -628,19 +632,35 @@ async fn sow(bot: &Client, water: BlockPos, secs: u64) -> Try {
     println!("        大田收了 {got} 株，現在有 {} 株，{} 格空著", left.grown, left.gaps);
     Ok(())
 }
-/// 把掉在大田裡的收成和種子撿起來，近的先
+/// 收大田以前，背包至少要空幾格：小麥、種子、胡蘿蔔、馬鈴薯各一格，再多兩格
+pub const HARVEST: usize = 6;
+/// 接下來去哪一格撿：最近的先，去過還撿不起來的不再去，中間那格水不去
+fn dropped(me: (i32, i32), all: &[(i32, i32)], tried: &HashSet<(i32, i32)>) -> Option<(i32, i32)> {
+    all.iter().copied().filter(|c| *c != (0, 0) && !tried.contains(c)).min_by_key(|c| ((c.0 - me.0).abs() + (c.1 - me.1).abs(), *c))
+}
+/// 把掉在大田和木框上的收成和種子撿起來，近的先。
+/// 真的發生過：種子疊滿了撿不起來，她在兩堆種子中間來回走到 40 步用完，旁邊的小麥都沒撿
 async fn glean(bot: &Client, water: BlockPos) -> Try {
-    for _ in 0..40 {
+    let mut tried = HashSet::new();
+    for _ in 0..160 {
+        // 放不下的不用去撿。要在看四周的東西之前先數
+        let mut want = vec![];
+        for k in KINDS.iter().flat_map(|k| [k.0, k.2]) { if !want.contains(&k) && act::takes(bot, k)? { want.push(k); } }
         let d = see::block_at(bot.position()?) - water;
         let me = (d.x, d.z);
-        let mut all: Vec<(i32, i32)> = see::near::<With<Item>>(bot)?.into_iter().filter(|e| e.get_component::<ItemItem>().is_some_and(|i| KINDS.iter().any(|k| [k.0, k.2].contains(&i.0.kind()))))
-            .filter_map(|e| e.position().ok()).map(|p| BlockPos::from(p) - water).filter(|d| d.x.abs() <= 4 && d.z.abs() <= 4 && (0..=1).contains(&d.y)).map(|d| (d.x, d.z)).filter(|&c| c != me && c != (0, 0)).collect();
-        all.sort_by_key(|c| (c.0 - me.0).abs() + (c.1 - me.1).abs());
-        let Some(&to) = all.first() else { return Ok(()) };
+        let all: Vec<(i32, i32)> = see::near::<With<Item>>(bot)?.into_iter().filter(|e| e.get_component::<ItemItem>().is_some_and(|i| want.contains(&i.0.kind())))
+            .filter_map(|e| e.position().ok()).map(|p| BlockPos::from(p) - water).filter(|d| d.x.abs() <= 5 && d.z.abs() <= 5 && (0..=1).contains(&d.y)).map(|d| (d.x, d.z)).collect();
+        let Some(to) = dropped(me, &all, &tried) else { return Ok(()) };
         safe(bot)?;
+        // 剛掉下來的要等半秒才撿得起來。等了還在，就是撿不到，不再來
+        if to == me {
+            tried.insert(me);
+            bot.wait_ticks(12).await;
+            continue;
+        }
         // 一次走一格，路上會順便撿到別的，重新看比較快
-        let Some(&(x, z)) = stroll(me, to).first() else { return Ok(()) };
-        act::walk(bot, water.up(1) + BlockPos::new(x, 0, z)).await?;
+        let Some(&(x, z)) = stroll(me, to).first() else { tried.insert(to); continue };
+        if act::walk(bot, water.up(1) + BlockPos::new(x, 0, z)).await.is_err() { safe(bot)?; tried.insert(to); }
     }
     Ok(())
 }
@@ -1109,6 +1129,21 @@ mod tests {
         for f in big(ME.down(1)) { assert_eq!(f.all(), f.plots()); }
     }
     /// 在田裡走不會踩到水，也不會走出木框
+    #[test]
+    fn picks_up_every_drop_once() {
+        // 兩堆撿不起來的種子在旁邊，遠一點還有小麥：不會一直來回走，小麥都去過
+        let all = [(1, 1), (1, 2), (4, 4), (-5, 3), (0, 0)];
+        let (mut me, mut tried, mut steps) = ((1, 1), HashSet::new(), 0);
+        while let Some(to) = dropped(me, &all, &tried) {
+            steps += 1;
+            assert!(steps < 60, "一直走不完");
+            if to == me { tried.insert(me); continue; }
+            me = stroll(me, to)[0];
+        }
+        assert_eq!(tried, HashSet::from([(1, 1), (1, 2), (4, 4), (-5, 3)]), "每一堆都去過，水不去");
+        assert_eq!(dropped((0, 1), &[], &HashSet::new()), None);
+        assert!(HARVEST >= KINDS.len() + 1);
+    }
     #[test]
     fn strolls_around_the_water() {
         assert_eq!([0, 29, 100, 160, 500].map(hoes), [2, 1, 1, 0, 0]);
