@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 71 個程式檔、1816 個函式、104 個型別、66 節文件。測試不算。
-- 5,561 條找到的關係（程式或文件裡真的寫著），498 條推測的（用名字或用字猜的，可能錯）。
+- 71 個程式檔、1820 個函式、104 個型別、66 節文件。測試不算。
+- 5,572 條找到的關係（程式或文件裡真的寫著），498 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -67,8 +67,8 @@
 兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 70 對。
 
 - `act` 和 `see`：65 條
+- `act` 和 `build`：58 條
 - `farm` 和 `see`：57 條
-- `act` 和 `build`：56 條
 - `go` 和 `see`：56 條
 - `act` 和 `nether`：38 條
 - `build` 和 `manor`：38 條
@@ -78,7 +78,7 @@
 看 `tip/rules.md` 的每一節和哪些檔的說明用字最像。
 
 - 每一步的順序：`ticket`、`play`
-- 保命：`brawl`、`magic`、`act`
+- 保命：`magic`、`brawl`、`act`
 - 火把和木炭：`light`
 - 練等級：`points`
 - 地底狩獵點：`hunt`

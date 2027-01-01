@@ -99,6 +99,8 @@ pub async fn guard(bot: &Client) -> Try {
     if peckish(bot.health()?, most, bot.hunger()?.food) { while act::eat(bot).await.unwrap_or(false) {} }
     Ok(())
 }
+/// 最近從哪幾隻精英怪旁邊跑掉的，牠們那時候站在哪裡。蓋房子的時候拿來避開，見 build::work
+pub static FLED: std::sync::Mutex<Vec<BlockPos>> = std::sync::Mutex::new(vec![]);
 /// 打不贏就真的跑：先試傳送，戰鬥中傳不了就往反方向衝刺，停下來再試；沒有路可以跑才打。回傳有沒有甩掉。
 /// 真的發生過：說了不打，還是站在原地打完 5 回合，再站著等傳送，被打死
 pub async fn bolt(bot: &Client) -> Try<bool> {
@@ -107,6 +109,7 @@ pub async fn bolt(bot: &Client) -> Try<bool> {
     for _ in 0..8 {
         let bad = crate::brawl::dread(bot, act::WARY)?;
         if bad.is_empty() { println!("        甩掉了，血 {:.1}", bot.health()?); return Ok(true); }
+        *FLED.lock().unwrap() = bad.clone();
         if crate::go::retreat(bot).await? { println!("        傳送回家躲開了，血 {:.1}", bot.health()?); return Ok(true); }
         if let Err(e) = crate::go::flee(bot, &fence, &bad, 24.).await {
             println!("        沒跑掉：{e}");

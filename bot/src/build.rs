@@ -242,7 +242,21 @@ fn foreign(have: BlockState, want: &str, ours: &HashSet<String>) -> bool {
 }
 /// 換外觀的排在同一邊缺的都補完以後，繞著城牆一段一段換。拆掉一塊，那格就變成缺的，會先補好才拆下一塊。
 /// 照高低排的話，會把整圈的牆腳先拆光，怪物就走進來了
-const SWAP: i32 = 5_000;
+const SWAP: i32 = 6_000;
+/// 角樓一座補完再補下一座，每座往後排這麼多。一座裡面最後面的是 1000，要比它大。
+/// 真的發生過：四座照高低一起蓋，5 分鐘換了 6 次角落，走了 176 秒，只做 75 秒的事
+const TOWER: i32 = 1_100;
+const _: () = assert!(4 * TOWER + 1_000 < SWAP && SWAP + 64 < TOWN / 2);
+/// 這一格在第幾座角樓，屋簷也算
+fn turret(from: BlockPos, p: BlockPos) -> Option<usize> { let d = p - from; estate::CORNERS.iter().position(|c| (d.x - c.0).abs().max((d.z - c.1).abs()) <= 5) }
+#[cfg(test)]
+thread_local! { /** 測試用：四座照高低一起蓋，拿來比 */ static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; /** 測試用：補缺的走了幾格、換了幾次角落 */ static WALKED: std::cell::Cell<(f64, i32)> = const { std::cell::Cell::new((0., 0)) }; }
+/// 這一件真正排第幾：莊園的最先，角樓一座一座來。要挖掉的和填地的（負的）不分角落，全部先做
+fn slot(from: BlockPos, (rank, p, need): (i32, BlockPos, Need)) -> i32 {
+    #[cfg(test)]
+    if MIXED.get() { return rank + aside(from, p); }
+    rank + aside(from, p) + if need != Need::Swap && rank >= 0 { turret(from, p).map_or(0, |n| (n as i32 + 1) * TOWER) } else { 0 }
+}
 fn turnout((x, z): (i32, i32)) -> i32 { let c = estate::LAND as f32 / 2.; (((z as f32 - c).atan2(x as f32 - c) / std::f32::consts::TAU + 0.5) * 64.) as i32 }
 /// 地面那層上面壓著牆或土坡，看不到也碰不到
 fn sealed(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos, y: i32, want: &str) -> bool { y == -1 && !kind(want).starts_with("oak_fence") && at(p.up(1)).is_some_and(|s| s.is_collision_shape_full()) }
@@ -271,7 +285,7 @@ fn refresh(all: &mut Vec<(i32, BlockPos, Need)>, at: impl Fn(BlockPos) -> Option
     all.retain(|a| a.1 != p && !(drawn && a.1 == p.down(1)));
     for q in [p, p.down(1)] {
         let c = q - from;
-        if let Some(new) = plan.get(&(c.x, c.y, c.z)).and_then(|w| cell(&at, plan, from, (c.x, c.y, c.z), w)).map(|a| (a.0 + aside(from, a.1), a.1, a.2)) { let i = all.partition_point(|a| order(a) < order(&new)); all.insert(i, new); }
+        if let Some(new) = plan.get(&(c.x, c.y, c.z)).and_then(|w| cell(&at, plan, from, (c.x, c.y, c.z), w)).map(|a| (slot(from, a), a.1, a.2)) { let i = all.partition_point(|a| order(a) < order(&new)); all.insert(i, new); }
     }
 }
 fn order(a: &(i32, BlockPos, Need)) -> (i32, i32, i32, i32) { (a.0, a.1.y, a.1.x, a.1.z) }
@@ -333,7 +347,7 @@ fn queue(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, plan: &Draft, from:
     // 自己以前隨手放的工作台，壓在設計圖上的也收掉
     all.extend(plan.spots.iter().flat_map(|&(x, z)| (0..3).map(move |y| (x, y, z))).filter(|&(x, y, z)| at(from + BlockPos::new(x, y, z)).is_some_and(|s| BlockKind::from(s) == BlockKind::CraftingTable) && !plan.contains_key(&(x, y, z)))
         .map(|(x, y, z)| (-1500, from + BlockPos::new(x, y, z), Need::Clear)));
-    for a in &mut all { a.0 += aside(from, a.1); }
+    for a in &mut all { a.0 = slot(from, *a); }
     all.sort_by_key(order);
     all
 }
@@ -1746,8 +1760,38 @@ async fn repel(bot: &Client, fence: &Fence) -> Try<bool> {
     else if !foes.is_empty() && let Err(e) = crate::go::flee(bot, fence, &foes, 24.).await { println!("        蓋到一半被打，沒跑掉：{e}"); }
     Ok(false)
 }
-/// 照圖蓋，最多蓋 secs 秒。回傳還剩幾件事
+/// 離精英怪這麼遠的地方才去蓋。牠們 30 格內都會追過來
+const APART: i32 = act::HORDE as i32;
+/// 被精英怪嚇跑以後，同一趟最多再出去幾次，和剩不到幾秒就不再出去
+const AGAIN: (u32, u64) = (2, 60);
+/// 先做離精英怪遠的。shun 是剛才把她嚇跑的，旁邊的這趟都不去；live 是現在看得到的，只剩牠們旁邊的才去
+fn steer(mut able: Vec<(i32, BlockPos, Need)>, live: &[BlockPos], shun: &[BlockPos]) -> Vec<(i32, BlockPos, Need)> {
+    let far = |p: BlockPos, all: &[BlockPos]| all.iter().all(|f| (p.x - f.x).abs().max((p.z - f.z).abs()) >= APART);
+    able.retain(|a| far(a.1, shun));
+    if able.iter().any(|a| far(a.1, live)) { able.retain(|a| far(a.1, live)); }
+    able
+}
+/// 照圖蓋，最多蓋 secs 秒。回傳還剩幾件事。
+/// 被打不贏的精英怪嚇跑的話，在家休息一下，再去離牠遠的地方接著蓋。
+/// 真的發生過：24 趟有 15 趟一看到精英怪就整趟不蓋了，有的只放了 4 塊
 pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
+    let (mut shun, mut used) = (vec![], 0);
+    for n in 0.. {
+        crate::home::FLED.lock().unwrap().clear();
+        let begin = std::time::Instant::now();
+        let done = stint(bot, secs - used, &shun).await;
+        used = (used + begin.elapsed().as_secs()).min(secs);
+        let fled = std::mem::take(&mut *crate::home::FLED.lock().unwrap());
+        if fled.is_empty() || n >= AGAIN.0 || secs - used < AGAIN.1 { return done; }
+        shun.extend(fled);
+        // 在家裡等血回來，最少等 10 秒。回不了家、還在被打、血不夠都不再出去
+        if !crate::home::warp(bot).await? || act::mend(bot).await.is_err() || frail(bot)? { return done; }
+        println!("        換一段離精英怪遠的地方接著蓋，第 {} 次", n + 1);
+    }
+    unreachable!()
+}
+/// 出去蓋一次。shun 是不要靠近的地方
+async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
     let site = Site::load().ok_or("還沒選地")?;
     let plan = site.draft();
     let from = site.from;
@@ -1804,6 +1848,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
         let step = |p: BlockPos| p.y == from.y - 1 && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(x, z)| posts.contains(&(p + BlockPos::new(x, 1, z))));
         let land = |p: BlockPos| site.flat && !site.razing() && !step(p) && { let d = p - from; !plan.contains_key(&(d.x, d.y, d.z)) };
         let pick = std::time::Instant::now();
+        // 地底深處的精英怪不會上來，不用避開
+        let live: Vec<BlockPos> = act::elites(bot, 96.)?.into_iter().filter(|p| (p.y - from.y).abs() <= 16).collect();
         let soil = act::count(bot, &act::dirt())?; // 要在拿地圖之前數，不然會互等鎖死
         let (beds, cobble) = (beds(), stones(bot, 0));
         let (total, able, perch) = {
@@ -1822,6 +1868,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             let fit = sticks(at, &plan, from, got);
             // 換外觀的，手上有新的那塊才拆舊的
             let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !wait.contains(p) && turn(land(*p), *need, filling) && !later.contains(p) && hope(p) && match need { Need::Clear => !stuffed, Need::Swap => !stuffed && own.contains(kind(&want(*p))), Need::Put => fit.contains(p) }).copied().collect();
+            let able = steer(able, &live, shun);
             // 被弄壞的先修，都修好或現在修不了，才做別的
             let mut left = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
             if left.is_empty() { left = stage(able.clone()); }
@@ -1833,6 +1880,7 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
             (all.len(), able, if moves < 6 && left.iter().all(|a| side(a.0) != side(me)) { Err(left) } else { match next_in(if wide { ROUND } else { 8 }, &world.chunks, &plan, from, me, &left, reach, &bad) { Ok(p) => Ok((p, left)), Err(seen) => { left.retain(|a| seen.contains(&a.0)); Err(left) } } })
         };
         if pick.elapsed().as_millis() >= 1000 { println!("        挑下一件花了 {} 毫秒，一共 {total} 件", pick.elapsed().as_millis()); }
+        if able.is_empty() && !shun.is_empty() { println!("        離精英怪遠的地方沒有能做的了，做了 {did} 件"); return Ok(total); }
         if stuffed && able.is_empty() { println!("        背包滿了，先放東西，做了 {did} 件"); return Ok(total); }
         crate::mood::topic(if site.razing() { "拆莊園" } else if able.first().is_some_and(|a| { let d = a.1 - from; !plan.contains_key(&(d.x, d.y, d.z)) }) { "整地" } else if able.first().is_some_and(|a| aside(from, a.1) != 0) { "蓋城鎮" } else { "蓋莊園" }, total);
         if begin.elapsed().as_secs() >= secs { println!("        時間到，做了 {did} 件，還剩 {total} 件"); return Ok(total); }
@@ -1898,8 +1946,8 @@ pub async fn work(bot: &Client, secs: u64) -> Try<usize> {
                 continue;
             }
             if !later.is_empty() && did > since { (since, moves) = (did, 0); later.clear(); bad.clear(); continue; }
-            // 城牆圍起來以後，外面那一側要繞到缺口才走得到
-            if !wide && roamed != Some(did) && later.iter().any(|&p| aside(from, p) != 0) { (wide, roamed) = (true, Some(did)); println!("        這一邊能做的都做了，繞到另一邊看看"); later.clear(); bad.clear(); continue; }
+            // 城牆圍起來以後，外面那一側要繞到缺口才走得到。人還沒出籬笆的話先出去，見下面
+            if !wide && roamed != Some(did) && later.iter().any(|&p| aside(from, p) != 0 && side(p) == side(me)) { (wide, roamed) = (true, Some(did)); println!("        這一邊能做的都做了，繞到另一邊看看"); later.clear(); bad.clear(); continue; }
             wide = false;
             // 剩的在大門或外圍籬笆的另一邊，就走過去；都不行的話，可能被自己蓋的東西圍住了，傳送回家再試
             if !later.is_empty() && moves < 6 {
@@ -2107,6 +2155,7 @@ mod tests {
         let mut seal = false;
         let (mut wide, mut roamed) = (false, None);
         let mut torn: HashSet<BlockPos> = HashSet::new(); // 換外觀拆掉、還沒補上的
+        let mut spot = None; // 上次在第幾座角樓
         let mut later: HashSet<BlockPos> = HashSet::new();
         let mut all = queue(|p| chunks.get_block_state(p), plan, from);
         for _ in 0..50_000 {
@@ -2150,6 +2199,9 @@ mod tests {
                 continue;
             } };
             (lost, wide) = (false, false);
+            let (far, hops) = WALKED.get();
+            let gap = perch.base - *me;
+            WALKED.set((far + ((gap.x * gap.x + gap.z * gap.z) as f64).sqrt(), hops + (turret(from, left[0].0).is_some_and(|c| spot.replace(c) != Some(c))) as i32));
             *me = perch.base;
             climbed += perch.high;
             // 墊腳的方塊真的放上去，才知道會不會擋到或被當成要清的
@@ -2820,6 +2872,54 @@ mod tests {
         println!("要用 {need:?}");
         for (p, need) in left.iter().take(30) { let d = *p - from; println!("   {need:?} {d:?} {}", wanted(&plan, from, *p)); }
         assert!(left.iter().all(|a| before.contains(&a.0)), "有換不到的");
+    }
+    /// 城牆一邊有精英怪，就去另一邊蓋；被嚇跑過的那一段這趟都不去，只是看到的話，別的做完還是會去
+    #[test]
+    fn builds_away_from_elites() {
+        let p = |x: i32, z: i32| BlockPos::new(x, 64, z);
+        let all: Vec<_> = [p(3, 3), p(92, 3), p(92, 92), p(3, 92)].map(|q| (0, q, Need::Swap)).into();
+        let left = |live: &[BlockPos], shun: &[BlockPos]| steer(all.clone(), live, shun).into_iter().map(|a| a.1).collect::<Vec<_>>();
+        assert_eq!(left(&[], &[]).len(), 4);
+        assert_eq!(left(&[], &[p(88, 90)]), [p(3, 3), p(92, 3), p(3, 92)], "剛才在東南角被嚇跑");
+        assert_eq!(left(&[p(5, 5)], &[p(88, 90)]), [p(92, 3), p(3, 92)], "西北角又看到一隻");
+        assert_eq!(left(&[p(3, 3), p(92, 3), p(92, 92), p(3, 92)], &[]).len(), 4, "每一邊都有的話照平常，靠近了再躲");
+        assert!(left(&[], &[p(3, 3), p(92, 3), p(92, 92), p(3, 92)]).is_empty(), "每一邊都嚇跑過就不去了");
+        // 整圈城牆不管在哪裡遇到，都還有一半以上的地方可以去
+        let ring: Vec<_> = estate::rim(3, 3, 90, 90).map(|(x, z)| (0, p(x, z), Need::Swap)).collect();
+        for a in ring.iter().step_by(7) { let n = steer(ring.clone(), &[], &[a.1]).len(); assert!(n * 2 > ring.len(), "{:?} 旁邊有的話只剩 {n}", a.1); }
+    }
+    /// 角樓一座補完才補下一座，不會在四個角落之間一直跑，也補得跟一起蓋一樣完整。
+    /// 真的發生過：四座照高低一起蓋，一趟 5 分鐘走了 633 格，只做了 45 件
+    #[test]
+    fn finishes_one_tower_at_a_time() {
+        let t = Taste::new(2, true);
+        let done: Vec<Part> = PARTS.into_iter().take_while(|p| *p != Part::Gate).collect();
+        let from = BlockPos::new(4, 70, 4);
+        let plan: Draft = estate::design(&t, &done).into();
+        let tries = [true, false].map(|mixed| {
+            MIXED.set(mixed);
+            WALKED.set((0., 0));
+            let (_near, chunks) = meadow();
+            // 四座都蓋到 6 格高，跟她現在一樣
+            for (&(x, y, z), w) in plan.iter() { let p = from + BlockPos::new(x, y, z); if (y < 6 || turret(from, p).is_none()) && let Some(s) = estate::state(w) { chunks.set_block_state(p, s); } }
+            let all = queue(|p| chunks.get_block_state(p), &plan, from);
+            let gone = all.iter().filter(|a| a.2 == Need::Put).count();
+            assert!(gone > 1500, "只缺 {gone} 塊");
+            if !mixed {
+                let order: Vec<_> = all.iter().filter(|a| a.2 == Need::Put && a.0 >= TOWN).filter_map(|a| turret(from, a.1)).collect();
+                assert!(order.is_sorted(), "一座一座來");
+                assert!(stage(all.clone()).iter().map(|a| turret(from, a.0)).collect::<HashSet<_>>().len() == 1);
+            }
+            let mut me = from + BlockPos::new(48, 0, 60);
+            let (did, _, left) = erect(&chunks, &plan, from, &mut me);
+            let (far, turns) = WALKED.get();
+            println!("{}：缺 {gone} 塊，做了 {did} 件，走 {far:.0} 格，換 {turns} 次角落，剩 {} 件", if mixed { "一起蓋" } else { "一座一座" }, left.len());
+            (far, turns, left.len())
+        });
+        MIXED.set(false);
+        let [old, new] = tries;
+        assert!(new.2 <= old.2, "一座一座蓋反而多剩 {} 件", new.2 as i32 - old.2 as i32);
+        assert!(new.1 * 2 < old.1 && new.0 * 1.5 < old.0, "沒有少走多少");
     }
     /// 照她現在真的蓋到的樣子換：UNDONE=runs/undone.txt cargo test swaps_what_stands。還沒蓋的先拿掉，再看蓋不蓋得完、換不換得完
     #[test]

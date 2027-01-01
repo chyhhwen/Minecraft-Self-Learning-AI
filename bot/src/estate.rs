@@ -144,6 +144,8 @@ pub fn wish_from(t: &Taste, done: &[Part], life: Life, ok: impl Fn(Part) -> bool
     PARTS.into_iter().filter(|p| !done.contains(p) && p.era() == era && p.needs().iter().all(|n| done.contains(n)) && ok(*p)).max_by_key(|&p| score(p).0).map(|p| (p, score(p).1))
 }
 
+/// 四座角樓的中間，照繞城牆的順序
+pub const CORNERS: [(i32, i32); 4] = [(6, 6), (89, 6), (89, 89), (6, 89)];
 /// 外觀換到哪一步：0 原本的深色石牆，1 城牆、角樓和以後的城堡用淺色石磚，2 整個中世紀小鎮，房子和紅屋頂也換。
 /// 使用者 2027-01-01 看過預覽圖，同意先換 1。改成 2 要先問，紅磚要買
 pub const LOOK: u8 = 1;
@@ -179,7 +181,7 @@ pub fn plan(t: &Taste, done: &[Part], look: u8) -> Build {
     if has(Yard) { yard(t, b); }
     for (p, side) in [(WallNorth, 0), (WallEast, 1), (WallSouth, 2), (WallWest, 3)] { if has(p) { stone(b, light, 99, SLATE, |b| wall(b, side)); } }
     // 紅的和灰的塔對角放，從哪邊看都有兩種
-    if has(Towers) { for (x, z) in [(6, 6), (89, 6), (6, 89), (89, 89)] { stone(b, light, 13, if !town || (x < AXIS) == (z < AXIS) { SLATE } else { RED }, |b| tower(b, (x, z), 4, 13, "cobblestone", if z < AXIS { (0, 1) } else { ((AXIS - x).signum(), 0) })); } }
+    if has(Towers) { for (x, z) in CORNERS { stone(b, light, 13, if !town || (x < AXIS) == (z < AXIS) { SLATE } else { RED }, |b| tower(b, (x, z), 4, 13, "cobblestone", if z < AXIS { (0, 1) } else { ((AXIS - x).signum(), 0) })); } }
     if has(Gate) { stone(b, light, 99, SLATE, gate); }
     if has(Palace) { stone(b, light, 14, SLATE, |b| palace(t, b)); }
     // 尖塔站在宮殿外面。嵌在四個角的話，要拆進蓋好的宮殿裡，裡面隔著樓板搆不到
