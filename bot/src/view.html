@@ -169,7 +169,8 @@ gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 let used = 0, fresh = false; // fresh：有新材質，還沒做遠處用的小圖
 function store(paint) {
-  pen.clearRect(0, 0, 32, 32); paint(pen);
+  // 箱子的圖要翻過來畫，用完要翻回去。真的發生過：畫過箱子以後才載入的圖全部上下顛倒，火把和作物都倒著長
+  pen.save(); pen.clearRect(0, 0, 32, 32); paint(pen); pen.restore();
   const d = pen.getImageData(0, 0, 32, 32).data, sum = [0, 0, 0]; let alpha = 0, n = 0;
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] < 255) alpha = Math.max(alpha, d[i + 3] ? 2 : 1);
