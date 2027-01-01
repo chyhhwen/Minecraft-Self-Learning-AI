@@ -331,15 +331,21 @@ pub async fn plug(bot: &Client, path: &[Move]) -> Try {
 }
 
 /// 附近哪裡可以往下挖：露天的天然地面，底下 LEG 格都是乾的石頭和土，離蓋的東西 3 格以上。near 是要在哪裡附近，ok 是還要符合什麼
-pub fn hole(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, near: BlockPos, wide: i32, ok: impl Fn(BlockPos) -> bool) -> Option<BlockPos> {
+#[cfg(test)]
+pub fn hole(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, near: BlockPos, wide: i32, ok: impl Fn(BlockPos) -> bool) -> Option<BlockPos> { holes(at, near, wide, ok, 1).first().copied() }
+/// 同上，從近的開始最多 most 個，互相離 6 格以上
+pub fn holes(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, near: BlockPos, wide: i32, ok: impl Fn(BlockPos) -> bool, most: usize) -> Vec<BlockPos> {
     let made = see::buildings(at, near, wide, &[]);
     let clear = |p: BlockPos| at(p).is_some_and(|s| see::solid(s).is_none());
     let mut all: Vec<BlockPos> = (-wide..=wide).flat_map(|x| (-wide..=wide).map(move |z| (x, z))).filter_map(|(x, z)| (-6..=6).rev().map(|y| near + BlockPos::new(x, y, z)).find(|&p| clear(p) && !clear(p.down(1)))).collect();
     all.sort_by_key(|p| (p.distance_squared_to(near), p.x, p.z));
-    all.into_iter().filter(|&p| ok(p)).find(|&p| {
-        clear(p.up(1)) && clear(p.up(2)) && see::buried(at, p).is_none() && !made.iter().any(|&m| nether::apart(m, p) <= 3 && (m.y - p.y).abs() <= 6)
-            && (1..=LEG).all(|n| at(p.down(n)).and_then(see::solid).is_some_and(|b| matches!(b, Block::Dirt | Block::Stone)) && go::clear(at, &[p.down(n)], |_| false).is_some())
-    })
+    let mut good: Vec<BlockPos> = vec![];
+    for p in all {
+        if good.len() >= most { break; }
+        if good.iter().all(|&q| nether::apart(p, q) >= 6) && ok(p) && clear(p.up(1)) && clear(p.up(2)) && see::buried(at, p).is_none() && !made.iter().any(|&m| nether::apart(m, p) <= 3 && (m.y - p.y).abs() <= 6)
+            && (1..=LEG).all(|n| at(p.down(n)).and_then(see::solid).is_some_and(|b| matches!(b, Block::Dirt | Block::Stone)) && go::clear(at, &[p.down(n)], |_| false).is_some()) { good.push(p); }
+    }
+    good
 }
 /// 從腳下往下挖，頭低過地面以後就把洞口補起來，補 LIDS 層
 pub async fn enter(bot: &Client) -> Try {

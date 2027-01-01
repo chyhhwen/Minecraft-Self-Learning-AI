@@ -394,26 +394,27 @@ impl Miner {
     }
 }
 /// 站在 me，附近哪裡可以往下挖。在自己的領地附近的話，就挖在領地裡，也不挖在要蓋東西的地方。
-/// 真的發生過：帝國蓋大以後，大門 24 格內沒有空地了，挖石頭和狩獵都下不去，所以找不到就再找遠一點
-fn spot(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, land: Option<&build::Land>, fence: &Fence) -> Option<BlockPos> {
+/// 真的發生過：帝國蓋大以後，大門 24 格內沒有空地了，挖石頭和狩獵都下不去，所以找不到就再找遠一點。
+/// 城牆圍起來以後，直線最近的在北城牆外面，走不過去，石頭一塊也沒挖，所以挑走過去最近的
+fn spot(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, land: Option<&build::Land>, fence: &Fence, doors: &[Vec<BlockPos>]) -> Option<BlockPos> {
     let mine = land.filter(|l| l.holds(me));
     [24, 48].into_iter().find_map(|wide| {
         let built = others(at, me, wide, fence);
-        let near = |inside: bool| dig::hole(at, me, wide, |p| !fence.out(p) && !see::close(p, &built) && if inside { mine.is_none_or(|l| l.free(p)) } else { land.is_none_or(|l| !l.taken(p)) });
+        let near = |inside: bool| {
+            let all = dig::holes(at, me, wide, |p| !fence.out(p) && !see::close(p, &built) && if inside { mine.is_none_or(|l| l.free(p)) } else { land.is_none_or(|l| !l.taken(p)) }, 24);
+            if all.is_empty() { return None; }
+            doors.iter().find_map(|d| go::tour(at, fence, d, me, me, |p| all.contains(&p))).map(|path| path.last().map_or(me, |m| m.to))
+        };
         near(true).or_else(|| near(false))
     })
 }
 /// 在附近找個地方，挖進地底，把洞口封好
 pub async fn down(bot: &Client, fence: &Fence) -> Try {
     let me = see::block_at(bot.position()?);
-    let land = build::land();
-    let top = {
-        let world = bot.world()?;
-        let world = world.read();
-        spot(|p| world.get_block_state(p), me, land.as_ref(), fence)
-    }.ok_or("附近沒有地方可以往下挖")?;
+    let (land, chunks) = (build::land(), bot.world()?.read().chunks.clone());
+    let top = spot(|p| chunks.get_block_state(p), me, land.as_ref(), fence, &go::ways()).ok_or("附近走得到的地方都不能往下挖")?;
     println!("        從 {} {} {} 往下挖", top.x, top.y, top.z);
-    for _ in 0..30 { if see::block_at(bot.position()?) == top { break; } calm(bot)?; go::hop(bot, fence, top, 8).await?; }
+    for _ in 0..30 { if see::block_at(bot.position()?) == top { break; } calm(bot)?; if !go::hop_wide(bot, fence, top, 8, 0).await? { go::hop(bot, fence, top, 8).await?; } }
     act::halt(bot, top).await?;
     dig::enter(bot).await
 }
@@ -909,6 +910,20 @@ mod tests {
         assert!(keep(&mut all, BlockPos::new(9, 69, 8), 20) && !keep(&mut all, BlockPos::new(6, 69, 6), 30) && keep(&mut all, BlockPos::new(60, 69, 6), 5));
         assert_eq!(all[0].1, 30);
     }
+    /// 牆外面直線比較近，可是走不過去：挑牆裡面走得到的。牆有缺口就可以出去
+    #[test]
+    fn digs_where_she_can_walk() {
+        let world = |gap: bool| move |p: BlockPos| Some(if p.y < 60 { Stone } else if p.y < 64 { Dirt }
+            else if p.y < 71 && p.z == -10 && !(gap && p.x == 3) { StoneBricks }
+            else if p.y == 64 && p.z == -9 && p.x == 3 { Air }
+            else if p.y == 64 && p.z > -10 && p.x.abs() <= 20 && p.z <= 20 && (p.x + p.z).rem_euclid(5) == 0 && p.x.abs() > 2 { OakPlanks } else { Air }.into());
+        let me = BlockPos::new(0, 64, 0);
+        let near = dig::hole(world(false), me, 24, |_| true).unwrap();
+        assert!(near.z < -10, "直線最近的在牆外 {near:?}");
+        let inside = spot(world(false), me, None, &Fence::default(), &[vec![]]).expect("牆裡面也有地方");
+        assert!(inside.z > -10, "{inside:?}");
+        assert!(spot(world(true), me, None, &Fence::default(), &[vec![]]).unwrap().z < -10, "有缺口就走得出去");
+    }
     /// NOW 是從伺服器抓下來的方塊，ME 是人站的地方：家門口找不找得到地方往下挖
     #[test]
     fn digs_down_from_home() {
@@ -936,8 +951,11 @@ mod tests {
             println!("{wide} 格內：都不管 {:?}，不管別人的 {:?}，不管要蓋的 {:?}，照規則 {:?}", dig::hole(at, me, wide, |_| true), dig::hole(at, me, wide, |p| !land.taken(p)), dig::hole(at, me, wide, |p| !see::close(p, &built)), dig::hole(at, me, wide, |p| !see::close(p, &built) && !land.taken(p)));
         }
         let begin = std::time::Instant::now();
-        let top = spot(at, me, Some(&land), &fence).expect("找不到地方往下挖");
+        let top = spot(at, me, Some(&land), &fence, &go::ways()).expect("找不到地方往下挖");
         println!("挖在 {top:?}，找了 {} 毫秒", begin.elapsed().as_millis());
+        // 以前挑直線最近的，走不走得到都不管
+        let old = [24, 48].into_iter().find_map(|wide| { let built = others(at, me, wide, &fence); [true, false].into_iter().find_map(|inside| dig::hole(at, me, wide, |p| !fence.out(p) && !see::close(p, &built) && if inside { !land.holds(me) || land.free(p) } else { !land.taken(p) })) });
+        for (who, p) in [("以前", old), ("現在", Some(top))] { if let Some(p) = p { println!("{who} {p:?}：{:?} 步", go::ways().iter().find_map(|d| go::tour(at, &fence, d, me, p, |q| q == p)).map(|a| a.len())); } }
         assert!(!built.iter().any(|&p| land.holds(p)) && !land.taken(top));
     }
 }

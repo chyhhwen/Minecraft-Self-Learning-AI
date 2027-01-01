@@ -34,7 +34,15 @@ pub async fn go(bot: Client, state: State, to: BlockPos, really: bool) {
     bot.disconnect();
 }
 
+/// 人離家很遠，要去的地方卻在家裡：不是自己走出來的，傳送回去，不要用走的
+fn strayed(me: BlockPos, to: BlockPos, home: BlockPos) -> bool { crate::nether::apart(me, home) > 72 && crate::nether::apart(to, home) <= 64 }
+
 pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // 真的發生過：在家整理箱子，伺服器重開前把她送到 180 格外的重生點，她一路走回箱子前面，在城牆外被四隻精英怪打死
+    if really && let Some(home) = crate::build::door() && strayed(see::block_at(bot.position()?), to, home) {
+        println!("        忽然離家很遠，傳送回去");
+        if !retreat(bot).await? { return Err("離家太遠又傳不回去，先不走".into()); }
+    }
     if really { rise(bot).await?; } // 泡在水裡會一直扣血，不能等
     bot.wait_ticks(40).await; // 等四周載入
     if really && let Err(e) = crate::wings::hop(bot, to).await { println!("        飛到一半：{e}"); }
@@ -68,7 +76,7 @@ pub async fn travel(bot: &Client, to: BlockPos, really: bool) -> Result<(), Box<
 }
 
 /// 只是路過的時候要認哪些門：先只認籬笆的，不然半路會走進小屋又出來。都沒有路，可能人就在小屋裡，才連小屋的也開
-fn ways() -> [Vec<BlockPos>; 2] { [crate::build::posterns(), crate::build::wickets()] }
+pub fn ways() -> [Vec<BlockPos>; 2] { [crate::build::posterns(), crate::build::wickets()] }
 /// 八個方向都沒有路
 pub const BOXED: &str = "四面都走不出去";
 /// 走到一半看到怪物，馬上要處理，不用等
@@ -621,6 +629,14 @@ mod tests {
         assert!((130..=140).contains(&path.len()) && path.iter().any(|m| m.to.z == 21), "走 {} 步", path.len());
         assert_eq!(rest(&path, path[9].to).map(<[Move]>::len), Some(path.len() - 10));
         assert!(rest(&path, me).is_none() && rest(&path, to).is_none() && rest(&path, at(5, 5, 5)).is_none());
+    }
+    /// 在家做事的時候被伺服器送走，不用走的回去；本來就在家附近，或真的要去遠的地方，照走
+    #[test]
+    fn warps_home_when_thrown_far_away() {
+        let home = at(-294, 64, -42);
+        assert!(strayed(at(-112, 70, -32), at(-297, 64, -46), home));
+        assert!(!strayed(at(-294, 64, -20), at(-297, 64, -46), home) && !strayed(at(-342, 64, -80), at(-297, 64, -46), home));
+        assert!(!strayed(at(-112, 70, -32), at(300, 70, 40), home) && !strayed(at(-294, 64, -36), at(-112, 70, -32), home));
     }
     #[test]
     fn a_long_way_goes_in_legs() {

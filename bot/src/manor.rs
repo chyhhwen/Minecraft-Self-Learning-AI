@@ -37,6 +37,9 @@ pub async fn settle(bot: &Client) -> Try {
     if !build::indoors(see::block_at(bot.position()?)) && !crate::home::warp(bot).await? { return Err("換完箱子回不了家".into()); }
     if let Err(e) = bale(bot).await { println!("        小麥沒壓好：{e}"); }
     if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
+    // 背包滿著回來，箱子裡多的拿不出來賣。真的發生過：箱子裡有 384 個麵包，只賣掉身上的 79 個。放好了再賣一次
+    if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
+    if let Err(e) = crate::coin::reap(bot).await { println!("        農作物沒賣成：{e}"); }
     if let Err(e) = litter(bot).await { println!("        落葉沒丟掉：{e}"); }
     // 背包空出來了才拿得到
     if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
@@ -285,7 +288,7 @@ pub async fn kit(bot: &Client) -> Try {
 /// 填洞的時候，箱子裡留幾個鵝卵石蓋房子和做石鎬
 const KEPT: i32 = 256;
 /// 身上加箱子裡有這麼多麵包就不再做
-const LOAVES: i32 = 192;
+pub const LOAVES: i32 = 192;
 /// 小麥留幾個不壓，做麵包和餵動物用
 const GRAIN: i32 = 256;
 /// 身上有 bag 個小麥、箱子裡有 kept 個、空 room 格：這一輪從箱子拿幾個、壓成幾個乾草塊

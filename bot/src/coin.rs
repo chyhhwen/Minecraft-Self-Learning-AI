@@ -21,12 +21,17 @@ const FARM: &str = "農場品商店";
 /// 多出來的：在哪一館賣、連箱子裡的留幾個、一批最多賣幾個。安山岩留一些給蓋房子和填洞。小麥做麵包和餵動物，乾草塊蓋房子只要十幾塊。
 /// 乾草塊一塊抵九個小麥，一批少賣一點，價錢才不會一下跌太多
 /// 魚全部賣；肉留一些自己吃；胡蘿蔔和馬鈴薯留著種
-const CROPS: [(ItemKind, &str, i32, i32); 14] = [
+/// 麵包留的跟 manor 做到的一樣多。磨製花崗岩和粗銅方塊是合成來賣的，見 refine
+const CROPS: [(ItemKind, &str, i32, i32); 17] = [
     (ItemKind::Wheat, FARM, 256, 64), (ItemKind::HayBlock, FARM, 64, 16), (ItemKind::Andesite, SHOP, 192, 64),
     (ItemKind::Cod, FARM, 0, 16), (ItemKind::Salmon, FARM, 0, 16), (ItemKind::Pufferfish, FARM, 0, 8), (ItemKind::TropicalFish, FARM, 0, 8),
     (ItemKind::Beef, FARM, 16, 8), (ItemKind::Porkchop, FARM, 16, 8), (ItemKind::Mutton, FARM, 16, 8), (ItemKind::Chicken, FARM, 16, 8), (ItemKind::CookedBeef, FARM, 32, 16),
     (ItemKind::Carrot, FARM, 64, 32), (ItemKind::Potato, FARM, 96, 32),
+    (ItemKind::Bread, FARM, crate::manor::LOAVES, 32), (ItemKind::PolishedGranite, SHOP, 0, 16), (ItemKind::RawCopperBlock, SHOP, 0, 8),
 ];
+/// 合成一次再賣比較值錢的：原料、做成什麼、幾個原料、做出幾個。
+/// 花崗岩一個 18.7，磨製的 52.7；粗銅商店不收，九個壓成一塊就收
+const REFINE: [(ItemKind, ItemKind, i32, i32); 2] = [(ItemKind::Granite, ItemKind::PolishedGranite, 4, 4), (ItemKind::RawCopper, ItemKind::RawCopperBlock, 9, 1)];
 /// 不急著用錢的時候，比平常低這麼多成就先不賣
 const CALM: f64 = -20.;
 /// 看過價錢太低或沒賣成，隔這麼久才再去看
@@ -261,10 +266,35 @@ fn lot(n: i32, want: i32, cap: i32) -> i32 {
     let want = want.clamp(1, cap).min(n);
     [64, 32, 16, 8, 4, 2, 1].into_iter().find(|&k| k <= want).unwrap_or(1)
 }
+/// 兩小時內看過的標價：多少金幣、比平常高幾成
+fn seen(prices: &str, name: &str, now: u64) -> Option<(f64, f64)> {
+    let w: Vec<&str> = prices.lines().map(|l| l.split(' ').collect()).find(|w: &Vec<&str>| w.len() == 4 && w[0] == name)?;
+    if now > w[3].parse::<u64>().ok()? + 7200 { return None; }
+    Some((w[1].parse().ok()?, w[2].parse().ok()?))
+}
+/// 值不值得先合成：成品現在沒有跌太多，而且比直接賣原料多。合成了就變不回來，沒看過價錢就先不做
+fn worth(prices: &str, (raw, made, n, out): (&str, &str, i32, i32), now: u64) -> bool {
+    seen(prices, made, now).is_some_and(|(gold, more)| more > CALM && gold * out as f64 > seen(prices, raw, now).map_or(0., |a| a.0) * n as f64)
+}
+/// 站在家裡：合成了再賣比較值錢的，先合成好
+async fn refine(bot: &Client) -> Try {
+    let prices = std::fs::read_to_string(PRICES).unwrap_or_default();
+    for (raw, made, n, out) in REFINE {
+        let (from, to) = (boxes::name(raw), boxes::name(made));
+        let all = |k: ItemKind| azalea::Result::Ok(act::count(bot, &vec![k].into())? + boxes::holds(&boxes::name(k)));
+        // 身上留兩格空的，不夠裝就下次再做
+        let times = (all(raw)?.min((act::room(bot)? as i32 - 2).max(0) * 64 + act::count(bot, &vec![raw].into())?)) / n;
+        let more = CROPS.iter().find(|c| c.0 == made).map_or(1, |c| c.3);
+        if times * out + all(made)? < more || times == 0 || !worth(&prices, (&from, &to, n, out), unix()) { continue; }
+        crate::manor::craft(bot, &[(to, all(made)? + times * out)].into()).await?;
+    }
+    Ok(())
+}
 /// 站在家裡：把箱子和身上能賣的石頭賣掉。每批都重新看價錢，貴的先賣，跌太多就停。買地缺錢的話賣到夠，價錢低一點也賣；
 /// 不缺的話湊滿一批才賣，當成存錢
 pub async fn sell(bot: &Client) -> Try {
     if !saving() { return Ok(()); }
+    if let Err(e) = refine(bot).await { println!("        沒合成好：{e}"); }
     let urgent = short().is_some();
     if !urgent {
         if STONE.lock().unwrap().is_some_and(|t| t.elapsed() < AGAIN) { return Ok(()); }
@@ -315,7 +345,7 @@ async fn crop(bot: &Client, n: usize) -> Try {
     if left > stop { SEEN.lock().unwrap()[n] = Some(std::time::Instant::now()); }
     if left < had {
         println!("        {name} 賣了 {} 個，金幣 {begin:.2?} → {:.2?}", had - left, have());
-        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", ItemKind::Andesite => "安山岩", ItemKind::Cod => "鱈魚", ItemKind::Salmon => "鮭魚", ItemKind::Pufferfish => "河豚", ItemKind::TropicalFish => "熱帶魚", ItemKind::Beef => "牛肉", ItemKind::Porkchop => "豬肉", ItemKind::Mutton => "羊肉", ItemKind::Chicken => "雞肉", ItemKind::Carrot => "胡蘿蔔", ItemKind::Potato => "馬鈴薯", _ => "熟牛肉" }, had - left));
+        crate::trace::mark(&format!("賣掉多的{} {} 個", match what { ItemKind::Wheat => "小麥", ItemKind::HayBlock => "乾草塊", ItemKind::Andesite => "安山岩", ItemKind::Cod => "鱈魚", ItemKind::Salmon => "鮭魚", ItemKind::Pufferfish => "河豚", ItemKind::TropicalFish => "熱帶魚", ItemKind::Beef => "牛肉", ItemKind::Porkchop => "豬肉", ItemKind::Mutton => "羊肉", ItemKind::Chicken => "雞肉", ItemKind::Carrot => "胡蘿蔔", ItemKind::Potato => "馬鈴薯", ItemKind::Bread => "麵包", ItemKind::PolishedGranite => "磨製花崗岩", ItemKind::RawCopperBlock => "粗銅方塊", _ => "熟牛肉" }, had - left));
     }
     did
 }
@@ -387,6 +417,22 @@ mod tests {
         assert_eq!((best(&[(g, 5, (14., -30.))], LOW), best(&[(g, 5, (14., -30.))], CALM)), (Some(g), None), "不急的時候等價錢回來");
         assert_eq!((lot(50, 56, LOT), lot(50, 2, LOT), lot(5, 56, LOT), lot(1, 1, LOT), lot(300, 200, 64)), (16, 2, 4, 1, 64));
         assert_eq!((extra(256, 256, 64), extra(310, 256, 64), extra(320, 256, 64), extra(1367, 256, 64), extra(79, 64, 16), extra(756, 64, 16)), (0, 0, 64, 1111, 0, 692), "該留的留著，多出一批才賣");
+    }
+    /// 花崗岩先磨過再賣；成品跌太多、太久沒看價錢、或原料比較值錢就不合成。粗銅商店不收，壓成方塊才賣
+    #[test]
+    fn refines_what_sells_better() {
+        let (g, c) = (("granite", "polished_granite", 4, 4), ("raw_copper", "raw_copper_block", 9, 1));
+        let now = "granite 18.71 34.15 1000\npolished_granite 52.68 87.63 1000\nraw_copper_block 48.49 -23.88 1000\n";
+        assert_eq!((worth(now, g, 1500), worth(now, c, 1500), worth(now, g, 9000), worth("", g, 1500)), (true, false, false, false));
+        assert!(worth("raw_copper_block 60.1 -5 1000\n", c, 1500), "價格回來就壓");
+        assert!(!worth("granite 18.71 34.15 1000\npolished_granite 15 -10 1000\n", g, 1500), "直接賣比較好");
+        // 做得出來，也都有地方賣
+        for (raw, made, n, out) in REFINE {
+            let plan = crate::stock::plan(&[(boxes::name(made), out * 3)].into(), &[(boxes::name(raw), n * 3)].into());
+            assert!(plan.lack.is_empty() && plan.make.iter().map(|a| (a.0.to_string(), a.1)).collect::<Vec<_>>() == [(boxes::name(made), out * 3)], "{made:?}：{plan:?}");
+            assert!(CROPS.iter().any(|c| c.0 == made && c.1 == SHOP), "{made:?}");
+        }
+        assert_eq!(extra(525, CROPS[14].2, CROPS[14].3), 333, "麵包留 192 個");
     }
     /// 神話套裝四件一共 180,400，買過的不再算；標價讀得懂
     #[test]
