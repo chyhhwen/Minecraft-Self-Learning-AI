@@ -97,6 +97,13 @@ pub fn with(a: &Pile, b: &Pile) -> Pile {
 }
 
 fn recipe(what: &str) -> Option<&'static Recipe> { RECIPES.iter().find(|r| r.0 == what) }
+/// 深板岩圓石也做得出石鎬。真的發生過：鵝卵石用光，箱子裡有 826 個深板岩圓石，還是做不出石鎬，就一直不去挖石頭
+const DEEP: Recipe = ("stone_pickaxe", 1, "CCC/ S / S ", &[('C', "cobbled_deepslate"), ('S', "stick")]);
+/// 做 times 次要照哪個配方：平常用第一個，鵝卵石不夠、深板岩圓石夠才換
+fn suited(r: &'static Recipe, times: i32, have: &Pile) -> &'static Recipe {
+    let enough = |r: &Recipe| have.get(r.3[0].1).copied().unwrap_or(0) >= 3 * times;
+    if r.0 == DEEP.0 && !enough(r) && enough(&DEEP) { &DEEP } else { r }
+}
 /// 不用先有一個自己就做得出來的
 fn fresh(what: &str) -> Option<&'static Recipe> { recipe(what).filter(|r| r.3.iter().all(|a| a.1 != what)) }
 /// 會不會做
@@ -118,6 +125,7 @@ fn get(stock: &mut Pile, what: &str, n: i32, out: &mut (Pile, Pile, Pile)) {
     if n == 0 { return; }
     let Some(r) = fresh(what) else { *out.2.entry(what.into()).or_default() += n; return };
     let times = (n + r.1 - 1) / r.1;
+    let r = suited(r, times, stock);
     for (k, m) in uses(r) { get(stock, k, m * times, out); }
     *out.1.entry(what.into()).or_default() += times * r.1;
     *stock.entry(what.into()).or_default() += times * r.1 - n;
@@ -160,7 +168,7 @@ pub async fn make(bot: &Client, what: &str, n: i32) -> Try {
     let (want, mut miss) = (of()? + n, 0);
     while of()? < want {
         let times = ((want - of()? + r.1 - 1) / r.1).min(BULK);
-        let Err(e) = batch(bot, r, k, times).await else { miss = 0; continue };
+        let Err(e) = batch(bot, suited(r, times, &bag(bot)?), k, times).await else { miss = 0; continue };
         // 伺服器慢的時候會沒拿到，最多連續試 4 次
         miss += 1;
         if miss >= 4 || e.to_string() == SHORT { return Err(e); }
@@ -247,7 +255,7 @@ mod tests {
     #[test]
     fn recipes_match_the_game() {
         use azalea::registry::holder::{default::{VANILLA_REGISTRY_CONTENTS, VANILLA_TAGS}, recipe::RecipeData};
-        for r in &RECIPES {
+        for r in RECIPES.iter().chain([&DEEP]) {
             let is = |a: &azalea::registry::holder::recipe::Ingredient, k: &str| a.allowed.contains(k.parse::<ItemKind>().unwrap(), &VANILLA_TAGS);
             let name = format!("{:?}", r.0.parse::<ItemKind>().unwrap());
             let gives = |t: &dyn std::fmt::Debug| { let t = format!("{t:?}"); t.contains(&format!(": {name},")) || t.contains(&format!("({name})")) };
@@ -262,6 +270,15 @@ mod tests {
             });
             assert!(ok, "{} 跟遊戲的配方不一樣：{:?}", r.0, VANILLA_REGISTRY_CONTENTS.recipe.map.values().filter(|d| format!("{d:?}").contains(&name)).take(3).collect::<Vec<_>>());
         }
+    }
+    /// 鵝卵石用光了就拿深板岩圓石做石鎬；鵝卵石夠就照舊，兩種都不夠就說缺鵝卵石
+    #[test]
+    fn makes_pickaxes_from_deepslate() {
+        let want = pile(&[("stone_pickaxe", 2)]);
+        let of = |all: &[(&str, i32)]| { let p = plan(&want, &pile(all)); (p.take, p.lack) };
+        assert_eq!(of(&[("cobbled_deepslate", 826), ("cobblestone", 5), ("stick", 19)]), (pile(&[("cobbled_deepslate", 6), ("stick", 4)]), pile(&[])));
+        assert_eq!(of(&[("cobbled_deepslate", 826), ("cobblestone", 6), ("stick", 19)]), (pile(&[("cobblestone", 6), ("stick", 4)]), pile(&[])));
+        assert_eq!(of(&[("cobbled_deepslate", 5), ("stick", 19)]).1, pile(&[("cobblestone", 6)]));
     }
     #[test]
     fn plans_the_steps() {

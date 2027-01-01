@@ -216,7 +216,7 @@ fn makes(cobble: i32, stick: i32, table: bool) -> i32 { if table { (cobble / 3).
 /// 身上的材料路上還能做幾把石鎬
 pub fn spare(bot: &Client) -> azalea::Result<i32> {
     let of = |k: ItemKind| act::count(bot, &vec![k].into());
-    Ok(makes(of(ItemKind::Cobblestone)?, of(ItemKind::Stick)?, of(ItemKind::CraftingTable)? > 0))
+    Ok(makes(of(ItemKind::Cobblestone)?.max(of(ItemKind::CobbledDeepslate)?), of(ItemKind::Stick)?, of(ItemKind::CraftingTable)? > 0))
 }
 /// 家裡和身上的材料不夠出遠門，還要去挖、去砍幾個
 pub fn short(have: &crate::stock::Pile) -> Vec<(&'static str, i32)> {
