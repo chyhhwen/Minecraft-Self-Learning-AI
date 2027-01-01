@@ -242,20 +242,37 @@ fn foreign(have: BlockState, want: &str, ours: &HashSet<String>) -> bool {
 }
 /// 換外觀的排在同一邊缺的都補完以後，繞著城牆一段一段換。拆掉一塊，那格就變成缺的，會先補好才拆下一塊。
 /// 照高低排的話，會把整圈的牆腳先拆光，怪物就走進來了
-const SWAP: i32 = 6_000;
+const SWAP: i32 = 7_000;
 /// 角樓一座補完再補下一座，每座往後排這麼多。一座裡面最後面的是 1000，要比它大。
 /// 真的發生過：四座照高低一起蓋，5 分鐘換了 6 次角落，走了 176 秒，只做 75 秒的事
 const TOWER: i32 = 1_100;
-const _: () = assert!(4 * TOWER + 1_000 < SWAP && SWAP + 64 < TOWN / 2);
+const _: () = assert!(5 * TOWER + 1_000 < SWAP && SWAP + 64 < TOWN / 2);
 /// 這一格在第幾座角樓，屋簷也算
 fn turret(from: BlockPos, p: BlockPos) -> Option<usize> { let d = p - from; estate::CORNERS.iter().position(|c| (d.x - c.0).abs().max((d.z - c.1).abs()) <= 5) }
 #[cfg(test)]
-thread_local! { /** 測試用：四座照高低一起蓋，拿來比 */ static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; /** 測試用：補缺的走了幾格、換了幾次角落 */ static WALKED: std::cell::Cell<(f64, i32)> = const { std::cell::Cell::new((0., 0)) }; }
-/// 這一件真正排第幾：莊園的最先，角樓一座一座來。要挖掉的和填地的（負的）不分角落，全部先做
+thread_local! { /** 測試用：四座照高低一起蓋，拿來比 */ static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; /** 測試用：補缺的走了幾格、換了幾次角落，做滿一趟的量時走了幾格 */ static WALKED: std::cell::Cell<(f64, i32, f64)> = const { std::cell::Cell::new((0., 0, 0.)) }; }
+/// 測試用：一趟差不多做幾件
+#[cfg(test)]
+const TRIP: i32 = 150;
+/// 這一件真正排第幾：莊園的最先，角樓一座一座來，城牆上的火把和鎮上的門等角樓都好了再說。
+/// 要挖掉的和填地的（負的）不分角落，全部先做。
+/// 真的發生過：火把排到角樓前面，5 分鐘繞著城放了 4 支，一塊磚都沒砌
 fn slot(from: BlockPos, (rank, p, need): (i32, BlockPos, Need)) -> i32 {
     #[cfg(test)]
     if MIXED.get() { return rank + aside(from, p); }
-    rank + aside(from, p) + if need != Need::Swap && rank >= 0 { turret(from, p).map_or(0, |n| (n as i32 + 1) * TOWER) } else { 0 }
+    if need == Need::Swap || rank < 0 || aside(from, p) == 0 { return rank + aside(from, p); }
+    rank + TOWN + turret(from, p).map_or(if rank >= 850 { 5 } else { 0 }, |n| n as i32 + 1) * TOWER
+}
+/// 這次要去做哪幾件：被弄壞的先修，再來是同一個階段的。正在補第 post 座角樓的話，就留在那裡補完。
+/// 真的發生過：精英怪走來走去，要避開的地方一直變，她就跟著在四個角落之間跑
+fn aims(able: &[(i32, BlockPos, Need)], broken: &HashSet<BlockPos>, from: BlockPos, post: Option<usize>) -> Vec<(BlockPos, Need)> {
+    let fix = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
+    if !fix.is_empty() { return fix; }
+    if post.is_some() && able.first().is_some_and(|a| (TOWN..TOWN + SWAP).contains(&a.0)) {
+        let stay = stage(able.iter().filter(|a| a.0 >= TOWN && a.2 != Need::Swap && turret(from, a.1) == post).copied().collect());
+        if !stay.is_empty() { return stay; }
+    }
+    stage(able.to_vec())
 }
 fn turnout((x, z): (i32, i32)) -> i32 { let c = estate::LAND as f32 / 2.; (((z as f32 - c).atan2(x as f32 - c) / std::f32::consts::TAU + 0.5) * 64.) as i32 }
 /// 地面那層上面壓著牆或土坡，看不到也碰不到
@@ -550,7 +567,7 @@ const LOAD: i32 = 192;
 fn nearest(plan: &Draft, from: BlockPos, me: BlockPos, left: &mut [(BlockPos, Need)]) {
     // 挖土坡從近的一小塊開始，一塊裡面從上往下。真的發生過：照整個帝國的高低排，東西兩頭一直跑
     if left.iter().all(|(p, need)| { let d = *p - from; *need == Need::Clear && !plan.contains_key(&(d.x, d.y, d.z)) }) && !plan.ponds.is_empty() { left.sort_by_key(|(p, _)| ((p.x - me.x).abs().max((p.z - me.z).abs()) / 6, -p.y, (*p - me).length_squared())); }
-    if left.iter().all(|(p, _)| ["oak_fence", "oak_fence_gate", "dirt"].contains(&kind(wanted(plan, from, *p)))) { left.sort_by_key(|(p, _)| (*p - me).length_squared()); }
+    if left.iter().all(|(p, _)| ["oak_fence", "oak_fence_gate", "dirt", "torch"].contains(&kind(wanted(plan, from, *p)))) { left.sort_by_key(|(p, _)| (*p - me).length_squared()); }
 }
 /// 這件事從這裡做得到的話，要看哪一點、點哪一塊
 fn can(chunks: &ChunkStorage, perch: Perch, reach: f64, at: BlockPos, need: Need, want: &str) -> Option<(BlockPos, Vec3)> {
@@ -648,6 +665,15 @@ fn job(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, all: &[(i32, BlockPo
     let mut all = all.iter().filter(|&&(_, p, need)| !perch.fills(p) && ok(p, need, want(p))).peekable();
     let first = all.peek()?.0;
     all.take_while(|a| together(first, a.0)).find_map(|&(_, p, need)| can(chunks, perch, reach, p, need, want(p)).map(|(wall, point)| (p, need, wall, point)))
+}
+
+/// 站好以後先做專程來做的 aim，做完再看同一座角樓還有沒有別的。
+/// 真的發生過：到了西北角樓，卻從整張清單最前面的開始挑，那是南牆的火把，在這裡放不到，白爬一趟就下來了
+#[allow(clippy::too_many_arguments)]
+fn task(chunks: &ChunkStorage, plan: &Draft, from: BlockPos, all: &[(i32, BlockPos, Need)], perch: Perch, reach: f64, aim: &HashSet<BlockPos>, ok: impl Fn(BlockPos, Need, &str) -> bool) -> Option<(BlockPos, Need, BlockPos, Vec3)> {
+    let spot = aim.iter().next().and_then(|&p| turret(from, p));
+    job(chunks, plan, from, all, perch, reach, |p, need, w| aim.contains(&p) && ok(p, need, w))
+        .or_else(|| job(chunks, plan, from, all, perch, reach, |p, need, w| turret(from, p) == spot && ok(p, need, w)))
 }
 
 /// 這根柱子再墊高一點，還有沒有東西可以做。有的話回傳要墊到多高。
@@ -1814,6 +1840,7 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
     let broken = cells(HURT).unwrap_or_default();
     let posts = posterns();
     let mut filling = false; // 整地的時候，現在是在填還是在挖
+    let mut post = None; // 正在補第幾座角樓
     let mut last = (0, std::time::Instant::now()); // 上次有進展是第幾件、什麼時候
     let (mut tiles, mut seal) = (0, false); // 這趟放了幾塊屋頂，和是不是不等屋頂了，先鋪樓上的地板
     let (mut forged, mut blunt) = (0, false); // 蓋到一半去補過幾次石鎬，和現在是不是沒有鎬了
@@ -1869,9 +1896,7 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
             // 換外觀的，手上有新的那塊才拆舊的
             let able: Vec<(i32, BlockPos, Need)> = all.iter().filter(|(_, p, need)| !wait.contains(p) && turn(land(*p), *need, filling) && !later.contains(p) && hope(p) && match need { Need::Clear => !stuffed, Need::Swap => !stuffed && own.contains(kind(&want(*p))), Need::Put => fit.contains(p) }).copied().collect();
             let able = steer(able, &live, shun);
-            // 被弄壞的先修，都修好或現在修不了，才做別的
-            let mut left = stage(able.iter().filter(|a| broken.contains(&a.1)).copied().collect());
-            if left.is_empty() { left = stage(able.clone()); }
+            let mut left = aims(&able, &broken, from, post);
             // 門的這一邊有得做就先做完，另一邊的等走過去再說
             here(&mut left, |p| side(p) == side(me));
             nearest(&plan, from, me, &mut left);
@@ -2003,6 +2028,10 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
             match crate::manor::picks(bot).await { Ok(()) => { later.clear(); continue; } Err(e) => println!("        石鎬沒補好：{e}") }
         }
         wide = false;
+        let mut aim: HashSet<BlockPos> = left.iter().map(|a| a.0).collect();
+        let spot = left.first().and_then(|a| turret(from, a.0));
+        if spot.is_some() && spot != post { println!("        去補{}角樓", ["西北", "東北", "東南", "西南"][spot.unwrap()]); }
+        post = spot.or(post);
         let before = did;
         let went = async {
             near(bot, &fence, perch.base).await?;
@@ -2025,7 +2054,7 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
             let (job, more, up) = {
                 let world = bot.world()?;
                 let world = world.read();
-                let job = job(&world.chunks, &plan, from, &all, perch, reach, |p, need, w| ok(perch, p, need, w));
+                let job = task(&world.chunks, &plan, from, &all, perch, reach, &aim, |p, need, w| ok(perch, p, need, w));
                 let more = if job.is_none() && rising && perch.high > 0 { taller(&world.chunks, &plan, from, &all, perch, reach, ok) } else { None };
                 let up = job.is_none() && roofy(&plan, from, &all, perch, |p| !wait.contains(&p) && !later.contains(&p) && !given(p));
                 (job, more, up)
@@ -2042,6 +2071,7 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
                 continue;
             };
             let what = want(p);
+            aim.insert(p); // 順手拆的也要記著，先補好才拆下一塊。真的試過：同時拆了兩個洞
             // 沒有鎬就先下來去補，補不到就跳過，不用手挖
             if need != Need::Put && act::bare(bot, p)? { later.insert(p); if forged < 3 { blunt = true; break; } continue; }
             if need != Need::Put { if let Err(e) = act::break_block(bot, p).await { println!("        拆不掉 {p:?}：{e}"); *fails.entry(p).or_insert(0) += 1; bad.insert((perch, p)); } else { did += 1; } refresh(&mut all, |p| bot.world().ok()?.read().get_block_state(p), &plan, from, p); continue; }
@@ -2160,7 +2190,9 @@ mod tests {
         let mut all = queue(|p| chunks.get_block_state(p), plan, from);
         for _ in 0..50_000 {
             let wait = if seal { HashSet::new() } else { floors(plan, from, &all) };
-            let left = stage(all.iter().filter(|a| !later.contains(&a.1) && !wait.contains(&a.1)).copied().collect());
+            let able: Vec<_> = all.iter().filter(|a| !later.contains(&a.1) && !wait.contains(&a.1)).copied().collect();
+            let mut left = if MIXED.get() { stage(able) } else { aims(&able, &HashSet::new(), from, spot) };
+            if !MIXED.get() && left.iter().all(|a| kind(wanted(plan, from, a.0)) == "torch") { nearest(plan, from, *me, &mut left); }
             if left.is_empty() {
                 // 門拆了又裝不算有進展
                 let more = all.iter().filter(|a| !gateway(wanted(plan, from, a.1))).count();
@@ -2199,9 +2231,10 @@ mod tests {
                 continue;
             } };
             (lost, wide) = (false, false);
-            let (far, hops) = WALKED.get();
+            let (far, hops, _) = WALKED.get();
             let gap = perch.base - *me;
-            WALKED.set((far + ((gap.x * gap.x + gap.z * gap.z) as f64).sqrt(), hops + (turret(from, left[0].0).is_some_and(|c| spot.replace(c) != Some(c))) as i32));
+            let mut aim: HashSet<BlockPos> = left.iter().map(|a| a.0).collect();
+            WALKED.set((far + ((gap.x * gap.x + gap.z * gap.z) as f64).sqrt(), hops + (turret(from, left[0].0).is_some_and(|c| spot.replace(c) != Some(c))) as i32, WALKED.get().2));
             *me = perch.base;
             climbed += perch.high;
             // 墊腳的方塊真的放上去，才知道會不會擋到或被當成要清的
@@ -2210,7 +2243,8 @@ mod tests {
             // 站在同一根柱子上，做得到的一直做：先往上，再一格一格下來
             loop {
                 let wait = if seal { HashSet::new() } else { floors(plan, from, &all) };
-                let Some((p, need, wall, point)) = job(chunks, plan, from, &all, perch, 4.5 - SLACK, |p, _, _| !later.contains(&p) && !wait.contains(&p)) else {
+                let ok = |p: BlockPos, _: Need, _: &str| !later.contains(&p) && !wait.contains(&p);
+                let Some((p, need, wall, point)) = (if MIXED.get() { job(chunks, plan, from, &all, perch, 4.5 - SLACK, ok) } else { task(chunks, plan, from, &all, perch, 4.5 - SLACK, &aim, ok) }) else {
                     if perch.high == 0 { break; }
                     if !roofy(plan, from, &all, perch, |p| !later.contains(&p)) { for n in 0..perch.high { chunks.set_block_state(perch.base.up(n), BlockKind::Air.into()); } break; }
                     if rising && let Some(high) = taller(chunks, plan, from, &all, perch, 4.5 - SLACK, |_, p, _, _| !later.contains(&p) && !wait.contains(&p)) {
@@ -2225,6 +2259,7 @@ mod tests {
                     continue;
                 };
                 let want = wanted(plan, from, p);
+                aim.insert(p);
                 if need == Need::Put {
                     assert!(lands(want, p, wall, point, perch.eye()), "{want} 會放歪");
                     // 人站偏的話照眼睛的位置再算一次：放得準，或換個地方站，不會放歪
@@ -2242,6 +2277,7 @@ mod tests {
                 refresh(&mut all, |p| chunks.get_block_state(p), plan, from, p);
                 if need == Need::Put && roof(want, p.y - from.y) { beside(&mut later, p); }
                 did += 1;
+                if did == TRIP { let (far, hops, _) = WALKED.get(); WALKED.set((far, hops, far)); }
                 any = true;
             }
             assert!(any, "選了 {perch:?} 卻什麼都做不了");
@@ -2898,28 +2934,46 @@ mod tests {
         let plan: Draft = estate::design(&t, &done).into();
         let tries = [true, false].map(|mixed| {
             MIXED.set(mixed);
-            WALKED.set((0., 0));
+            WALKED.set((0., 0, 0.));
             let (_near, chunks) = meadow();
-            // 四座都蓋到 6 格高，跟她現在一樣
-            for (&(x, y, z), w) in plan.iter() { let p = from + BlockPos::new(x, y, z); if (y < 6 || turret(from, p).is_none()) && let Some(s) = estate::state(w) { chunks.set_block_state(p, s); } }
+            // 四座的牆都蓋到 6 格高，城牆上的火把和角樓裡的樓板、梯子還沒有，跟她現在一樣
+            let gap = |p: BlockPos, y: i32, w: &str| if turret(from, p).is_some() { y >= 6 || y >= 0 && ["oak_planks", "ladder"].contains(&kind(w)) } else { aside(from, p) != 0 && y == 6 && kind(w) == "torch" };
+            for (&(x, y, z), w) in plan.iter() { let p = from + BlockPos::new(x, y, z); if !gap(p, y, w) && let Some(s) = estate::state(w) { chunks.set_block_state(p, s); } }
             let all = queue(|p| chunks.get_block_state(p), &plan, from);
             let gone = all.iter().filter(|a| a.2 == Need::Put).count();
             assert!(gone > 1500, "只缺 {gone} 塊");
             if !mixed {
                 let order: Vec<_> = all.iter().filter(|a| a.2 == Need::Put && a.0 >= TOWN).filter_map(|a| turret(from, a.1)).collect();
                 assert!(order.is_sorted(), "一座一座來");
-                assert!(stage(all.clone()).iter().map(|a| turret(from, a.0)).collect::<HashSet<_>>().len() == 1);
+                let none = HashSet::new();
+                let spots = |post| aims(&all, &none, from, post).iter().map(|a| turret(from, a.0)).collect::<HashSet<_>>();
+                assert_eq!(spots(None), HashSet::from([Some(0)]), "先補角樓，火把最後");
+                assert_eq!(spots(Some(2)), HashSet::from([Some(2)]), "正在補第三座就留在那裡");
+                // 西北角有精英怪就換東北角；牠走開以後不跑回來
+                let nw = from + BlockPos::new(6, 0, 6);
+                let away = steer(all.clone(), &[nw], &[]);
+                assert_eq!(aims(&away, &none, from, Some(0)).iter().map(|a| turret(from, a.0)).collect::<HashSet<_>>(), HashSet::from([Some(1)]));
+                // 前面還有別的沒做，到了現場也要做專程來做的。以前會白爬一趟
+                let left = aims(&all, &none, from, Some(2));
+                let me = from + BlockPos::new(89, 0, 80);
+                let perch = next_in(ROUND, &chunks, &plan, from, me, &left, 4.5 - SLACK, &HashSet::new()).expect("走得到東南角樓");
+                let aim = left.iter().map(|a| a.0).collect();
+                for n in 0..perch.high { chunks.set_block_state(perch.base.up(n), BlockKind::Dirt.into()); }
+                assert!(job(&chunks, &plan, from, &all, perch, 4.5 - SLACK, |_, _, _| true).is_none());
+                assert!(task(&chunks, &plan, from, &all, perch, 4.5 - SLACK, &aim, |_, _, _| true).is_some());
+                for n in 0..perch.high { chunks.set_block_state(perch.base.up(n), BlockKind::Air.into()); }
             }
             let mut me = from + BlockPos::new(48, 0, 60);
             let (did, _, left) = erect(&chunks, &plan, from, &mut me);
-            let (far, turns) = WALKED.get();
-            println!("{}：缺 {gone} 塊，做了 {did} 件，走 {far:.0} 格，換 {turns} 次角落，剩 {} 件", if mixed { "一起蓋" } else { "一座一座" }, left.len());
-            (far, turns, left.len())
+            let (far, turns, trip) = WALKED.get();
+            println!("{}：缺 {gone} 塊，做了 {did} 件，走 {far:.0} 格，前 {TRIP} 件走 {trip:.0} 格，換 {turns} 次角落，剩 {} 件", if mixed { "一起蓋" } else { "一座一座" }, left.len());
+            for (p, need) in left.iter().take(6) { println!("   {need:?} {:?} {}", *p - from, wanted(&plan, from, *p)); }
+            (far, turns, left.len(), trip)
         });
         MIXED.set(false);
         let [old, new] = tries;
         assert!(new.2 <= old.2, "一座一座蓋反而多剩 {} 件", new.2 as i32 - old.2 as i32);
-        assert!(new.1 * 2 < old.1 && new.0 * 1.5 < old.0, "沒有少走多少");
+        assert!(new.1 * 2 < old.1 && new.0 * 1.5 < old.0 && new.3 * 2. < old.3, "沒有少走多少");
     }
     /// 照她現在真的蓋到的樣子換：UNDONE=runs/undone.txt cargo test swaps_what_stands。還沒蓋的先拿掉，再看蓋不蓋得完、換不換得完
     #[test]
