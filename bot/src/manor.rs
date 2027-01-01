@@ -40,6 +40,8 @@ pub async fn settle(bot: &Client) -> Try {
     // 背包滿著回來，箱子裡多的拿不出來賣。真的發生過：箱子裡有 384 個麵包，只賣掉身上的 79 個。放好了再賣一次
     if let Err(e) = crate::coin::sell(bot).await { println!("        沒賣成：{e}"); }
     if let Err(e) = crate::coin::reap(bot).await { println!("        農作物沒賣成：{e}"); }
+    // 買套裝要空 5 格，滿著回來的時候上面那次買不了。買到後面會再穿一次
+    if let Err(e) = crate::coin::outfit(bot).await { println!("        套裝沒買成：{e}"); }
     if let Err(e) = litter(bot).await { println!("        落葉沒丟掉：{e}"); }
     // 背包空出來了才拿得到
     if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
@@ -111,7 +113,7 @@ pub async fn settle(bot: &Client) -> Try {
     // 有要剪的東西才做剪刀，鐵的裝備都齊了才用鐵錠
     if crate::forage::sheary(&lack) && act::lacks(bot)?.is_empty() && let Err(e) = craft(bot, &[("shears".to_string(), 1)].into()).await { println!("        剪刀沒做成：{e}"); }
     // 要去挖蓋東西的石頭，鎬要帶夠
-    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some() || act::count(bot, &ItemKind::StonePickaxe.into())? == 0) && let Err(e) = kit(bot).await { println!("        石鎬沒帶夠：{e}"); }
+    if (lack.keys().any(|k| k.contains("cobble")) || crate::coin::short().is_some() || act::count(bot, &vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe].into())? == 0) && let Err(e) = kit(bot).await { println!("        石鎬沒帶夠：{e}"); }
     if let Some(table) = build::table() {
         go_to(bot, table).await?;
         if BlockKind::from(act::block(bot, table)?) == BlockKind::CraftingTable {
@@ -267,9 +269,26 @@ async fn go_to(bot: &Client, what: azalea::BlockPos) -> Try {
 const BATCH: i32 = 320;
 /// 出門帶幾把石鎬，一把挖 131 塊。快用完就用帶著的材料當場做，見 trek.rs
 pub const PICKS: usize = 2;
-/// 石鎬剩的次數不夠下礦，就從箱子拿或再做。
+/// 鐵錠留幾個備用：做水桶、打火石、剪刀，掉了鐵的裝備也要補
+const IRON: i32 = 24;
+/// 要不要多做一把鐵鎬：left 是身上的鐵鎬還能用幾次，iron 是身上加箱子裡的鐵錠
+fn forges(left: u32, iron: i32) -> bool { left < crate::nether::DIGS && iron - 3 >= IRON }
+/// 鐵有多的就做鐵鎬：能挖 250 次，石鎬 131 次，挖一塊石頭 0.4 秒，石鎬 0.6 秒。箱子裡有現成的就直接拿。
+/// 真的發生過：身上有 46 個鐵錠，還是一直做石鎬，鵝卵石用光就不去挖了
+async fn forge(bot: &Client) -> Try {
+    for _ in 0..2 {
+        let iron = act::count(bot, &vec![ItemKind::IronIngot].into())? + boxes::holds("iron_ingot");
+        let left = see::total(bot, &[ItemKind::IronPickaxe])?;
+        if !(forges(left, iron) || left < crate::nether::DIGS && boxes::holds("iron_pickaxe") > 0) || !act::lacks(bot)?.is_empty() { return Ok(()); }
+        let want = act::count(bot, &vec![ItemKind::IronPickaxe].into())? + 1;
+        craft(bot, &[("iron_pickaxe".to_string(), want)].into()).await?;
+    }
+    Ok(())
+}
+/// 石鎬剩的次數不夠下礦，就從箱子拿或再做。鐵有多的先做鐵鎬。
 /// 真的發生過：蓋完才補石鎬，身上一把都沒有，拿著樓梯用手拆石頭
 pub async fn picks(bot: &Client) -> Try {
+    if let Err(e) = forge(bot).await { println!("        鐵鎬沒做成：{e}"); }
     // 要夠下礦一趟。真的發生過：剩 185 次，補的標準是 131、下礦的標準是 200，就一直不去挖
     for _ in 0..3 {
         if see::total(bot, &[ItemKind::StonePickaxe, ItemKind::IronPickaxe])? >= crate::nether::DIGS { return Ok(()); }
@@ -282,7 +301,7 @@ pub async fn picks(bot: &Client) -> Try {
 /// 下礦帶的：石鎬，還有挖斷了當場再做要的木棒和工作台。
 /// 真的發生過：清背包把原木都放了，也沒帶工作台，鎬用完就爬出來找樹，一塊要的石頭都沒挖到
 pub async fn kit(bot: &Client) -> Try {
-    craft(bot, &[("stone_pickaxe".to_string(), PICKS as i32), ("stick".to_string(), 16), ("crafting_table".to_string(), 1)].into()).await?;
+    craft(bot, &[("stick".to_string(), 16), ("crafting_table".to_string(), 1)].into()).await?;
     picks(bot).await
 }
 /// 填洞的時候，箱子裡留幾個鵝卵石蓋房子和做石鎬
@@ -522,6 +541,11 @@ pub fn react(bot: &Client, broken: usize, taller: i32, changed: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 鐵有多的才做鐵鎬，做完還要留 24 個；鐵鎬還夠用就不做
+    #[test]
+    fn forges_iron_pickaxes_from_spare_iron() {
+        assert_eq!((forges(0, 46), forges(0, 27), forges(0, 26), forges(199, 46), forges(200, 46)), (true, true, false, true, false));
+    }
     /// 箱子裡有、身上不夠的才拿
     #[test]
     fn restocks_from_the_boxes() {

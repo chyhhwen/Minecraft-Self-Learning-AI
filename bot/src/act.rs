@@ -932,10 +932,10 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
     if VANILLA_TAGS[tag::NEEDS_DIAMOND_TOOL].contains(&before.into()) { if bot.hold(ItemKind::NetheritePickaxe).is_err() { bot.hold(ItemKind::DiamondPickaxe)?; } } // 黑曜石和遠古遺骸用鐵鎬挖什麼都不會掉，鑽石鎬只留著挖這些
     else if stony(before) {
         let gem = || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > KEEP) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
-        // 挖蓋東西的石頭用石鎬就好。鑽石和金礦要鐵鎬，用石鎬挖什麼都不會掉
+        // 挖蓋東西的石頭先用鐵鎬，沒有才用石鎬，不用鑽石鎬。鑽石和金礦要鐵鎬，用石鎬挖什麼都不會掉
         let fine = VANILLA_TAGS[tag::NEEDS_IRON_TOOL].contains(&before.into());
         let plain = crate::dig::PLAIN.load(Relaxed) && !fine;
-        let armed = plain && bot.hold(ItemKind::StonePickaxe).is_ok() || fine && [ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].iter().any(|&p| bot.hold(p).is_ok()) || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem()
+        let armed = fine && [ItemKind::IronPickaxe, ItemKind::DiamondPickaxe].iter().any(|&p| bot.hold(p).is_ok()) || at.y < 0 && !plain && gem() || PICKS.iter().any(|&p| bot.hold(p).is_ok()) || gem()
             // 別的鎬都沒了，寧可用鑽石鎬也不用手敲
             || see::lasts(bot, ItemKind::DiamondPickaxe).is_ok_and(|n| n > LAST) && bot.hold(ItemKind::DiamondPickaxe).is_ok();
         if !armed { rearm(bot).await?; }
@@ -1044,8 +1044,41 @@ pub async fn unbury(bot: &Client) -> Try<bool> {
     Ok(n > 0)
 }
 
-/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊
+/// 伺服器沒讓它墊上去
+pub const REFUSED: &str = "伺服器沒讓它墊上去";
+/// 放方塊沒放成的時候，手上拿什麼、兩格內有什麼生物。給人看的，下次才查得出原因
+pub fn blame(bot: &Client, at: BlockPos) -> azalea::Result<String> {
+    let hand = bot.get_held_item()?;
+    let c = at.center_bottom();
+    let me = bot.position()?;
+    let near: Vec<String> = see::near::<()>(bot)?.iter().filter_map(|e| {
+        let (p, k) = (e.position().ok()?, e.kind().ok()?);
+        // 離自己不到 0.01 格的就是自己
+        (p.distance_to(c) <= 3. && p.distance_to(me) > 0.01).then(|| format!("{k:?} {:.1} 格", p.distance_to(c)))
+    }).take(4).collect();
+    Ok(format!("手上 {}×{}，旁邊 {}", hand.kind().to_str().trim_start_matches("minecraft:"), hand.count(), if near.is_empty() { "沒有生物".into() } else { near.join("、") }))
+}
+/// 放了卻沒出現：最多等 1 秒看它會不會晚到。回傳等了幾個 tick 才出現，沒出現就是 None
+pub async fn late(bot: &Client, there: impl Fn() -> azalea::Result<bool>) -> azalea::Result<Option<i32>> {
+    for t in 0..20 { if there()? { return Ok(Some(t)); } bot.wait_ticks(1).await; }
+    Ok(there()?.then_some(20))
+}
+/// 往上墊一格。伺服器沒讓放的話等 1 秒再試，最多三次；旁邊有怪物就不等。
+/// 真的發生過：在角樓上連續四次墊不上去，馬上下樓跑去東城牆，100 秒後回來，同一個地方又墊得上去
 pub async fn up(bot: &Client) -> Try {
+    let from = see::block_at(bot.position()?);
+    for n in 0..3 {
+        let Err(e) = rise(bot).await else { return Ok(()) };
+        if e.to_string() != REFUSED || close(bot)?.is_some() { return Err(e); }
+        if n == 0 { println!("        墊不上去 {} {} {}：{}", from.x, from.y, from.z, blame(bot, from)?); }
+        // 人還在原地，腳那格晚到的話會卡在方塊裡，被推到上面
+        if let Some(t) = late(bot, || Ok(see::block_at(bot.position()?).y > from.y)).await? { println!("        晚了 {t} 個 tick 才墊上去"); mark_own(from); return Ok(()); }
+        if see::block_at(bot.position()?) != from { return Err(e); }
+    }
+    Err(REFUSED.into())
+}
+/// 頭頂有東西就先挖掉，不然就跳起來在腳下放一塊
+async fn rise(bot: &Client) -> Try {
     let at = see::block_at(bot.position()?);
     if see::solid(block(bot, at.up(2))?).is_some() { return break_block(bot, at.up(2)).await; }
     walk(bot, at).await?;
@@ -1064,7 +1097,7 @@ pub async fn up(bot: &Client) -> Try {
     bot.block_interact(at.down(1));
     bot.set_jumping(false);
     while !bot.physics()?.on_ground() { bot.wait_ticks(1).await; }
-    if see::block_at(bot.position()?).y > at.y { mark_own(at); Ok(()) } else { Err("伺服器沒讓它墊上去".into()) }
+    if see::block_at(bot.position()?).y > at.y { mark_own(at); Ok(()) } else { Err(REFUSED.into()) }
 }
 /// 腳離開那一格了，放方塊才不會卡到自己
 fn clear(feet: f64, floor: i32) -> bool { feet > floor as f64 + 1.02 }

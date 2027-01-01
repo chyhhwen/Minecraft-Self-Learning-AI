@@ -265,7 +265,7 @@ fn ready(bot: &Client) -> Try {
     if !magic::learned() { return Err("還沒學技能".into()); }
     if bot.health()? < *crate::MOST.lock().unwrap() * 0.8 || bot.hunger()?.food < 12 { return Err("血或飽食不夠".into()); }
     if act::count(bot, &act::filler())? < BLOCKS { return Err(format!("補牆的方塊不到 {BLOCKS} 塊").into()); }
-    if see::lasts(bot, ItemKind::DiamondPickaxe)? < 150 && of(vec![ItemKind::StonePickaxe])? < 2 { return Err("鎬不夠".into()); }
+    if see::lasts(bot, ItemKind::DiamondPickaxe)? < 150 && of(vec![ItemKind::StonePickaxe, ItemKind::IronPickaxe])? < 2 { return Err("鎬不夠".into()); }
     Ok(())
 }
 /// 這次開程式到現在在地底打倒幾隻

@@ -77,7 +77,8 @@ fn tag(lines: &[String]) -> Option<f64> { lines.iter().find_map(|l| l.split_once
 /// 站在家裡：錢夠買剩下的全部才買。每一件都看清楚名字和價錢才點，因為點下去就是買
 pub async fn outfit(bot: &Client) -> Try {
     let cost = rest(&bought());
-    if cost == 0. || short().is_some() || have().is_none_or(|n| n < cost + 1.) || act::room(bot)? < SUIT.len() + 1 { return Ok(()); }
+    if cost == 0. || short().is_some() || have().is_none_or(|n| n < cost + 1.) { return Ok(()); }
+    if act::room(bot)? < SUIT.len() + 1 { println!("        錢夠買神話套裝了，背包還沒空出 {} 格，先放箱子", SUIT.len() + 1); return Ok(()); }
     println!("        錢夠了，去買神話套裝，{cost:.0} 金幣");
     for (name, price) in SUIT {
         if bought().iter().any(|p| p == name) { continue; }

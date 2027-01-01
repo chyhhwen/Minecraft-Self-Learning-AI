@@ -31,7 +31,7 @@ const FAILS: u32 = 6;
 
 /// 挖石頭在哪一層：y 0 以下是深板岩，以上是石頭。金礦在 y -16 最多，地獄的遠古遺骸在 y 15 附近最多
 const LAYERS: [(ItemKind, i32); 4] = [(ItemKind::CobbledDeepslate, -20), (ItemKind::Cobblestone, 24), (ItemKind::RawGold, -16), (ItemKind::AncientDebris, 15)];
-/// 正在挖蓋東西的石頭：只用石鎬和鐵鎬，鑽石鎬留著挖黑曜石
+/// 正在挖蓋東西的石頭：先用鐵鎬，再用石鎬，鑽石鎬留著挖黑曜石
 pub static PLAIN: AtomicBool = AtomicBool::new(false);
 /// 身上有鐵鎬或鑽石鎬。沒有的話，鑽石和金礦挖了什麼都不會掉，先留著
 static FINE: AtomicBool = AtomicBool::new(false);
@@ -39,12 +39,24 @@ static FINE: AtomicBool = AtomicBool::new(false);
 static HARD: AtomicBool = AtomicBool::new(false);
 /// 煤不夠燒石磚，路上看到的煤礦也挖
 static COLD: AtomicBool = AtomicBool::new(false);
+/// 做鐵鎬的鐵不夠多，路上看到的鐵礦也挖
+static RUST: AtomicBool = AtomicBool::new(false);
+/// 鐵錠和粗鐵不到這麼多就順路挖。一把鐵鎬 3 個，挖 250 塊石頭
+const ORE: i32 = 128;
 /// 煤不到這麼多就順路挖。換淺色石牆要燒三千多塊石頭，一個煤燒 8 塊
 const FUEL: i32 = 512;
-/// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬，煤不夠才挖
-fn gem(k: BlockKind) -> bool {
+/// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬，煤和鐵不夠才挖
+fn gem(k: BlockKind) -> bool { prize(k, HARD.load(Relaxed), COLD.load(Relaxed), FINE.load(Relaxed), RUST.load(Relaxed)) }
+fn prize(k: BlockKind, hard: bool, cold: bool, fine: bool, rust: bool) -> bool {
     use BlockKind::*;
-    matches!(k, LapisOre | DeepslateLapisOre) || k == AncientDebris && HARD.load(Relaxed) || COLD.load(Relaxed) && matches!(k, CoalOre | DeepslateCoalOre) || FINE.load(Relaxed) && matches!(k, DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre)
+    match k {
+        LapisOre | DeepslateLapisOre => true,
+        AncientDebris => hard,
+        CoalOre | DeepslateCoalOre => cold,
+        IronOre | DeepslateIronOre => rust,
+        DiamondOre | DeepslateDiamondOre | GoldOre | DeepslateGoldOre => fine,
+        _ => false,
+    }
 }
 
 /// 聽得到的岩漿裡最近的一池，和聽到幾格。bad 是去過不行的
@@ -192,6 +204,7 @@ impl Trip {
                 HARD.store(hard, Relaxed);
                 FINE.store(hard || act::count(bot, &vec![ItemKind::IronPickaxe].into())? > 0, Relaxed);
                 COLD.store(act::count(bot, &vec![ItemKind::Coal, ItemKind::Charcoal].into())? + boxes::holds("coal") + boxes::holds("charcoal") < FUEL, Relaxed);
+                RUST.store(act::count(bot, &vec![ItemKind::IronIngot, ItemKind::RawIron].into())? + boxes::holds("iron_ingot") + boxes::holds("raw_iron") < ORE, Relaxed);
                 let wide = self.rock.map(|_| &mut self.dug);
                 let did = tokio::select! { d = bore(bot, &path, wide) => d, d = alarm(bot) => d };
                 PLAIN.store(false, Relaxed);
@@ -565,6 +578,16 @@ mod tests {
         }
     }
     /// 缺錢的時候碰到一團花崗岩，會停下來多挖；不缺就照樣往前
+    /// 鐵不夠才順路挖鐵礦；金和鑽石要有鐵鎬以上，煤不夠才挖
+    #[test]
+    fn digs_iron_when_short() {
+        use BlockKind::*;
+        let all = [LapisOre, IronOre, DeepslateIronOre, CoalOre, DeepslateGoldOre, AncientDebris, Stone];
+        let of = |hard, cold, fine, rust| all.into_iter().filter(|&k| prize(k, hard, cold, fine, rust)).collect::<Vec<_>>();
+        assert_eq!(of(false, false, false, false), [LapisOre]);
+        assert_eq!(of(false, false, false, true), [LapisOre, IronOre, DeepslateIronOre]);
+        assert_eq!(of(true, true, true, false), [LapisOre, CoalOre, DeepslateGoldOre, AncientDebris]);
+    }
     #[test]
     fn mines_the_granite_it_finds_when_poor() {
         let world = |p: BlockPos| { let d = p - BlockPos::new(20, 24, 9); if d.length_squared() <= 14 { Some(BlockKind::Granite.into()) } else { plain(p) } };

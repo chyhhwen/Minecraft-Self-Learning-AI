@@ -1895,6 +1895,7 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
     let broken = cells(HURT).unwrap_or_default();
     let posts = posterns();
     let mut filling = false; // 整地的時候，現在是在填還是在挖
+    let mut waits = 0; // 放不上去，等一下再試過幾次
     let mut post = None; // 正在補第幾座角樓
     let mut last = (0, std::time::Instant::now()); // 上次有進展是第幾件、什麼時候
     let (mut tiles, mut seal) = (0, false); // 這趟放了幾塊屋頂，和是不是不等屋頂了，先鋪樓上的地板
@@ -2154,7 +2155,23 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
             bot.block_interact(wall);
             if squat { bot.wait_ticks(2).await; bot.set_crouching(false); }
             let mut ok = false;
-            for _ in 0..12 { bot.wait_ticks(1).await; let now = act::block(bot, p)?; if if fill { now.is_collision_shape_full() } else { fits(now, &what) } { ok = true; break; } }
+            let there = || azalea::Result::Ok({ let now = act::block(bot, p)?; if fill { now.is_collision_shape_full() } else { fits(now, &what) } });
+            for _ in 0..12 { bot.wait_ticks(1).await; if there()? { ok = true; break; } }
+            // 伺服器有時候慢，或剛好有東西站在那裡：等一下，再放一次，不要馬上換地方
+            if !ok && !squat && waits < 10 && act::replaceable(act::block(bot, p)?) && act::close(bot)?.is_none() {
+                waits += 1;
+                println!("        放不上去 {} {} {}：{}", p.x, p.y, p.z, act::blame(bot, p)?);
+                match act::late(bot, &there).await? {
+                    Some(t) => { println!("        晚了 {t} 個 tick 才出現"); ok = true; }
+                    None if see::block_at(bot.position()?) == perch.feet() => {
+                        act::face(bot, point).await?;
+                        bot.block_interact(wall);
+                        ok = act::late(bot, &there).await?.is_some();
+                        println!("        再放一次：{}", if ok { "放上去了" } else { "還是不行" });
+                    }
+                    None => {}
+                }
+            }
             refresh(&mut all, |p| bot.world().ok()?.read().get_block_state(p), &plan, from, p);
             if ok { did += 1; if roof(&what, p.y - from.y) { tiles += 1; beside(&mut later, p); } } else {
                 *fails.entry(p).or_insert(0) += 1;
