@@ -231,14 +231,47 @@ const DEEP: i32 = 16;
 fn crowded(bot: &Client, m: &Mob) -> azalea::Result<bool> { Ok(mobs(bot, 24.)?.iter().any(|z| z.kind == EntityKind::ZombifiedPiglin && !see::angry(&z.who) && z.body.distance_to(m.body) < 4.)) }
 /// 打得贏的近戰怪物走到這麼近才理牠，離得更遠就繼續趕路
 const DUEL: f64 = 5.;
-/// 要躲或要打的怪物，近的精英怪也算。精英怪的技能會穿牆，圍起來沒用：14 格內是 Err(回家)，還遠就繞開，跟在主世界一樣
-fn foes(bot: &Client, goal: Goal) -> Try<Vec<BlockPos>> {
+/// 手打得到多遠，從眼睛到身體中間
+const HAND: f64 = 3.2;
+/// 先不理的怪物：編號、不理到什麼時候、那時候的血
+type Calm = (i32, Instant, f32);
+/// 這隻現在可以不理嗎。走到手邊了、時間到了、不理牠以後掉了血，都不行
+fn idle(calm: &[Calm], id: i32, far: f64, hp: f32) -> bool { far > HAND && calm.iter().any(|c| c.0 == id && c.1 > Instant::now() && hp > c.2 - 2.5) }
+fn skips(calm: &[Calm], m: &Mob, hp: f32) -> bool { m.who.minecraft_id().is_ok_and(|id| idle(calm, id.0, m.far, hp)) }
+/// 對一隻打得贏的怪物，接下來做什麼：打、走過去、放火球、不理牠
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Answer { Hit, Near, Burn, Leave }
+/// far 是離多遠，reach 是多近就開打，path 是走幾步才打得到牠（走不到是 None），spell 是火球能不能用，
+/// waste 是在牠身上白花了多少力氣：走一段算 1，沒打到算 3，打到就從頭算。
+/// 真的發生過：豬布林在 4 格外搆不到，原地揮了三次，之後整趟都不打，躲了 20 次就回家
+fn answer(far: f64, reach: f64, path: Option<usize>, spell: bool, waste: u32) -> Answer {
+    let hand = waste < 6 && path.is_some();
+    if hand && (far <= reach || path == Some(0)) { Answer::Hit } else if hand { Answer::Near } else if spell && waste < 12 && far <= magic::FAR { Answer::Burn } else { Answer::Leave }
+}
+/// 走到哪裡手才打得到身體在 body 的怪物，一路只走現成的，不挖也不搭橋，旁邊有岩漿和懸崖的地方不停。已經打得到就是空的
+fn post(at: impl Fn(BlockPos) -> Option<BlockState> + Copy, me: BlockPos, body: Vec3, goal: Goal) -> Option<Vec<trek::Step>> {
+    let swing = |p: BlockPos| { let eye = p.center_bottom().up(1.62); eye.distance_to(body) < HAND - 0.2 && magic::clear(at, eye, body) && !risky(at, p) };
+    trek::plan(at, me, see::block_at(body), swing, &Rules { blocks: 0, keep: &|_| true, shun: &|_| false, low: goal.low(), high: trek::HIGH, soft: goal.soft() }).filter(|p| p.len() <= 24)
+}
+/// 在 spot 躲，是不是這附近的第二次了。是的話重新算
+fn again(stops: &mut Vec<BlockPos>, spot: BlockPos) -> bool {
+    let n = stops.len();
+    stops.retain(|s| apart(*s, spot) > 6);
+    if stops.len() < n { return true; }
+    stops.push(spot);
+    false
+}
+/// 要躲或要打的怪物，近的精英怪也算，calm 裡不理的不算。精英怪的技能會穿牆，圍起來沒用：14 格內是 Err(回家)，還遠就繞開，跟在主世界一樣
+fn foes(bot: &Client, goal: Goal, calm: &[Calm]) -> Try<Vec<BlockPos>> {
     if bot.health()? <= 0. { return Err("死了".into()); }
     if !act::menace(bot, act::CLOSE)?.is_empty() { println!("        精英怪太近"); return Err(HOME.into()); }
     let all = visible(bot, goal)?;
     let bold = winnable(bot, &all)?;
-    Ok(act::menace(bot, act::WARY)?.into_iter().chain(all.into_iter().filter(|m| !bold || m.far < DUEL || matches!(m.kind, EntityKind::Piglin | EntityKind::Skeleton)).map(|m| m.at)).collect())
+    let hp = bot.health()?;
+    Ok(act::menace(bot, act::WARY)?.into_iter().chain(all.into_iter().filter(|m| !bold || (m.far < DUEL || shoots(m.kind)) && !skips(calm, m, hp)).map(|m| m.at)).collect())
 }
+/// 會站得遠遠的射人，不會自己走過來
+fn shoots(k: EntityKind) -> bool { matches!(k, EntityKind::Piglin | EntityKind::Skeleton) }
 /// 印出來看的名字
 fn kind(k: EntityKind) -> String { k.to_str().trim_start_matches("minecraft:").to_string() }
 /// 靠過來、手打得到的普通怪站在哪裡
@@ -290,8 +323,10 @@ struct Quest<'a> {
     bot: &'a Client, goal: Goal, notes: Notes, way: f64,
     /// 在哪裡往幾度走不通
     shut: Vec<(BlockPos, f64)>,
-    /// 躲了幾次、連續幾次沒做成、連續幾次想打卻打不到
-    hides: u32, fails: u32, duds: u32,
+    /// 躲了幾次、連續幾次沒做成
+    hides: u32, fails: u32,
+    /// 先不理的怪物、在哪隻身上白花了多少力氣、火球打到幾次和沒打到幾次、在哪裡躲過
+    calm: Vec<Calm>, waste: Vec<(i32, u32)>, cast: (u32, u32), stops: Vec<BlockPos>,
     /// 繞開了幾次，和從哪裡開始算
     slips: u32, base: BlockPos,
     /// 堡壘遺跡，有一堆豬布林，不靠近
@@ -304,7 +339,7 @@ struct Quest<'a> {
     doors: Vec<BlockPos>,
 }
 impl<'a> Quest<'a> {
-    fn new(bot: &'a Client, goal: Goal) -> Self { Quest { bot, goal, notes: Notes::load(goal), way: 0., shut: vec![], hides: 0, fails: 0, duds: 0, slips: 0, base: BlockPos::new(0, 0, 0), bad: vec![], skip: vec![], rest: Instant::now(), doors: vec![] } }
+    fn new(bot: &'a Client, goal: Goal) -> Self { Quest { bot, goal, notes: Notes::load(goal), way: 0., shut: vec![], hides: 0, fails: 0, calm: vec![], waste: vec![], cast: (0, 0), stops: vec![], slips: 0, base: BlockPos::new(0, 0, 0), bad: vec![], skip: vec![], rest: Instant::now(), doors: vec![] } }
     /// 做一件事：先保命，再撿棒子、打烈焰人、逛要塞、找要塞
     async fn turn(&mut self) -> Try {
         let bot = self.bot;
@@ -312,8 +347,8 @@ impl<'a> Quest<'a> {
         if (bot.physics()?.is_in_lava() || crate::nether::burning(bot)) && let Err(e) = potion::sip(bot, Plight { hot: true, ..Default::default() }).await { println!("        {e}"); }
         if bot.physics()?.is_in_lava() { return climb(bot).await; }
         if let Err(e) = act::ward(bot).await { println!("        {e}"); }
-        let near = foes(bot, self.goal)?;
-        if !near.is_empty() && self.duds < 3 && let Some(m) = self.rival()? { return self.duel(m).await; }
+        let near = foes(bot, self.goal, &self.calm)?;
+        if !near.is_empty() && let Some((m, hand, fire)) = self.rival()? { return self.duel(m, hand, fire).await; }
         if !near.is_empty() || bot.health()? < most() * 0.6 { return self.hide(&near).await; }
         if bot.hunger()?.food <= 17 { act::eat(bot).await?; }
         if let Some(at) = self.drop()? {
@@ -421,7 +456,7 @@ impl<'a> Quest<'a> {
     }
     async fn walk(&self, aim: BlockPos, done: impl Fn(BlockPos) -> bool) -> Try {
         let bot = self.bot;
-        let me = here(bot)?;
+        let (me, hp) = (here(bot)?, bot.health()?);
         let path = {
             let world = chunks(bot)?;
             let at = |p| world.get_block_state(p);
@@ -429,12 +464,11 @@ impl<'a> Quest<'a> {
             let mut built = if self.goal == Goal::Gate { vec![] } else { see::buildings(at, me, 40, &[]) };
             built.retain(|&p| at(p).is_some_and(|s| { let k = BlockKind::from(s).to_str(); !k.contains("nether_brick") && !(self.goal == Goal::Loot && ["blackstone", "gold_block", "lantern", "chest"].iter().any(|w| k.contains(w))) }));
             let gilt = act::gilded(bot)?;
-            let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0. && m.kind != EntityKind::Ghast).map(|m| m.at).collect();
+            let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0. && m.kind != EntityKind::Ghast && !skips(&self.calm, m, hp)).map(|m| m.at).collect();
             let shun = |p: BlockPos| p != me && (foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3) || self.bad.iter().any(|b| apart(*b, p) < 20));
             trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), high: trek::HIGH, soft: self.goal.soft() }).ok_or("這邊沒有路")?
         };
-        let hp = bot.health()?;
-        let watch = || -> Try { if bot.health()? < hp - 2.5 || !foes(bot, self.goal)?.is_empty() || bot.health()? > 0. && (blazes(bot, 20.)?.iter().any(|b| b.clear) || self.goal == Goal::Gate && biter(bot)?.is_some()) { Err(SPOTTED.into()) } else { Ok(()) } };
+        let watch = || -> Try { if bot.health()? < hp - 2.5 || !foes(bot, self.goal, &self.calm)?.is_empty() || bot.health()? > 0. && (blazes(bot, 20.)?.iter().any(|b| b.clear) || self.goal == Goal::Gate && biter(bot)?.is_some()) { Err(SPOTTED.into()) } else { Ok(()) } };
         trek::follow(bot, &path, &watch).await
     }
     /// 掉在附近的烈焰棒
@@ -457,7 +491,7 @@ impl<'a> Quest<'a> {
         };
         println!("        去開 {} {} {} 的箱子，{} 步", c.x, c.y, c.z, path.len());
         let hp = bot.health()?;
-        trek::follow(bot, &path, &|| if bot.health()? < hp - 2.5 || !foes(bot, self.goal)?.is_empty() { Err(SPOTTED.into()) } else { Ok(()) }).await?;
+        trek::follow(bot, &path, &|| if bot.health()? < hp - 2.5 || !foes(bot, self.goal, &self.calm)?.is_empty() { Err(SPOTTED.into()) } else { Ok(()) }).await?;
         let m = here(bot)?;
         act::halt(bot, m).await?;
         let mut shut = false;
@@ -493,52 +527,104 @@ impl<'a> Quest<'a> {
         self.notes.save(self.goal);
         Ok(())
     }
-    /// 打得贏的話先打哪一隻。旁邊有要躲的精英怪、岩漿、懸崖或沒生氣的殭屍豬布林就不打；血不到六成，只打已經靠過來的
-    fn rival(&self) -> Try<Option<Mob>> {
+    /// 打得贏的話先打哪一隻，和能不能近身打、能不能放火球。旁邊有要躲的精英怪就不打；岩漿和懸崖旁邊不近身打，
+    /// 旁邊有沒生氣的殭屍豬布林就兩種都不用，免得整群一起來。血不到六成，只打已經靠過來的
+    fn rival(&self) -> Try<Option<(Mob, bool, bool)>> {
         let bot = self.bot;
         if !act::menace(bot, act::WARY)?.is_empty() { return Ok(None); }
-        let me = here(bot)?;
-        if { let world = chunks(bot)?; risky(|p| world.get_block_state(p), me) } { return Ok(None); }
-        let (all, weak) = (visible(bot, self.goal)?, bot.health()? < most() * 0.6);
-        let Some(m) = (if winnable(bot, &all)? { all.into_iter().next() } else { None }).filter(|m| !weak || m.far <= DUEL) else { return Ok(None) };
-        Ok(if crowded(bot, &m)? { None } else { Some(m) })
+        let (me, hp) = (here(bot)?, bot.health()?);
+        let (all, weak) = (visible(bot, self.goal)?, hp < most() * 0.6);
+        if !winnable(bot, &all)? { return Ok(None); }
+        let Some(m) = all.into_iter().find(|m| !skips(&self.calm, m, hp)).filter(|m| !weak || m.far <= DUEL) else { return Ok(None) };
+        let safe = !crowded(bot, &m)?;
+        let hand = safe && { let world = chunks(bot)?; !risky(|p| world.get_block_state(p), me) };
+        // 一次都沒打中過就不要再試。技能模式裡放不了方塊也吃不了東西，血要夠
+        let fire = safe && !weak && magic::learned() && (self.cast.0 > 0 || self.cast.1 < 3);
+        Ok(Some((m, hand, fire)))
     }
-    /// 打得贏的普通怪：近的就打，還遠的走過去。打不到就先躲
-    async fn duel(&mut self, m: Mob) -> Try {
+    /// 打得贏的普通怪：打得到就打，打不到就走過去，走不到就放火球，都不行就不理牠。不理牠以後還掉血才躲
+    async fn duel(&mut self, m: Mob, hand: bool, fire: bool) -> Try {
         let bot = self.bot;
-        println!("        去打 {:.0} 格外的 {}，牠的血 {:.0}，我 {:.1}", m.far, kind(m.kind), m.who.health().unwrap_or(0.), bot.health()?);
+        let (id, was, hp) = (m.who.minecraft_id()?.0, m.who.health().unwrap_or(0.), bot.health()?);
+        let waste = self.waste.iter().find(|w| w.0 == id).map_or(0, |w| w.1);
+        let mut path = if hand && waste < 6 { let world = chunks(bot)?; post(|p| world.get_block_state(p), here(bot)?, m.body, self.goal) } else { None };
+        // 會自己走過來的，先站著等牠
+        let reach = if waste == 0 && !shoots(m.kind) { DUEL } else { HAND };
+        if hand && m.far <= reach { path = Some(vec![]); }
+        let does = answer(m.far, reach, path.as_ref().map(|p| p.len()), fire, waste);
+        println!("        {} {:.0} 格外的 {}，牠的血 {was:.0}，我 {hp:.1}", match does { Answer::Hit => "去打", Answer::Near => "走過去打", Answer::Burn => "用火球打", Answer::Leave => "打不到，先不理" }, m.far, kind(m.kind));
         still(bot);
-        let did = if m.far > DUEL { self.close(&m).await } else { let at = m.who.position().map_or(m.at, see::block_at); act::fight(bot, at).await };
-        still(bot);
-        let Err(e) = did else {
-            self.duds = 0;
-            if !m.who.is_alive() { println!("        打倒 {} 了，血 {:.1}", kind(m.kind), bot.health()?); }
-            return Ok(());
+        let did = match does {
+            Answer::Hit => { let at = m.who.position().map_or(m.at, see::block_at); act::fight(bot, at).await }
+            Answer::Near => self.close(&path.unwrap_or_default()).await,
+            Answer::Burn => self.burn(&m).await,
+            Answer::Leave => {
+                let sore = self.calm.iter().any(|c| c.0 == id && c.1 > Instant::now());
+                self.calm.retain(|c| c.0 != id && c.1 > Instant::now());
+                self.waste.retain(|w| w.0 != id);
+                if sore { println!("        不理牠以後掉了血，先躲"); return self.hide(&[m.at]).await; }
+                self.calm.push((id, Instant::now() + Duration::from_secs(120), hp));
+                return Ok(());
+            }
         };
-        if [SPOTTED, HOME].contains(&e.to_string().as_str()) { return Err(e); }
-        println!("        {e}");
-        self.duds += 1;
-        let near = foes(bot, self.goal)?;
-        if near.is_empty() { Ok(()) } else { self.hide(&near).await }
+        still(bot);
+        self.waste.retain(|w| w.0 != id);
+        if !m.who.is_alive() { println!("        打倒 {} 了，血 {:.1}", kind(m.kind), bot.health()?); }
+        else if m.who.health().unwrap_or(was) >= was { self.waste.push((id, waste + if does == Answer::Near { 1 } else { 3 })); }
+        match did {
+            Err(e) if e.to_string() == HOME || bot.health()? <= 0. => Err(e),
+            Err(e) => { if e.to_string() != SPOTTED { println!("        {e}"); } Ok(()) }
+            Ok(()) => Ok(()),
+        }
     }
-    /// 走到牠旁邊，一次最多 6 步。只走現成的路，不挖也不搭橋
-    async fn close(&self, m: &Mob) -> Try {
-        let (bot, me) = (self.bot, here(self.bot)?);
-        let path = {
-            let world = chunks(bot)?;
-            let near = |p: BlockPos| apart(p, m.at) <= 2 && (p.y - m.at.y).abs() <= 1;
-            trek::plan(|p| world.get_block_state(p), me, m.at, near, &Rules { blocks: 0, keep: &|_| true, shun: &|_| false, low: self.goal.low(), high: trek::HIGH, soft: self.goal.soft() }).filter(|p| p.len() <= 24).ok_or("走不到牠旁邊")?
-        };
-        let watch = || -> Try { if bot.health()? < most() * 0.6 || visible(bot, self.goal)?.first().is_some_and(|m| m.far < DUEL) { Err(SPOTTED.into()) } else { Ok(()) } };
+    /// 往牠那邊走，一次最多 6 步。打得到別隻或血少了就停
+    async fn close(&self, path: &[trek::Step]) -> Try {
+        let bot = self.bot;
+        let watch = || -> Try { if bot.health()? < most() * 0.6 || visible(bot, self.goal)?.iter().any(|m| m.far < HAND) { Err(SPOTTED.into()) } else { Ok(()) } };
         trek::follow(bot, &path[..path.len().min(6)], &watch).await
+    }
+    /// 搆不到的用火球打，最多三次，打完離開技能模式
+    async fn burn(&mut self, m: &Mob) -> Try {
+        let bot = self.bot;
+        let me = here(bot)?;
+        act::halt(bot, me).await?;
+        *magic::BAR.lock().unwrap() = String::new();
+        if !magic::switch(bot, true).await? { return Err("進不了技能模式".into()); }
+        let (begin, mut lost, mut shots) = (Instant::now(), 0, 0);
+        // 20 tick 是一秒
+        while shots < 3 && lost < 60 && begin.elapsed() < Duration::from_secs(20) && m.who.is_alive() {
+            if bot.health()? < most() * 0.5 || !act::menace(bot, act::WARY)?.is_empty() { break; }
+            let (world, eye) = (chunks(bot)?, bot.eye_position()?);
+            let body = m.who.position().ok().and_then(|p| Some(p.up(m.who.dimensions().ok()?.height as f64 / 2.)));
+            let Some(body) = body.filter(|b| magic::clear(|p| world.get_block_state(p), eye, *b)) else { lost += 1; bot.wait_ticks(1).await; continue };
+            lost = 0;
+            if !magic::charged() { bot.wait_ticks(2).await; continue; }
+            let was = m.who.health().unwrap_or(0.);
+            magic::shoot(bot, body).await;
+            bot.wait_ticks(8).await;
+            shots += 1;
+            let now = if m.who.is_alive() { m.who.health().unwrap_or(was) } else { 0. };
+            if now < was { self.cast.0 += 1; } else { self.cast.1 += 1; }
+            println!("        對 {} 放火球，{was:.1} → {now:.1}，自己血 {:.1}", kind(m.kind), bot.health()?);
+        }
+        // 離開才能拿武器、放方塊。剛打完要等一下才給離開，這時候有怪物貼過來就再放
+        let begin = Instant::now();
+        while !magic::switch(bot, false).await? {
+            if begin.elapsed() > Duration::from_secs(60) || bot.health()? <= most() * 0.35 { println!("        離不開技能模式"); return Err(HOME.into()); }
+            if magic::charged() && let Some(f) = visible(bot, self.goal)?.into_iter().find(|f| f.far < 6.) && !crowded(bot, &f)? { magic::shoot(bot, f.body).await; }
+        }
+        println!("        {} 秒後離開技能模式，血 {:.1}", begin.elapsed().as_secs(), bot.health()?);
+        Ok(())
     }
     /// 四面圍起來，吃東西、等血回滿，再從別邊挖出去
     async fn hide(&mut self, near: &[BlockPos]) -> Try {
         let bot = self.bot;
         // 同一個地方躲太多次才算
         let spot = here(bot)?;
-        if apart(spot, self.base) > 40 { (self.hides, self.slips, self.duds, self.base) = (0, 0, 0, spot); }
+        if apart(spot, self.base) > 40 { (self.hides, self.slips, self.base) = (0, 0, spot); }
         self.hides += 1;
+        // 真的發生過：躲完一直往同一邊走，又看到同一隻，20 次以後就回家
+        if again(&mut self.stops, spot) { println!("        在這裡躲第二次了，等一下換個方向"); self.shut.push((spot, self.way)); if self.shut.len() > 24 { self.shut.remove(0); } }
         if !act::menace(bot, act::WARY)?.is_empty() { return self.slip(near).await; }
         if self.hides > 20 { println!("        躲太多次了"); return Err(HOME.into()); }
         // 懸崖邊和傳送門旁邊放不了牆，先退到圍得起來的地方，或挖進岩壁裡
@@ -566,10 +652,10 @@ impl<'a> Quest<'a> {
         if act::mend(bot).await.is_err() {
             println!("        圍起來還是被打，血 {:.1}", bot.health()?);
             if bot.health()? < most() * 0.6 { return Err(HOME.into()); }
-            let near = foes(bot, self.goal)?;
+            let near = foes(bot, self.goal, &self.calm)?;
             return if near.is_empty() { Ok(()) } else { self.slip(&near).await };
         }
-        foes(bot, self.goal).map(|_| ())
+        foes(bot, self.goal, &self.calm).map(|_| ())
     }
     /// 圍不起來，或是還有一段距離的精英怪：走到牠們看不到的地方，之後換個方向找。血不到六成、連躲五次都沒離開這附近，就回家
     async fn slip(&mut self, near: &[BlockPos]) -> Try {
@@ -593,7 +679,7 @@ impl<'a> Quest<'a> {
         act::wield(bot)?;
         let mut last = Instant::now();
         while last.elapsed() < Duration::from_secs(20) {
-            if !foes(bot, self.goal)?.is_empty() { return Err(SPOTTED.into()); }
+            if !foes(bot, self.goal, &self.calm)?.is_empty() { return Err(SPOTTED.into()); }
             if bot.health()? < most() * 0.5 { return self.hide(&[]).await; }
             if !m.who.is_alive() { println!("        打倒終界使者，血 {:.1}", bot.health()?); return Ok(()); }
             let eye = bot.eye_position()?;
@@ -612,7 +698,7 @@ impl<'a> Quest<'a> {
     async fn vault(&mut self) -> Try<Vec<BlockPos>> {
         let bot = self.bot;
         if bot.physics()?.is_in_lava() { climb(bot).await?; }
-        let near = foes(bot, self.goal)?;
+        let near = foes(bot, self.goal, &self.calm)?;
         if !near.is_empty() || bot.health()? < most() * 0.6 { self.hide(&near).await?; return Ok(vec![]); }
         if let Some(at) = biter(bot)? { act::fight(bot, at).await?; return Ok(vec![]); }
         if bot.hunger()?.food <= 17 { act::eat(bot).await?; }
@@ -950,6 +1036,56 @@ mod tests {
         // 穿著金靴子也算裝備齊了，少盾牌就不算
         let lack = |k: &[ItemKind]| k.iter().map(|&k| (k, 4)).collect::<Vec<_>>();
         assert!(geared(&lack(&[ItemKind::IronBoots, ItemKind::Bucket]), true) && !geared(&lack(&[ItemKind::IronBoots]), false) && !geared(&lack(&[ItemKind::Shield]), true));
+    }
+    /// 真的發生過：豬布林在 4 格外搆不到，原地揮了三次以後整趟都不打。現在走過去，走不到就放火球，都不行就不理
+    #[test]
+    fn deals_with_what_it_cannot_reach() {
+        use Answer::*;
+        assert_eq!(answer(3., HAND, Some(0), true, 0), Hit);
+        assert_eq!(answer(4., HAND, Some(2), true, 0), Near, "4 格外要走過去，不是原地揮");
+        assert_eq!(answer(4., DUEL, Some(0), true, 0), Hit, "會自己走過來的就等牠");
+        assert_eq!((answer(4., HAND, None, true, 0), answer(13., HAND, None, false, 0)), (Burn, Leave));
+        // 從頭到尾都白費力氣：不會一直重複，最後一定是不理
+        for spell in [true, false] { for path in [None, Some(0), Some(3)] {
+            let (mut waste, mut did) = (0, vec![]);
+            while did.last() != Some(&Leave) { let a = answer(4., HAND, path, spell, waste); waste += if a == Near { 1 } else { 3 }; did.push(a); assert!(did.len() < 12, "{did:?}"); }
+            assert_eq!(did.contains(&Burn), spell, "{did:?}");
+        } }
+        // 不理的：走到手邊、時間到、不理以後掉了血，都要再理
+        let calm = [(7, Instant::now() + Duration::from_secs(60), 85f32)];
+        assert!(idle(&calm, 7, 4., 84.2) && !idle(&calm, 8, 4., 85.) && !idle(&calm, 7, 2., 85.) && !idle(&calm, 7, 4., 82.));
+        assert!(!idle(&[(7, Instant::now() - Duration::from_secs(1), 85.)], 7, 4., 85.));
+    }
+    /// 豬布林站在高一點的地方：走上去打；站在爬不上去的柱子上、岩漿旁邊就走不到
+    #[test]
+    fn walks_up_to_a_monster() {
+        let (me, body) = (BlockPos::new(0, 60, 0), |x: f64, y: f64| Vec3::new(x + 0.5, y + 0.97, 0.5));
+        let flat = |p: BlockPos| Some(if p.y < 60 { Netherrack } else { Air }.into());
+        assert_eq!(post(flat, me, body(2., 60.), Goal::Rods).unwrap().len(), 0, "已經打得到");
+        let path = post(flat, me, body(6., 60.), Goal::Rods).unwrap();
+        assert!((3..=5).contains(&path.len()), "{}", path.len());
+        // x 2 開始高一格，x 3 開始高兩格，豬布林站在 x 5
+        let steps = |p: BlockPos| Some(if p.y < 60 + (p.x - 1).clamp(0, 2) { Netherrack } else { Air }.into());
+        let last = post(steps, me, body(5., 62.), Goal::Rods).unwrap().last().unwrap().to;
+        assert!(last.x >= 2 && last.center_bottom().up(1.62).distance_to(body(5., 62.)) < HAND, "{last:?}");
+        let pole = |p: BlockPos| Some(if p.y < 60 || p.x == 4 && p.z == 0 && p.y < 65 { Netherrack } else { Air }.into());
+        assert!(post(pole, me, body(4., 65.), Goal::Rods).is_none());
+        let lake = |p: BlockPos| Some(if p.y >= 60 { Air } else if p.y == 59 && p.x >= 5 { Lava } else { Netherrack }.into());
+        assert!(post(lake, me, body(5., 60.), Goal::Rods).is_none_or(|p| p.last().is_none_or(|s| s.to.x < 2)), "不停在岩漿旁邊");
+    }
+    /// 同一個地方躲兩次就換方向，不會一直往同一邊走
+    #[test]
+    fn turns_away_after_hiding_twice() {
+        let (mut stops, mut shut, n) = (vec![], vec![], Notes::default());
+        let (me, mut way, mut ways) = (BlockPos::new(-50, 52, -18), 0., vec![]);
+        for k in 0..12 {
+            way = n.way(me, way, &shut, true).unwrap();
+            ways.push(way as i32);
+            if again(&mut stops, me.east(k % 3)) { shut.push((me, way)); }
+        }
+        let all: HashSet<i32> = ways.iter().copied().collect();
+        assert!(all.len() == 6 && ways.windows(3).all(|w| w[0] != w[2]), "{ways:?}");
+        assert!(!again(&mut stops, me.east(30)), "別的地方重新算");
     }
     /// 旁邊有岩漿湖或懸崖就不近身打；藏在石頭裡的岩漿和矮矮的坡不算
     #[test]

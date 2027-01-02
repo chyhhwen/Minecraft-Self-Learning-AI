@@ -138,6 +138,9 @@ async fn quiver(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     }
     Ok(())
 }
+/// 路上做石鎬的石頭不到一組，要從箱子拿幾格深板岩圓石。cobble、deep 是身上的鵝卵石和深板岩圓石，兩種不能混著做。
+/// 真的發生過：鵝卵石全拿去燒了，身上 22 個深板岩圓石只夠做 7 把，出不了門，箱子裡卻有 278 個
+fn chips(cobble: i32, deep: i32, stored: i32) -> usize { (cobble.max(deep) < 64 && stored > 0) as usize }
 /// 從箱子補滿搭橋的、吃的和鎬
 async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     for (k, want, slot) in [(ItemKind::Dirt, 128, 64), (ItemKind::Cobblestone, 128, 64), (ItemKind::StonePickaxe, blaze::PICKS, 1), (ItemKind::Bread, 32, 64)] {
@@ -145,6 +148,10 @@ async fn pack(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         let name = boxes::name(k);
         if lack > 0 && boxes::holds(&name) > 0 { boxes::some(bot, all, &name, (lack as usize).div_ceil(slot)).await?; }
     }
+    let of = |k: ItemKind| act::count(bot, &vec![k].into());
+    let deep = boxes::name(ItemKind::CobbledDeepslate);
+    let lack = chips(of(ItemKind::Cobblestone)?, of(ItemKind::CobbledDeepslate)?, boxes::holds(&deep) as i32);
+    if lack > 0 { boxes::some(bot, all, &deep, lack).await?; }
     // 搭橋圍牆的還不夠，就拿地獄岩補。真的發生過：做石鎬用掉鵝卵石，差 2 塊去不成，箱子裡卻有 384 塊地獄岩
     for k in [ItemKind::Netherrack, ItemKind::CobbledDeepslate] {
         let (lack, name) = (FILL - act::count(bot, &act::filler())?, boxes::name(k));
@@ -339,6 +346,9 @@ mod tests {
     use super::*;
     #[test]
     fn remembers_what_it_left_at_home() { assert_eq!(stashed("diamond_sword 1\niron_ingot 2\n壞掉\n\n"), [("diamond_sword".to_string(), 1), ("iron_ingot".to_string(), 2)]); assert!(stashed("").is_empty()); }
+    /// 鵝卵石用光了就帶深板岩圓石；已經有一組，或箱子裡沒有，就不拿
+    #[test]
+    fn packs_other_stone_for_pickaxes() { assert_eq!((chips(0, 22, 278), chips(68, 0, 278), chips(0, 64, 278), chips(0, 22, 0)), (1, 0, 0, 0)); }
     use BlockKind::*;
     use std::collections::HashMap;
 
