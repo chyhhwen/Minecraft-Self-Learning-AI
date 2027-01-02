@@ -69,13 +69,13 @@ pub fn short(have: &Pile) -> Pile { keeps(have).into_iter().map(|(k, n)| { let n
 pub fn note(have: &Pile) -> Pile { *SAVE.lock().unwrap() = keeps(have); short(have) }
 /// 這種生肉要留幾塊做料理
 pub fn saved(k: ItemKind) -> i32 { of(&SAVE.lock().unwrap(), &boxes::name(k)) }
-/// 缺的東西裡有沒有要找動物的
-pub fn game(lack: &Pile) -> bool { GAME.iter().any(|g| of(lack, g.0) > 0) }
+/// 缺的東西裡有沒有要找動物的。皮革是做書櫃的，使用者 2027-01-02 說要她自己做，所以也為了皮革去打野外的牛
+pub fn game(lack: &Pile) -> bool { of(lack, "leather") > 0 || GAME.iter().any(|g| of(lack, g.0) > 0) }
 /// 看得到的動物裡，哪幾隻可以用、是不是擠奶。home 是在家附近：同一種留兩隻給柵欄養，三隻以上才打
 pub fn prey(all: &[(EntityKind, bool)], short: &Pile, bucket: bool) -> Vec<(usize, bool)> {
     all.iter().enumerate().filter_map(|(i, &(k, home))| {
         if k == EntityKind::Cow && bucket && of(short, "milk_bucket") > 0 { return Some((i, true)); }
-        let meat = GAME.iter().any(|g| g.1 == k && g.0 != "milk_bucket" && of(short, g.0) > 0);
+        let meat = k == EntityKind::Cow && of(short, "leather") > 0 || GAME.iter().any(|g| g.1 == k && g.0 != "milk_bucket" && of(short, g.0) > 0);
         (meat && (!home || all.iter().filter(|a| a.0 == k).count() > 2)).then_some((i, false))
     }).collect()
 }
@@ -194,5 +194,10 @@ mod tests {
         assert_eq!(prey(&[(Cow, false)], &want, true), [(0, false)]);
         assert_eq!(prey(&[(Cow, true)], &pile(&[("milk_bucket", 1), ("beef", 4)]), true), [(0, true)]);
         assert!(prey(&[(Cow, true)], &pile(&[("milk_bucket", 1)]), false).is_empty(), "身上沒有桶子");
+        // 缺皮革只打牛；家附近一樣留兩隻
+        let hide = pile(&[("leather", 45)]);
+        assert!(game(&hide) && !game(&pile(&[("leather", 0), ("glass", 3)])));
+        assert_eq!(prey(&[(Sheep, false), (Cow, false), (Pig, false)], &hide, true), [(1, false)]);
+        assert!(prey(&[(Cow, true), (Cow, true)], &hide, true).is_empty());
     }
 }

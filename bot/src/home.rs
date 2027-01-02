@@ -362,6 +362,7 @@ pub async fn visit(bot: &Client) -> Try<bool> {
         for (crop, secs) in [(Crop::Oak, 180), (Crop::Cane, 120)] { if let Err(e) = crate::grove::tend(bot, &fence, crop, secs).await { println!("        橡樹園和甘蔗：{e}"); } }
         if beacon && let Err(e) = crate::beacon::raise(bot, &fence).await { println!("        烽火台：{e}"); }
         if bloom && let Err(e) = crate::bloom::tend(bot, &fence).await { println!("        骨粉催花：{e}"); }
+        if let Err(e) = crate::manor::unload(bot).await { println!("        收成沒放好：{e}"); }
         if let Err(e) = crate::build::shut(bot, &fence).await { println!("        外圍的門：{e}"); }
         return Ok(true);
     }

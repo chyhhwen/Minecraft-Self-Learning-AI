@@ -1,6 +1,6 @@
 //! 順路找材料：探險的時候看到蓋東西缺的花、甘蔗、南瓜、樹葉、草和羊毛，就過去拿。
 //! 只拿野外的，別人蓋的東西旁邊和自己家裡的都不碰。甘蔗留最底下一格，會再長。
-//! 做料理要的肉和牛奶也在這裡找，見 feast.rs。不為了皮革殺野外的動物
+//! 做料理要的肉和牛奶、做書櫃要的皮革也在這裡找，見 feast.rs
 use crate::{act::{self, Try}, boxes, build, feast, go, nether, ranch, see::{self, Fence}, stock::Pile};
 use azalea::block::BlockState;
 use azalea::entity::metadata::SheepSheared;
@@ -17,7 +17,7 @@ const PLANTS: [(&str, BlockKind, How); 9] = [
     ("pink_tulip", BlockKind::PinkTulip, How::Pick), ("oxeye_daisy", BlockKind::OxeyeDaisy, How::Pick), ("sugar_cane", BlockKind::SugarCane, How::Upper),
     ("carved_pumpkin", BlockKind::Pumpkin, How::Carve), ("oak_leaves", BlockKind::OakLeaves, How::Shear), ("short_grass", BlockKind::ShortGrass, How::Shear),
 ];
-/// 這些缺了要留意，背包滿了也不丟。皮革是吃肉的時候順便拿的
+/// 這些缺了要留意，背包滿了也不丟
 pub const WILD: [&str; 11] = ["cornflower", "poppy", "dandelion", "pink_tulip", "oxeye_daisy", "sugar_cane", "carved_pumpkin", "oak_leaves", "short_grass", "white_wool", "leather"];
 /// 這幾種要有剪刀
 const SHEARY: [&str; 4] = ["carved_pumpkin", "oak_leaves", "short_grass", "white_wool"];
@@ -37,8 +37,8 @@ static LOST: Mutex<Vec<i32>> = Mutex::new(vec![]);
 
 /// 缺的東西裡有沒有要用剪刀的
 pub fn sheary(lack: &Pile) -> bool { SHEARY.iter().any(|k| lack.contains_key(*k)) }
-/// 缺的東西裡有沒有出門找得到的。皮革是殺自己養的牛來的；沒有剪刀就拿不到要剪的
-pub fn seek(lack: &Pile, shears: bool) -> bool { feast::game(lack) || WILD.iter().any(|k| *k != "leather" && (shears || !SHEARY.contains(k)) && lack.contains_key(*k)) }
+/// 缺的東西裡有沒有出門找得到的。沒有剪刀就拿不到要剪的
+pub fn seek(lack: &Pile, shears: bool) -> bool { feast::game(lack) || WILD.iter().any(|k| (shears || !SHEARY.contains(k)) && lack.contains_key(*k)) }
 /// wide 格內可以拿的，近的在前面：在哪裡、拿來做什麼、怎麼拿
 fn spots(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, wide: i32, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, &'static str, How)> {
     let want: Vec<_> = PLANTS.iter().filter(|p| lack.get(p.0).is_some_and(|&n| n > 0) && (shears || !matches!(p.2, How::Shear | How::Carve))).collect();
@@ -106,14 +106,16 @@ pub async fn step(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
             return Ok(true);
         }
     }
-    if feast::game(lack) { graze(bot, fence).await } else { Ok(false) }
+    if feast::game(lack) { graze(bot, fence, lack).await } else { Ok(false) }
 }
-/// 料理要的肉和牛奶：看到野外的牛、豬、羊就過去。柵欄裡的、有名字的、別人蓋的東西旁邊的都不碰。回傳有沒有做
-async fn graze(bot: &Client, fence: &Fence) -> Try<bool> {
+/// 料理要的肉和牛奶、書櫃要的皮革：看到野外的牛、豬、羊就過去。柵欄裡的、有名字的、別人蓋的東西旁邊的都不碰。回傳有沒有做
+async fn graze(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
     let (me, gates) = (see::block_at(bot.position()?), build::gates(bot)?);
     let all: Vec<(EntityRef, EntityKind, BlockPos)> = see::animals(bot)?.into_iter().filter_map(|e| { let (k, p) = (e.kind().ok()?, see::block_at(e.position().ok()?)); Some((e, k, p)) }).filter(|a| !ranch::penned(&gates, a.2)).collect();
     if all.is_empty() || !act::menace(bot, act::WARY)?.is_empty() { return Ok(false); }
-    let short = feast::short(&feast::larder(bot, &boxes::all())?);
+    let hides = lack.get("leather").copied().unwrap_or(0);
+    let mut short = feast::short(&feast::larder(bot, &boxes::all())?);
+    if hides > 0 { short.insert("leather".into(), hides); }
     let bucket = act::count(bot, &ItemKind::Bucket.into())? > 0;
     for (i, milk) in feast::prey(&all.iter().map(|a| (a.1, ranch::local(&gates, a.2))).collect::<Vec<_>>(), &short, bucket) {
         let (e, k, p) = &all[i];
@@ -122,7 +124,9 @@ async fn graze(bot: &Client, fence: &Fence) -> Try<bool> {
         let built = { let world = bot.world()?; let world = world.read(); nether::others(|q| world.get_block_state(q), *p, 0, fence) };
         if see::close(*p, &built) { continue; }
         let name = match k { EntityKind::Cow => "牛", EntityKind::Pig => "豬", _ => "羊" };
-        println!("        找材料：看到{name}，在 {} 格外，過去{}", nether::apart(*p, me), if milk { "擠牛奶" } else { "打來做料理" });
+        println!("        找材料：看到{name}，在 {} 格外，過去{}", nether::apart(*p, me), if milk { "擠牛奶" } else if hides > 0 && *k == EntityKind::Cow { "打來拿皮革" } else { "打來做料理" });
+        let skin = || act::count(bot, &vec![ItemKind::Leather].into());
+        let had = skin()?;
         let did = tokio::time::timeout(std::time::Duration::from_secs(90), async {
             ranch::near(bot, fence, e).await?;
             if milk { return milk_from(bot, e).await; }
@@ -133,7 +137,7 @@ async fn graze(bot: &Client, fence: &Fence) -> Try<bool> {
         }).await.unwrap_or_else(|_| Err("追太久了".into()));
         act::press(bot, (None, false));
         match did {
-            Ok(()) => { let left = feast::short(&feast::larder(bot, &boxes::all())?); println!("        找材料：拿到了，{}", if left.is_empty() { "料理要的都齊了".into() } else { "還缺 ".to_string() + & left.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、") }); }
+            Ok(()) => { let got = skin()? - had; if got > 0 { println!("        找材料：皮革拿到 {got} 張，還缺 {} 張", (hides - got).max(0)); } let left = feast::short(&feast::larder(bot, &boxes::all())?); println!("        找材料：拿到了，{}", if left.is_empty() { "料理要的都齊了".into() } else { "還缺 ".to_string() + & left.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、") }); }
             Err(e) => { println!("        {name}沒拿成：{e}"); LOST.lock().unwrap().push(id); }
         }
         return Ok(true);
@@ -228,11 +232,11 @@ pub async fn pluck(bot: &Client, fence: &Fence, lack: &Pile, shears: bool, no: i
 mod tests {
     use super::*;
     use BlockKind::*;
-    /// 皮革不用出門找；要剪的，有剪刀才算
+    /// 要剪的，有剪刀才算；缺皮革也要出門找牛
     #[test]
     fn seeks_only_what_is_out_there() {
         let lack = |all: &[&str]| all.iter().map(|k| (k.to_string(), 3)).collect::<Pile>();
-        for (all, bare, sharp) in [(&[][..], false, false), (&["leather", "glass"], false, false), (&["oak_leaves", "white_wool", "leather"], false, true), (&["poppy"], true, true), (&["sugar_cane", "oak_leaves"], true, true)] {
+        for (all, bare, sharp) in [(&[][..], false, false), (&["glass"], false, false), (&["leather", "glass"], true, true), (&["oak_leaves", "white_wool"], false, true), (&["poppy"], true, true), (&["sugar_cane", "oak_leaves"], true, true)] {
             assert_eq!((seek(&lack(all), false), seek(&lack(all), true)), (bare, sharp), "{all:?}");
         }
     }

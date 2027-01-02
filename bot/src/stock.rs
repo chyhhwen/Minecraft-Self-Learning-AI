@@ -308,6 +308,10 @@ mod tests {
         // 一根原木 4 片木板，石頭只有一個，玻璃沒有
         assert_eq!(afford(["cobblestone", "cobblestone", "glass", "oak_planks", "oak_planks", "oak_planks", "oak_planks", "oak_planks"], &have, 99), pile(&[("cobblestone", 1), ("oak_planks", 4)]));
         assert_eq!(afford(["cobblestone", "oak_planks"], &have, 1), pile(&[("cobblestone", 1)]));
+        // 書櫃湊到 3 張皮革就先做一個；甘蔗夠的話只缺皮革
+        let have = pile(&[("leather", 7), ("sugar_cane", 291), ("oak_log", 64)]);
+        assert_eq!(afford(["bookshelf"; 15], &have, 99), pile(&[("bookshelf", 2)]));
+        assert_eq!(plan(&pile(&[("bookshelf", 15)]), &have).lack, pile(&[("leather", 38)]));
         // 半磚一次做 6 個，剩的下一塊接著用
         assert_eq!(afford(vec!["cobblestone_slab"; 8], &pile(&[("cobblestone", 3)]), 99), pile(&[("cobblestone_slab", 6)]));
     }

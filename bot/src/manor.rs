@@ -330,6 +330,19 @@ fn bales(bag: i32, kept: i32, room: i32) -> (i32, i32) {
     let take = (spare - bag).min((room - 4).clamp(0, 10) * 64).max(0);
     (take, spare.min(bag + take) / 9)
 }
+/// 收田收來的
+const HARVEST: [ItemKind; 8] = [ItemKind::Wheat, ItemKind::WheatSeeds, ItemKind::Carrot, ItemKind::Potato, ItemKind::HayBlock, ItemKind::OakLog, ItemKind::OakSapling, ItemKind::SugarCane];
+/// 收完田背包很滿的話，放好再出門。真的發生過：收田是回家的最後一件事，收完背包滿了，一出門就又回家，
+/// 整地、蓋城、收田整輪重做一次，一個多小時都沒有出去找材料
+pub async fn unload(bot: &Client) -> Try {
+    if act::room(bot)? >= 8 || !home::warp(bot).await? { return Ok(()); }
+    println!("        收成塞滿背包了，放好再出門");
+    if let Err(e) = bale(bot).await { println!("        小麥沒壓好：{e}"); }
+    if let Err(e) = boxes::store(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        放東西沒弄完：{e}"); }
+    if act::room(bot)? < 8 && let Err(e) = boxes::stow(bot, &build::boxes(bot)?.unwrap_or_default(), &HARVEST).await { println!("        收成沒放完：{e}"); }
+    println!("        背包空出 {} 格", act::room(bot)?);
+    home::leave(bot).await
+}
 /// 多的小麥壓成乾草塊，9 個變 1 個。真的發生過：大田一直收，七千多個小麥把箱子和背包塞滿，
 /// 背包滿了就不能挖，好幾個小時每趟都做 0 件
 async fn bale(bot: &Client) -> Try {
@@ -486,7 +499,7 @@ pub struct Ledger { /** 一叢甘蔗都還沒種 */ fallow: bool, /** 沒東西�
 impl Ledger {
     pub fn new() -> Ledger { Ledger { boxes: boxes::all(), ..Default::default() } }
     /// 剛從家裡出來，箱子裡的東西會變
-    pub fn left(&mut self, bot: &Client, farmer: &Farmer, now: u32) -> Try { (self.boxes, self.out) = (boxes::all(), now); self.look(bot, farmer)?; self.miss(bot, &stock::with(&stock::bag(bot)?, &self.boxes))?; Ok(()) }
+    pub fn left(&mut self, bot: &Client, farmer: &Farmer, now: u32) -> Try { (self.boxes, self.out) = (boxes::all(), now); self.look(bot, farmer)?; self.miss(bot, &stock::with(&stock::bag(bot)?, &self.boxes))?; let all = LACK.lock().unwrap().iter().take(8).map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、"); if !all.is_empty() { println!("        出門前算好，還缺：{all}"); } Ok(()) }
     fn look(&mut self, bot: &Client, farmer: &Farmer) -> Try {
         self.need = build::todo_now(bot)?;
         (self.hurt, self.digs) = (build::damage(bot)?, build::digs(bot)?);
@@ -665,5 +678,8 @@ mod tests {
         assert_eq!(tally(&need(&[("andesite", 18)]), &map(&[("andesite", 4)])), (4, 4, map(&[])), "安山岩只算手上有的");
         assert_eq!(tally(&need(&[("cobblestone", 18), ("cobblestone_slab", 2)]), &map(&[("cobblestone", 9)])), (20, 9, map(&[("cobblestone", 12)])), "半磚一次要用三個");
         assert_eq!(tally(&need(&[("glass_pane", 16)]), &map(&[])), (0, 0, map(&[("glass", 6)])));
+        // 附魔台的書櫃：甘蔗和木頭都有，只差皮革。有 4 張就先做一個
+        let shelf = |hides: i32| tally(&need(&[("bookshelf", 15)]), &map(&[("sugar_cane", 291), ("oak_log", 64), ("leather", hides)]));
+        assert_eq!((shelf(0), shelf(4)), ((0, 0, map(&[("leather", 45)])), (1, 1, map(&[("leather", 41)]))));
     }
 }

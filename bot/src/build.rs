@@ -617,8 +617,13 @@ fn can(chunks: &ChunkStorage, perch: Perch, reach: f64, at: BlockPos, need: Need
     }.filter(|(_, p)| !perch.blind(*p))
 }
 
-/// 一次最多看幾件做不到的。高的建築一次有幾百件搆不到，全部看完要好幾秒，人會站著發呆
+/// 一次最少看幾件做不到的才能停。高的建築一次有幾百件搆不到，全部看完要好幾秒，人會站著發呆
 const LOOKS: usize = 24;
+/// 看了這麼多毫秒才停。看得快就多看幾件，不然每 24 件就把整張圖重算一次。
+/// 真的發生過：外城整地剩兩千多格，一趟跳過了 374 次 24 件，遊戲一直卡住
+const GLANCE: u128 = 80;
+/// 六面都被整塊的方塊包住，站在哪裡都看不到
+fn walled(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos) -> bool { [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().all(|&(x, y, z)| at(p + BlockPos::new(x, y, z)).is_some_and(|s| s.is_collision_shape_full())) }
 /// 旁邊有沒有東西可以貼。沒有的話，站哪裡都放不上去
 fn held(at: impl Fn(BlockPos) -> Option<BlockState>, p: BlockPos, want: &str) -> bool {
     let wall = |x: i32, y: i32, z: i32| at(p + BlockPos::new(x, y, z)).is_some_and(|s| !s.is_air() && !opens(s));
@@ -682,10 +687,11 @@ fn next_in(around: i32, chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me:
     // 只從地面和角樓的樓板開始墊。站到樹上或屋頂上的話，會下不來
     for (&p, &n) in walk.iter().filter(|(p, _)| (p.y <= from.y + 2 || loft::on(from, **p).is_some() || at(p.down(1)).is_some_and(earth)) && loft::hung(at, from, **p).is_none() && !bad.contains(&lost(**p))) { columns.entry((p.x, p.z)).or_default().push((p, n)); }
     let empty = |p| at(p).is_some_and(|s| see::solid(s).is_none());
-    let (mut seen, mut tried) = (vec![], 0);
+    let (mut seen, mut tried, begun) = (vec![], 0, std::time::Instant::now());
     for &(target, need) in left {
         seen.push(target);
         if need == Need::Put && !held(at, target, want(target)) { continue; }
+        if need != Need::Put && walled(at, target) { continue; }
         let mut all: Vec<(i32, Perch)> = vec![];
         for x in -4..=4 { for z in -4..=4 { for &(base, far) in columns.get(&(target.x + x, target.z + z)).into_iter().flatten() {
             for high in 0..=(target.y + 3 - base.y).clamp(0, 40) {
@@ -706,7 +712,7 @@ fn next_in(around: i32, chunks: &ChunkStorage, plan: &Draft, from: BlockPos, me:
         };
         if let Some(best) = good.into_iter().map(|(c, p)| (gain(p) / (c as f32 + 15.), p)).max_by(|a, b| a.0.total_cmp(&b.0)) { return Ok(best.1); }
         tried += 1;
-        if tried >= LOOKS { break; }
+        if tried >= LOOKS && begun.elapsed().as_millis() >= GLANCE { break; }
     }
     Err(seen)
 }
@@ -2136,6 +2142,7 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
             if !left.is_empty() {
                 println!("        先跳過 {} 件：{}", left.len(), left.iter().take(6).map(|(p, n)| format!("{n:?} {} {} {} {}", p.x, p.y, p.z, kind(&want(*p)))).collect::<Vec<_>>().join("、"));
                 later.extend(left.into_iter().map(|a| a.0));
+                bot.wait_ticks(1).await; // 讓遊戲時鐘走一下。真的發生過：外城兩千多格一批一批算，連著二十幾批，卡了幾秒
                 continue;
             }
             // 人在高處，走不到別的地方：往下挖回地面，拆到自己房子的話之後會補
@@ -2879,6 +2886,43 @@ mod tests {
             println!("  漏 {} {} {}：{:?}", d.x - 342, d.y + 64, d.z - 80, (-2..=2).map(|y| (at(p.up(y)).map(BlockKind::from), plan.get(&(d.x, d.y + y, d.z)).cloned())).collect::<Vec<_>>());
         }
         assert!(out.is_empty());
+    }
+    /// 外城整地在真地形上算得夠快：NOW 是快照，ME 是人在哪裡。照真的那樣挑地方、挖、跳過，數一共算了幾輪、花多久
+    #[test]
+    fn levels_without_freezing() {
+        let (Some((_near, chunks, off)), Ok(me)) = (recorded(), std::env::var("ME")) else { return };
+        let n: Vec<i32> = me.split_whitespace().map(|n| n.parse().unwrap()).collect();
+        let mut site = Site::load().unwrap();
+        site.from = BlockPos::new(site.from.x - off.x, site.from.y, site.from.z - off.z);
+        let (from, plan) = (site.from, site.draft());
+        let mut me = BlockPos::new(n[0] - off.x, n[1], n[2] - off.z);
+        let (mut later, mut bad, mut dug, mut skips, mut longest) = (HashSet::new(), HashSet::new(), 0, 0, 0);
+        let (mut list, mut pick) = (0, 0);
+        let begun = std::time::Instant::now();
+        for round in 0..600 {
+            let t = std::time::Instant::now();
+            let at = |p| chunks.get_block_state(p);
+            let mut left: Vec<(BlockPos, Need)> = queue(at, &plan, from).into_iter().filter(|a| a.2 == Need::Clear && beyond(from, a.1) && !later.contains(&a.1) && at(a.1).is_some()).map(|a| (a.1, a.2)).collect();
+            if left.is_empty() || dug >= 400 { println!("第 {round} 輪做完"); break; }
+            nearest(&plan, from, me, &mut left);
+            left.truncate(CLOSE);
+            list += t.elapsed().as_millis();
+            let t2 = std::time::Instant::now();
+            let got = next_in(8, &chunks, &plan, from, me, &left, 4.35, &bad);
+            pick += t2.elapsed().as_millis();
+            longest = longest.max(t.elapsed().as_millis());
+            match got {
+                Ok(p) => {
+                    let can_do: Vec<BlockPos> = left.iter().map(|a| a.0).filter(|&t| can(&chunks, p, 4.35, t, Need::Clear, "air").is_some()).collect();
+                    if can_do.is_empty() { bad.insert(lost(p.base)); continue; }
+                    (me, dug) = (p.base, dug + can_do.len());
+                    for t in can_do { chunks.set_block_state(t, BlockState::AIR); }
+                }
+                Err(seen) => { skips += 1; later.extend(seen); }
+            }
+        }
+        println!("挖了 {dug} 格，跳過 {skips} 輪共 {} 格，花 {} 毫秒（列清單 {list}、挑地方 {pick}），最久一輪 {longest} 毫秒", later.len(), begun.elapsed().as_millis());
+        assert!(dug >= 200, "一直在跳過，沒有挖到");
     }
     /// 現在真的樣子：NOW 是網頁的 /blocks 存下來的檔，ME 是人在哪裡（64 高的那種座標）。
     /// 門口挖得開、底下的水撈得到，撈完蓋得完，而且她走得進去

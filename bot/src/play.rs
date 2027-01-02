@@ -136,7 +136,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     crate::build::trust(bot).await?;
     // 有家的話，先回家修理、放東西，再出門
     state.0.lock().unwrap().doing = "回家".into();
-    match crate::home::visit(bot).await { Ok(true) => { println!("從家裡出發"); mood::say(bot, Mood::Start); }, Ok(false) => {} Err(e) => println!("        {e}") }
+    let went = crate::home::visit(bot).await;
+    match &went { Ok(true) => { println!("從家裡出發"); mood::say(bot, Mood::Start); }, Ok(false) => {} Err(e) => println!("        {e}") }
     crate::ticket::file(bot).await;
     let (mut home, c) = (see::block_at(bot.position()?), see::AREA as i32 / 2);
     println!("從 {} {} {} 開始，不限制範圍", home.x, home.y, home.z);
@@ -191,6 +192,8 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut muddy = 0; // 黏土也一樣
     let (mut seeking, mut seek) = (0, false); // 缺花和甘蔗這些，什麼時候要專程出門找，和這趟探險是不是去找的
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
+    // 一開始那次回家也要算缺什麼。真的發生過：只有後來回家才算，重連以後清單一直是空的
+    if matches!(went, Ok(true)) { ledger.left(bot, &farmer, 0)?; }
     let mut tidying = crate::reclaim::EVERY / 4; // 第幾 tick 之後才專程去收以前留下的工作台和熔爐
     let mut nap = [0; 4]; // 回家、顧田、挖岩漿、探險：剛剛做不了的，到第幾 tick 以前先不要選
     let mut denied = 0; // 沒有家的時候，連續幾次伺服器不讓挖：重生點受保護，要先走開
