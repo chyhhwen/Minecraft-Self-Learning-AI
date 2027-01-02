@@ -48,11 +48,12 @@ ul,ol{list-style:none;margin:0;padding:0}#info p{margin:0}.tip{font-size:13px;co
 #bag .slots+h2,#bag ul+h2{margin-top:14px}
 #wear{font-size:13px;line-height:1.35;display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;margin-top:6px}#wear li{display:flex;align-items:center;gap:8px}#wear .slot{flex:none}#wear small{color:var(--dim);font-size:12px}
 #bag:empty,#hud:has(#bar:empty){display:none}
-/* 收起全部的介面，只剩遊戲畫面。滑鼠動一下才看得到放回來的按鈕，不動就淡掉；不在線上的那句話還是會寫 */
+/* 收起全部的介面，只剩遊戲畫面，和下面正中間她的 OS。滑鼠動一下才看得到放回來的按鈕，不動就淡掉；不在線上的那句話還是會寫 */
 #back{display:none;bottom:16px;right:16px;min-height:44px;padding:0 18px;border-radius:22px;font-weight:600;transition:opacity .25s}
-.bare #left,.bare #ai,.bare #hud,.bare #tags{display:none}.bare #back{display:block}
+.bare #left,.bare #ai,.bare #life,.bare #bar,.bare #tags,.bare #hud:has(#mind:empty){display:none}
+.bare #hud{left:50%;bottom:24px;max-width:calc(100vw - 32px);padding:10px 20px}.bare #mind{margin:0}.bare #back{display:block}
 .bare.calm #back{opacity:0;pointer-events:none}.bare.calm #gl{cursor:none}
-@media(prefers-reduced-motion:reduce){#back{transition:none}}
+@media(prefers-reduced-motion:reduce){#back{transition:none}}@media(max-width:900px){#back{bottom:auto;top:16px}}
 #msg{top:50%;left:50%;transform:translate(-50%,-50%);font-size:17px}#msg:empty{display:none}
 button,select{font:inherit;color:inherit;border:0;background:var(--fill);border-radius:10px;min-height:32px;padding:0 12px;cursor:pointer;touch-action:manipulation}select option{background:var(--solid);color:var(--ink)}
 button:active{background:var(--press)}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:3px solid var(--blue);outline-offset:2px}

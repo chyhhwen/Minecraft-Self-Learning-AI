@@ -35,7 +35,8 @@ async fn answer(mut tab: TcpStream, bot: Client, log: State) -> io::Result<()> {
     let n = tab.read(&mut ask).await?;
     let path = String::from_utf8_lossy(&ask[..n]).split(' ').nth(1).unwrap_or_default().to_string();
     let (kind, body) = match path.as_str() {
-        "/" => ("text/html; charset=utf-8", include_bytes!("view.html").to_vec()),
+        // 先讀檔案，改了網頁重新整理就看得到，不用重新建置。檔案不見了才用包在程式裡的
+        "/" => ("text/html; charset=utf-8", std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/src/view.html")).unwrap_or_else(|_| include_bytes!("view.html").to_vec())),
         "/live" => return live(tab, bot, log).await,
         "/blocks" => ("application/octet-stream", blocks(&bot).unwrap_or_default()),
         "/game.jar" => ("application/octet-stream", game().unwrap_or_default()),
