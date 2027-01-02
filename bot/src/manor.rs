@@ -486,7 +486,7 @@ pub struct Ledger { /** 一叢甘蔗都還沒種 */ fallow: bool, /** 沒東西�
 impl Ledger {
     pub fn new() -> Ledger { Ledger { boxes: boxes::all(), ..Default::default() } }
     /// 剛從家裡出來，箱子裡的東西會變
-    pub fn left(&mut self, bot: &Client, farmer: &Farmer, now: u32) -> Try { (self.boxes, self.out) = (boxes::all(), now); self.look(bot, farmer) }
+    pub fn left(&mut self, bot: &Client, farmer: &Farmer, now: u32) -> Try { (self.boxes, self.out) = (boxes::all(), now); self.look(bot, farmer)?; self.miss(bot, &stock::with(&stock::bag(bot)?, &self.boxes))?; Ok(()) }
     fn look(&mut self, bot: &Client, farmer: &Farmer) -> Try {
         self.need = build::todo_now(bot)?;
         (self.hurt, self.digs) = (build::damage(bot)?, build::digs(bot)?);
@@ -494,19 +494,16 @@ impl Ledger {
         self.fallow = crate::grove::fallow(bot)?;
         Ok(())
     }
-    /// AI 選下一件事要知道的。fresh 是再往外走看得到幾個新的區塊
-    pub fn life(&mut self, bot: &Client, farmer: &Farmer, miner: &Miner, fresh: u32, now: u32) -> Try<Life> {
-        let me = see::block_at(bot.position()?);
+    /// 算缺哪些原料，記下來給找材料和畫面看。回傳還差幾塊、手上做得出幾塊。出門的時候就要算：
+    /// 真的發生過：等到 AI 選下一件事才算，重連以後 25 分鐘都有事做，清單一直是空的，黏土和沙子都沒去挖
+    fn miss(&mut self, bot: &Client, have: &Pile) -> Try<(u32, u32)> {
         let home = build::door();
-        let far = home.map_or(0, |h| crate::nether::apart(h, me));
-        if home.is_some() && far <= life::NEAR && !miner.busy(now) { self.look(bot, farmer)?; }
-        let have = stock::with(&stock::bag(bot)?, &self.boxes);
-        let (left, ready, mut lack) = tally(&self.need, &have);
-        plan_ahead(&mut lack, &have);
-        let more = thin(&have);
+        let (left, ready, mut lack) = tally(&self.need, have);
+        plan_ahead(&mut lack, have);
+        let more = thin(have);
         if more > 0 { *lack.entry("cobblestone".into()).or_default() += more; }
         // 出遠門要帶材料路上做鎬，家裡不夠就先挖、先砍
-        for (k, n) in crate::trek::short(&have) { let old = lack.entry(k.to_string()).or_default(); *old = n.max(*old); }
+        for (k, n) in crate::trek::short(have) { let old = lack.entry(k.to_string()).or_default(); *old = n.max(*old); }
         // 甘蔗要先有第一根才種得起來。真的發生過：現在蓋的東西用不到就不算缺，一直沒去拿
         if home.is_some() && self.fallow && have.get("sugar_cane").is_none_or(|&n| n == 0) { lack.insert("sugar_cane".into(), SPROUTS); }
         // 料理缺的肉和牛奶，出門順路找
@@ -517,6 +514,16 @@ impl Ledger {
         most.sort_by_key(|a| -a.1);
         *LACK.lock().unwrap() = most;
         self.lack = lack;
+        Ok((left, ready))
+    }
+    /// AI 選下一件事要知道的。fresh 是再往外走看得到幾個新的區塊
+    pub fn life(&mut self, bot: &Client, farmer: &Farmer, miner: &Miner, fresh: u32, now: u32) -> Try<Life> {
+        let me = see::block_at(bot.position()?);
+        let home = build::door();
+        let far = home.map_or(0, |h| crate::nether::apart(h, me));
+        if home.is_some() && far <= life::NEAR && !miner.busy(now) { self.look(bot, farmer)?; }
+        let have = stock::with(&stock::bag(bot)?, &self.boxes);
+        let (left, ready) = self.miss(bot, &have)?;
         // 金子要鐵鎬或鑽石鎬才挖得到
         let fine = act::count(bot, &vec![ItemKind::IronPickaxe, ItemKind::DiamondPickaxe, ItemKind::NetheritePickaxe].into())? > 0;
         self.gold = if fine && act::lacks(bot)?.is_empty() { crate::smith::gold(&have, crate::smith::left(bot)?.len()) } else { 0 };

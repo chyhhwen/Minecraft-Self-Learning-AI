@@ -132,6 +132,11 @@ const SEEDS: [(Need, ItemKind); 3] = [
     (Need { what: ItemKind::Carrot, hall: FARM, n: 2, most: 50., once: true }, ItemKind::Carrot),
     (Need { what: ItemKind::Potato, hall: FARM, n: 2, most: 50., once: true }, ItemKind::Potato),
 ];
+/// 使用者同意可以花金幣買的材料，一行一個名字。沒有這個檔就都不買
+const ALLOW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/allow.txt");
+fn allowed(list: &str, name: &str) -> bool { list.lines().any(|l| l.trim() == name) }
+/// 附魔台旁邊的書櫃，一次最多花多少。自己做 15 個要 45 張皮革，她沒有牛
+const SHELVES: f64 = 400.;
 /// 「購買：59.29」
 fn costs(lines: &[String]) -> Option<f64> { lines.iter().find_map(|l| l.trim().strip_prefix("購買：")?.replace(',', "").split_whitespace().next()?.parse().ok()) }
 /// 站在家裡：缺的小東西買一買
@@ -143,6 +148,8 @@ pub async fn supply(bot: &Client) -> Try {
     if !crate::fish::rod(bot)? && lines > 0 { order(bot, &Need { n: lines, ..LINE }).await?; }
     // 貨架會輪替，賣小麥的時候剛看到有才去買
     let seen = std::fs::read_to_string(PRICES).unwrap_or_default();
+    let shelves = crate::build::todo_now(bot)?.iter().filter(|k| *k == "bookshelf").count() as i32 - has(ItemKind::Bookshelf)?;
+    if shelves > 0 && allowed(&std::fs::read_to_string(ALLOW).unwrap_or_default(), "bookshelf") && fresh(&seen, "bookshelf", unix()) { order(bot, &Need { what: ItemKind::Bookshelf, hall: SHOP, n: shelves, most: SHELVES, once: false }).await?; }
     for (need, got) in &SEEDS { if fresh(&seen, &boxes::name(need.what), unix()) && has(*got)? == 0 { order(bot, need).await?; } }
     Ok(())
 }
@@ -447,6 +454,7 @@ mod tests {
     /// 剛看過才算有貨；馬鈴薯不會跟烤馬鈴薯搞混
     #[test]
     fn buys_seeds_only_when_on_the_shelf() {
+        assert!(allowed("bookshelf\r\n", "bookshelf") && !allowed("", "bookshelf") && !allowed("bookshelf2", "bookshelf"));
         let seen = "baked_potato 5.1 0 1000\ncarrot 3.2 -4 1000\n";
         assert_eq!((fresh(seen, "carrot", 1599), fresh(seen, "carrot", 1600), fresh(seen, "potato", 1500), fresh("", "carrot", 0)), (true, false, false, false));
     }

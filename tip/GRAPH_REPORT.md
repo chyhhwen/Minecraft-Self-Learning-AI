@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 75 個程式檔、1954 個函式、112 個型別、107 節文件。測試不算。
-- 5,990 條找到的關係（程式或文件裡真的寫著），510 條推測的（用名字或用字猜的，可能錯）。
+- 77 個程式檔、2003 個函式、114 個型別、109 節文件。測試不算。
+- 6,161 條找到的關係（程式或文件裡真的寫著），519 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -11,29 +11,29 @@
 
 | 檔案 | 連到幾個檔 | 做什麼 |
 |---|--:|---|
-| `act` | 56 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
-| `see` | 53 | 把真的方塊分成迷你世界的種類 |
-| `build` | 43 | 量地、整地、照設計圖蓋、驗收 |
-| `trial` | 39 | 在本機測試伺服器上自己試 30 項 |
-| `play` | 38 | 讓 AI 玩一場，每一步印「任務：動作」 |
+| `act` | 57 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
+| `see` | 54 | 把真的方塊分成迷你世界的種類 |
+| `build` | 45 | 量地、整地、照設計圖蓋、驗收 |
+| `trial` | 40 | 在本機測試伺服器上自己試 30 項 |
+| `play` | 39 | 讓 AI 玩一場，每一步印「任務：動作」 |
 | `boxes` | 34 | 新家的分類箱，放東西和拿東西 |
-| `go` | 31 | 走到指定的座標、游泳、掉進水裡游上岸 |
+| `go` | 32 | 走到指定的座標、游泳、掉進水裡游上岸 |
 | `menu` | 31 | 讀伺服器外掛的選單，筆記在 classes.md |
 
 | 函式 | 幾個檔在用 | 做什麼 |
 |---|--:|---|
-| `see::block_at` | 48 | 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡 |
-| `act::count` | 35 | 背包裡有幾個 |
+| `see::block_at` | 49 | 腳站在哪一格。站在半磚或農地上時高度有小數，加 0.5 才不會算到地板裡 |
+| `act::count` | 36 | 背包裡有幾個 |
 | `act::block` | 30 | （沒寫說明） |
 | `act::halt` | 25 | 還在動就回到 me 的正中央停好 |
-| `act::break_block` | 21 | 挖掉一個方塊 |
+| `act::break_block` | 22 | 挖掉一個方塊 |
+| `trial::save` | 21 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
 | `act::face` | 20 | （沒寫說明） |
-| `trial::save` | 20 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
+| `act::room` | 19 | 背包還空幾格 |
 | `act::aim` | 18 | 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面 |
-| `act::room` | 18 | 背包還空幾格 |
 | `see::solid` | 17 | 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好 |
 | `boxes::holds` | 17 | 照上次的紀錄，箱子裡有幾個這種東西 |
-| `menu::title` | 16 | 外掛給的東西叫什麼，普通的東西沒有 |
+| `see::near` | 17 | 四周的生物和掉在地上的東西，近的排前面。 |
 
 ## 分成幾群
 
@@ -41,14 +41,14 @@
 
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
 - **manor、boxes、stock**：`manor`、`boxes`、`stock`、`potion`、`smith`、`bloom`、`enchant`、`feast`、`anvil`、`beacon`、`bed`
+- **act、home、farm**：`act`、`home`、`farm`、`brawl`、`grove`、`clay`、`light`、`soil`、`fell`、`grave`
 - **menu、coin、trace**：`menu`、`coin`、`trace`、`claim`、`lucky`、`ticket`、`deed`、`points`、`chart`、`daily`
-- **act、home、farm**：`act`、`home`、`farm`、`grove`、`brawl`、`soil`、`light`、`fell`、`grave`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`will`、`bow`
 - **go、nether、magic**：`go`、`nether`、`magic`、`dig`、`hunt`、`reclaim`、`swim`
 - **see、ranch、forage**：`see`、`ranch`、`forage`、`fish`、`villager`
+- **build、estate、north**：`build`、`estate`、`north`、`loft`
 - **mood、talk、gab**：`mood`、`talk`、`gab`、`words`
 - **web、main、again**：`web`、`main`、`again`、`pack`
-- **build、estate、loft**：`build`、`estate`、`loft`
 - **單獨的檔案**：`lib`、`scenes`
 
 ## 想不到的關係
@@ -72,14 +72,14 @@
 - `act` 和 `build`：63 條
 - `farm` 和 `see`：57 條
 - `go` 和 `see`：57 條
+- `build` 和 `manor`：42 條
 - `act` 和 `nether`：38 條
-- `build` 和 `manor`：38 條
 
 ## 規則和程式的對應（推測）
 
 看 `tip/rules.md` 的每一節和哪些檔的說明用字最像。
 
-- 每一步的順序：`ticket`、`play`
+- 每一步的順序：`ticket`
 - 保命：`brawl`、`magic`、`act`
 - 食物：`forage`
 - 火把和木炭：`light`
@@ -97,9 +97,9 @@
 
 ## 可以問的問題
 
-1. 為什麼 `act` 連到 56 個檔？要不要拆開？
+1. 為什麼 `act` 連到 57 個檔？要不要拆開？
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `manor::settle` 為什麼要用 `daily::claim`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 162 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 163 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`anvil`、`beacon`、`bed`、`bloom` 對不到規則的哪一節，規則漏寫了嗎？

@@ -1,7 +1,7 @@
 //! 北邊外城：照使用者看過的草圖，分成一小步一小步蓋。一步都在同一區，走路才不會太遠。
 //! 座標跟 estate.rs 一樣：(0, 0) 是內城的西北角，外城在 z 0 以北。這裡只決定長什麼樣子，怎麼蓋在 build.rs。
 //! 還沒放進來的：教堂、港口邊的兩座塔、港口、石橋、風車、城外的田和農舍
-use crate::estate::{self, At, Build, RED, SLATE, Taste, door, home, log, set, slab, stone, tower};
+use crate::estate::{At, Build, RED, SLATE, Taste, door, home, log, set, slab, stone, tower};
 use crate::stock::{self, Pile};
 use std::{collections::BTreeMap, sync::{Arc, Mutex}};
 
@@ -85,8 +85,10 @@ fn street(x: i32, z: i32) -> bool {
     let p = (x, z);
     along(p, &MAIN) <= 2.3 || ((x - SQUARE.0) as f32).hypot((z - SQUARE.1) as f32) < 8.5 || LANES.iter().any(|(l, w)| along(p, l) < *w)
 }
+/// 她以前的石頭小屋，箱子裡還有東西。搬走以前四周不整地也不鋪路，之後教堂蓋在這裡
+fn cabin(x: i32, z: i32) -> bool { (x - 69).abs() <= 4 && (z + 3).abs() <= 4 }
 /// 要整平到跟內城一樣高的地方：牆裡面全部，和牆外面走得過去的一條
-fn flat(x: i32, z: i32) -> bool { !harbour(x, z) && !(z > 2) && (inside(x, z) || along((x, z), &RING) < 4.5) }
+fn flat(x: i32, z: i32) -> bool { !harbour(x, z) && !cabin(x, z) && !(z > 2) && (inside(x, z) || along((x, z), &RING) < 4.5) }
 /// 北城門的這一格在哪座塔裡，塔和拱門才不會搶同一格
 fn towered(x: i32, z: i32) -> bool { TOWERS.iter().any(|&((a, c), r, ..)| ((x - a) as f32).hypot((z - c) as f32) <= r as f32 + 0.3) }
 /// 城門站的地方，牆到這裡為止
@@ -109,7 +111,7 @@ fn sketch(t: &Taste, n: usize) -> Build {
     match STEPS[n].1 {
         Opening => for x in [22, 23] { for z in 1..7 { for y in 0..4 { set(&mut b, (x, y, z), "air"); } set(&mut b, (x, -1, z), "cobblestone"); } },
         Level(..) => {}
-        Road(from, to) => for x in 8..96 { for z in from..to { if street(x, z) && !harbour(x, z) && !(z > 0) && !towered(x, z) && (inside(x, z) || z < -86 && along((x, z), &MAIN) < 2.3) && (gated(x, z) || along((x, z), &RING) > 1.9) { set(&mut b, (x, -1, z), paving(x, z)); } } },
+        Road(from, to) => for x in 8..96 { for z in from..to { if street(x, z) && !harbour(x, z) && !cabin(x, z) && !(z > 0) && !towered(x, z) && (inside(x, z) || z < -86 && along((x, z), &MAIN) < 2.3) && (gated(x, z) || along((x, z), &RING) > 1.9) { set(&mut b, (x, -1, z), paving(x, z)); } } },
         Wall(n) => wall(&mut b, n),
         Tower(n) => turret(&mut b, TOWERS[n]),
         Arch => arch(&mut b),
@@ -190,7 +192,7 @@ fn market(b: &mut Build) {
         let (p, q) = (x + i + a, z + j + c);
         set(b, (p, 3, q), if a % 2 == 1 { "white_wool" } else if n % 2 == 1 { "red_wool" } else { "blue_wool" });
         if [0, 3].contains(&a) && [0, 3].contains(&c) { for y in 0..3 { set(b, (p, y, q), "oak_fence east=false,north=false,south=false,waterlogged=false,west=false"); } }
-        else if c == 1 { if a % 2 == 1 { b.insert((p, 0, q), log("hay_block", 'y')); } else { set(b, (p, 0, q), estate::CASE); } }
+        else if c == 1 { if a % 2 == 1 { b.insert((p, 0, q), log("hay_block", 'y')); } else { set(b, (p, 0, q), "barrel facing=south,open=false"); } }
     } } }
 }
 
@@ -219,7 +221,16 @@ pub fn wish(done: &[usize], have: &Pile) -> Pile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::estate;
     use std::collections::{BTreeSet, HashMap};
+    /// 給我看圖用：TSV=檔名 cargo test shows_the_town
+    #[test]
+    fn shows_the_town() {
+        let Ok(file) = std::env::var("TSV") else { return };
+        let mut all = Build::new();
+        for n in 0..ALL { all.extend(draw(n).iter().map(|(c, w)| (*c, w.clone()))); }
+        std::fs::write(file, all.iter().filter(|a| a.1 != "air").map(|((x, y, z), w)| format!("{x}\t{y}\t{z}\t{w}\n")).collect::<String>()).unwrap();
+    }
     #[test]
     fn steps_do_not_fight() {
         let mut names = BTreeSet::new();
@@ -233,11 +244,11 @@ mod tests {
                 assert!((8..96).contains(&c.0) && (-96..7).contains(&c.2) && (-1..=36).contains(&c.1), "{} 超出去了 {c:?}", name(n));
                 assert!(!harbour(c.0, c.2) || c.1 >= 0 || c.1 == -1, "{c:?}");
                 if let Some((m, old)) = owner.insert(*c, (n, w.clone())) { assert!(old == *w, "{} 和 {} 搶 {c:?}：{old}、{w}", name(m), name(n)); }
+                assert!(estate::state(w).is_some(), "不認得 {w}");
                 if w != "air" { *sum.entry(w.split(' ').next().unwrap().into()).or_default() += 1; }
             }
         }
         println!("一共 {} 塊 {sum:?}", sum.values().sum::<i32>());
-        for k in sum.keys() { assert!(estate::state(k).is_some(), "不認得 {k}"); }
     }
     #[test]
     fn waits_for_bricks_but_goes_on() {

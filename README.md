@@ -83,6 +83,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/nether.rs`：進地獄的準備，找岩漿、做工具、做黑曜石、點傳送門、著火自救
 - `bot/src/hell.rs`：進出地獄，看一眼就回來，去之前收好東西
 - `bot/src/soil.rs`：整地缺土時到外面挖土
+- `bot/src/clay.rs`：到水邊挖黏土，回家燒紅磚
 - `bot/src/will.rs`：自己決定要不要去地獄和終界，記下去過的結果
 - `bot/src/trek.rs`：在地獄走路，避開岩漿、挖路、搭橋
 - `bot/src/blaze.rs`：找地獄要塞、打或躲怪物、蓋掩體打烈焰人、拿烈焰棒，也用來找終界珍珠、開堡壘遺跡的箱子和逛終界要塞
@@ -106,6 +107,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/fell.rs`：砍完整棵樹，高的墊上去砍
 - `bot/src/magic.rs`：用技能模式放魔法打怪物
 - `bot/src/estate.rs`：設計帝國的樣子和先後順序
+- `bot/src/north.rs`：設計北邊外城，分成一小步一小步
 - `bot/src/manor.rs`：回新家要做的事：看房子、備料、加蓋
 - `bot/src/boxes.rs`：新家的分類箱，放東西和拿東西
 - `bot/src/stock.rs`：配方表，算出要拿什麼、先做什麼、還缺什麼原料
