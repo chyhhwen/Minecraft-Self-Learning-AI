@@ -185,6 +185,12 @@ async fn handle(bot: Client, event: Event, state: State) {
         match &**p {
             ClientboundGamePacket::UpdateAttributes(u) if bot.minecraft_id().is_ok_and(|me| me == u.entity_id) => {
                 if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MaxHealth) { *MOST.lock().unwrap() = most(a.base, &a.modifiers) as f32; }
+                // 走多快，衝刺的不算。停下來要算得準，見 act::steer
+                if let Some(a) = u.values.iter().find(|a| a.attribute == Attribute::MovementSpeed) {
+                    let calm: Vec<AttributeModifier> = a.modifiers.iter().filter(|m| !m.id.to_string().contains("sprint")).cloned().collect();
+                    let (was, now) = (act::PACE.load(Relaxed), most(a.base, &calm).to_bits());
+                    if now != was { act::PACE.store(now, Relaxed); println!("        走路速度變成 {:.4}", f64::from_bits(now)); }
+                }
                 // 伺服器算好的總和，看得出整套裝備真的擋多少
                 for (n, what) in act::BODY.into_iter().enumerate() {
                     if let Some(a) = u.values.iter().find(|a| a.attribute == what) {

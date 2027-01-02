@@ -821,15 +821,29 @@ pub async fn walk(bot: &Client, to: BlockPos) -> Try {
     Err("被擋住，走不過去".into())
 }
 
+/// 走路有多快，裝備和藥水都算進去了，存的是 f64 的位元。伺服器說有變才改，見 main
+pub static PACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn pace() -> f64 { match PACE.load(std::sync::atomic::Ordering::Relaxed) { 0 => 0.1, b => f64::from_bits(b) } }
+/// 在地上按一下前進就放開，總共會滑多遠：走路速度的這麼多倍
+const TAP: f64 = 2.156;
+/// 停在離正中央這麼近就算到了
+const MIDDLE: f64 = 0.11;
 /// 這一刻要往幾度按前進、要不要跳，才會剛好停在 to。不用按就讓它自己滑過去，到了就是 None
-pub fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, bool)> {
+pub fn steer(at: Vec3, v: Vec3, on_ground: bool, to: Vec3) -> Option<(Option<f32>, bool)> { steer_at(at, v, on_ground, to, pace()) }
+/// 同上，pace 是走路有多快。
+/// 真的發生過：新戰靴快 5%，按一下滑 0.227 格，從哪一邊按都會超過一點，就一直來回抖。
+/// 「停不下來」讓她在門口站了 65 秒，一個下午去挖石頭四次都沒挖成
+fn steer_at(at: Vec3, v: Vec3, on_ground: bool, to: Vec3, pace: f64) -> Option<(Option<f32>, bool)> {
     let up = to.y - at.y;
     // 放開之後還會滑：地上每 tick 剩 0.546 倍，加起來 2.2 倍。往下走會有一段在空中，要更早放
     let slide = if up < -0.6 { 5. } else { 2.2 };
     let (x, z) = (to.x - at.x - v.x * slide, to.z - at.z - v.z * slide);
     let off = x.hypot(z);
-    if on_ground && up.abs() < 0.6 && off < 0.11 && v.x.hypot(v.z) < 0.01 { return None; }
-    Some(((off > 0.11).then(|| (-x).atan2(z).to_degrees() as f32), up > 0.6))
+    if on_ground && up.abs() < 0.6 && off < MIDDLE && v.x.hypot(v.z) < 0.01 { return None; }
+    // 直直按一下會超過的話，就斜著按，讓剩下的剛好是一下的距離，下一下就停在正中央
+    let tap = pace * TAP;
+    let lean = if on_ground && off < tap - MIDDLE { (off / (2. * tap)).acos() } else { 0. };
+    Some(((off > MIDDLE).then(|| ((-x).atan2(z) + lean).to_degrees() as f32), up > 0.6))
 }
 
 /// 走到 to，不用完全停住，這一刻要按什麼。on 是下一步也往同一個方向走的話，是哪個方向：直接走過去不減速。
@@ -1765,25 +1779,29 @@ async fn roast(bot: &Client, w: &World, at: BlockPos, from: Kinds, done: Kinds, 
     if got > 0 { Ok(got) } else if safe { Err(if lit { "燒好的東西沒進背包" } else { "燃料不夠" }.into()) } else { Err("有怪物，先不燒".into()) }
 }
 
-/// 不等的燒法：把燒好的拿出來，裡面空了就再放 n 個和 fuel 個煤。回傳裡面現在還有幾個在燒
-pub async fn bake(bot: &Client, at: BlockPos, what: ItemKind, n: i32, fuel: i32) -> Try<i32> {
+/// 不等的燒法：把燒好的拿出來，裡面空了就再放 n 個和 fuel 個煤。回傳裡面現在還有幾個在燒，和新的有沒有放進去。
+/// 真的發生過：剩 4 個沒燒完火就熄了，沒有人補煤，那個熔爐卡了四個小時，石頭都沒有燒
+pub async fn bake(bot: &Client, at: BlockPos, what: ItemKind, n: i32, fuel: i32) -> Try<(i32, bool)> {
+    // 煤和木炭不能放在同一格，所以只算比較多的那種
+    let coal = count(bot, &ItemKind::Coal.into())?.max(count(bot, &ItemKind::Charcoal.into())?);
     face(bot, aim(bot, at, false)?.ok_or("點不到熔爐")?).await?;
     let furnace = bot.open_container_at_with_timeout_ticks(at, Some(40)).await?;
     if furnace.kind()? != Some(MenuKind::Furnace) { return Err("那不是熔爐".into()); }
     bot.wait_ticks(5).await; // 等裡面的東西送過來
     let held = |i: usize| furnace.menu().map(|m| m.slot(i).map_or(0, |s| s.count()));
     if held(Menu::FURNACE_RESULT_SLOT)? > 0 { furnace.shift_click(Menu::FURNACE_RESULT_SLOT); bot.wait_ticks(3).await; }
-    if held(Menu::FURNACE_INGREDIENT_SLOT)? == 0 && n > 0 {
-        put(&furnace, what, Menu::FURNACE_INGREDIENT_SLOT, n)?;
-        bot.wait_ticks(1).await;
-        let more = fuel - held(Menu::FURNACE_FUEL_SLOT)?;
-        if more > 0 { put(&furnace, items::COALS, Menu::FURNACE_FUEL_SLOT, more)?; }
-        bot.wait_ticks(3).await;
-    }
+    let stale = held(Menu::FURNACE_INGREDIENT_SLOT)?;
+    let fresh = stale == 0 && n > 0;
+    if fresh { put(&furnace, what, Menu::FURNACE_INGREDIENT_SLOT, n)?; bot.wait_ticks(1).await; }
+    // 上次沒燒完的也要有煤，身上不夠就有幾個放幾個，下次再補
+    let lit = || block(bot, at).map(|s| s.to_trait().property_map().get("lit").is_some_and(|v| *v == "true"));
+    let more = if fresh { fuel } else if stale > 0 && !lit()? { (stale + 7) / 8 } else { 0 };
+    let more = (more - held(Menu::FURNACE_FUEL_SLOT)?).min(coal);
+    if more > 0 { put(&furnace, items::COALS, Menu::FURNACE_FUEL_SLOT, more)?; bot.wait_ticks(3).await; }
     let left = held(Menu::FURNACE_INGREDIENT_SLOT)?;
     furnace.close();
     bot.wait_ticks(5).await;
-    Ok(left)
+    Ok((left, fresh))
 }
 
 /// 燒一個鐵錠，要等 10 秒
@@ -2291,6 +2309,33 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    /// 裝備和藥水會讓她走得比較快，一樣要停得下來，在空地上和門框裡都要
+    #[test]
+    fn stops_at_any_speed() {
+        use azalea::entity::attributes::{AttributeInstance, Attributes};
+        let me = BlockPos::new(8, 70, 8);
+        // 站歪一點開始，回傳幾 tick 停好、停在偏多少。guess 是她以為自己走多快
+        let settle = |pace: f64, guess: f64, (ox, oz): (f64, f64), door: bool| {
+            let world = flat(&[]);
+            if door { for y in 0..2 { for z in [-1, 1] { world.1.set_block_state(me + BlockPos::new(0, y, z), BlockKind::Stone.into()); } } }
+            let mut sim = Simulation::new(world.1.clone(), SimulatedPlayerBundle::new(me.center_bottom() + Vec3::new(ox, 0., oz)));
+            sim.app.world_mut().entity_mut(sim.entity).get_mut::<Attributes>().unwrap().movement_speed = AttributeInstance::new(pace);
+            for _ in 0..5 { sim.tick(); }
+            for t in 0..60 {
+                let body = sim.component::<Physics>();
+                let Some(keys) = steer_at(sim.position(), body.velocity, body.on_ground(), me.center_bottom(), guess) else { let d = sim.position() - me.center_bottom(); return Some((t, d.x.hypot(d.z))); };
+                tick(&mut sim, keys);
+            }
+            None
+        };
+        let spots: Vec<(f64, f64)> = (-4..=4).flat_map(|x| (-3..=3).map(move |z| (x as f64 * 0.05, z as f64 * 0.05))).collect();
+        for pace in [0.1, 0.105, 0.11, 0.12, 0.13, 0.14, 0.17, 0.2] { for door in [false, true] { for &s in &spots {
+            let got = settle(pace, pace, s, door);
+            assert!(got.is_some_and(|(t, off)| t <= 40 && off < 0.13), "速度 {pace} 門框 {door} 從 {s:?}：{got:?}");
+        } } }
+        assert!(spots.iter().any(|&s| settle(0.105, 0.1, s, false).is_none()), "不知道自己變快，就會一直來回抖");
     }
 
     /// 落葉和草擋住腳下的土：點得到土，不然就要找得到是哪一格擋著

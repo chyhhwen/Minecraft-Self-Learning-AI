@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 74 個程式檔、1911 個函式、110 個型別、101 節文件。測試不算。
-- 5,846 條找到的關係（程式或文件裡真的寫著），502 條推測的（用名字或用字猜的，可能錯）。
+- 74 個程式檔、1915 個函式、110 個型別、103 節文件。測試不算。
+- 5,854 條找到的關係（程式或文件裡真的寫著），503 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -79,7 +79,7 @@
 看 `tip/rules.md` 的每一節和哪些檔的說明用字最像。
 
 - 每一步的順序：`ticket`、`play`
-- 保命：`magic`、`brawl`、`act`
+- 保命：`brawl`、`magic`、`act`
 - 火把和木炭：`light`
 - 練等級：`points`
 - 地底狩獵點：`hunt`
@@ -99,5 +99,5 @@
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `manor::settle` 為什麼要用 `daily::claim`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 161 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 162 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`anvil`、`beacon`、`bed`、`bloom` 對不到規則的哪一節，規則漏寫了嗎？

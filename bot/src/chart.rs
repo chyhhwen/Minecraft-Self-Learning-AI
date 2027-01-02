@@ -10,9 +10,12 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/map");
 /// 一個檔幾格寬
 const SIDE: i32 = 64;
 const AREA: usize = (SIDE * SIDE) as usize;
-/// 地面看幾格內，地底和地獄看幾格內
+/// 地面看幾格內、地底看幾格內、地獄看幾格內。地獄每趟都很短，所以一次看遠一點
 const WIDE: i32 = 40;
 const NEAR: i32 = 24;
+const FAR: i32 = 64;
+/// 地獄的岩漿海有多高，往下至少看到這裡
+const SEA: i32 = 31;
 /// 走了幾格或過了幾秒再看一次，每幾秒存檔一次
 const STRIDE: i32 = 12;
 const REST: u64 = 60;
@@ -65,7 +68,8 @@ fn open(at: &impl Fn(BlockPos) -> Option<azalea::block::BlockState>, p: BlockPos
     let s = at(p)?;
     let k = BlockKind::from(s);
     let k = k.to_str().trim_start_matches("minecraft:");
-    Some(s.is_air() || matches!(k, "barrier" | "light" | "structure_void" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "short_dry_grass" | "tall_dry_grass") || k.ends_with("torch"))
+    Some(s.is_air() || matches!(k, "barrier" | "light" | "structure_void" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "short_dry_grass" | "tall_dry_grass"
+        | "fire" | "soul_fire" | "crimson_roots" | "warped_roots" | "nether_sprouts" | "crimson_fungus" | "warped_fungus" | "weeping_vines" | "weeping_vines_plant" | "twisting_vines" | "twisting_vines_plant") || k.ends_with("torch"))
 }
 /// 從 from 往下看，最上面是哪一格。inside 是在洞裡：先往下找到空的地方，再找地板
 fn top(at: &impl Fn(BlockPos) -> Option<azalea::block::BlockState>, from: BlockPos, deep: i32, inside: bool) -> Option<BlockPos> {
@@ -83,10 +87,10 @@ fn below(at: &impl Fn(BlockPos) -> Option<azalea::block::BlockState>, me: BlockP
 fn look(chunks: &ChunkStorage, me: BlockPos, nether: bool, claims: &[claim::Area]) -> (char, Vec<(i32, i32, Cell)>) {
     let at = |p: BlockPos| chunks.get_block_state(p);
     let inside = nether || below(&at, me);
-    let (layer, wide) = if nether { ('n', NEAR) } else if inside { ('u', NEAR) } else { ('o', WIDE) };
+    let (layer, wide) = if nether { ('n', FAR) } else if inside { ('u', NEAR) } else { ('o', WIDE) };
     let mut out = vec![];
     for x in me.x - wide..=me.x + wide { for z in me.z - wide..=me.z + wide {
-        let (from, deep) = if inside { (me.y + 5, 26) } else { (me.y + 56, 140) };
+        let (from, deep) = if inside { (me.y + 5, if nether { (me.y + 6 - SEA).max(26) } else { 26 }) } else { (me.y + 56, 140) };
         let Some(p) = top(&at, BlockPos::new(x, from, z), deep, inside) else { continue };
         let Some(s) = at(p) else { continue };
         let k = BlockKind::from(s);
@@ -172,5 +176,25 @@ mod tests {
         assert_eq!(top(&at, from(41, 0), 26, true).map(|p| p.y), Some(30), "先穿過石頭，再找地板");
         assert_eq!(top(&at, from(60, 0), 10, true), None, "整條都是石頭");
         assert!(below(&at, from(35, 0)) && !below(&at, from(65, 0)));
+    }
+    /// 地獄：看得到 64 格遠，站得再高也看得到下面的岩漿海；火和菌絲不算地板，別人蓋的留白
+    #[test]
+    fn looks_around_the_nether() {
+        use azalea::{core::position::ChunkPos, world::{Chunk, PartialChunkStorage}};
+        use BlockKind::*;
+        let (mut near, mut chunks) = (PartialChunkStorage::new(8), ChunkStorage::default());
+        for x in -5..=5 { for z in -5..=5 { near.set(&ChunkPos::new(x, z), Some(Chunk::default()), &mut chunks); } }
+        let me = BlockPos::new(0, 90, 0);
+        for x in -70..=70 { for z in -70..=70 {
+            chunks.set_block_state(BlockPos::new(x, 31, z), Lava.into());
+            if x.abs() < 20 { chunks.set_block_state(BlockPos::new(x, 89, z), Netherrack.into()); }
+        } }
+        for (x, k) in [(3, Fire), (4, CrimsonRoots), (5, OakPlanks), (6, NetherBricks)] { chunks.set_block_state(BlockPos::new(x, 90, 0), k.into()); }
+        let (layer, all) = look(&chunks, me, true, &[]);
+        let cell = |x: i32, z: i32| all.iter().find(|c| (c.0, c.1) == (x, z)).map(|c| (c.2.0.as_str(), c.2.1));
+        assert_eq!(layer, 'n');
+        for x in [3, 4] { assert_eq!(cell(x, 0), Some(("netherrack", 89)), "{x}"); }
+        assert_eq!((cell(5, 0), cell(6, 0)), (Some(("", 0)), Some(("nether_bricks", 90))));
+        assert_eq!((cell(64, -64), cell(65, 0)), (Some(("lava", 31)), None));
     }
 }

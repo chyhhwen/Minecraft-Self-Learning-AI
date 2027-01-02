@@ -59,7 +59,7 @@ cargo test --release                   # 不用連伺服器
 ## 看畫面
 
 - **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、蓋到哪裡和還缺什麼、存了多少錢、開過的工單。只有這台電腦連得到，只能看。一打開只有遊戲畫面和下面正中間她的 OS；按 H，或動一下滑鼠按「顯示介面」，就看得到全部的資料，按「隱藏所有介面」或再按 H 收起來。
-- **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。底圖是從上面看下來的方塊：網站用代表色；想在自己的電腦看真的材質，跑一次 `node tip/tiles.js`（材質圖有版權，不進 git）。
+- **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。「每場重播」和「地獄追蹤」都有底圖，是從上面看下來的方塊：網站用代表色；想在自己的電腦看真的材質，跑一次 `node tip/tiles.js`（材質圖有版權，不進 git）。
 - **程式關聯圖**：開 `tip/graph.html`，或重播網頁的「程式關聯圖」。重點在 [GRAPH_REPORT.md](tip/GRAPH_REPORT.md)，程式改了用 `node tip/graph.js` 更新。
 - **迷你世界重播**：`runs/replay.html`。
 

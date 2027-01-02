@@ -221,20 +221,20 @@ function Replay({ n, pick, tabs, start }) {
 
 // ---------- 地獄追蹤
 function Nether({ tabs, watch }) {
-  const N = D.nether, T = N.trips, [one, setOne] = useState(0), t = T[one], n = D.games.findIndex(g => g.start === t.start);
+  const N = D.nether, T = N.trips, [one, setOne] = useState(0), [map, setMap] = useState(true), have = ground.has('n'), land = map && have, t = T[one], day = ground.from('n', t.path[0][1], t.path[0][3], Date.now() / 1000), n = D.games.findIndex(g => g.start === t.start);
   const spots = useMemo(() => [...T.flatMap(t => t.path.map(p => [p[1], p[3]])), ...(N.fort ? [[N.fort[0], N.fort[2]]] : [])], []);
   const paint = ({ x, sx, sz, k, W, H, col, lines, word, dot, cross, again }) => {
-    x.fillStyle = col('seen'); for (const [a, b] of N.seen) x.fillRect(sx(a * 16), sz(b * 16), 16 * k + .5, 16 * k + .5); ground.show({ x, sx, sz, k, W, H, again }, 'n', Date.now() / 1000); lines(ground.has('n'));
+    x.fillStyle = col('seen'); for (const [a, b] of N.seen) x.fillRect(sx(a * 16), sz(b * 16), 16 * k + .5, 16 * k + .5); if (land) ground.show({ x, sx, sz, k, W, H, again }, 'n', Date.now() / 1000); lines(land);
     const path = (t, c, w) => { x.beginPath(); x.strokeStyle = c; x.lineWidth = w; x.lineJoin = 'round'; t.path.forEach((p, n) => x[n ? 'lineTo' : 'moveTo'](sx(p[1]), sz(p[3]))); x.stroke(); };
-    T.forEach((t, n) => { if (n !== one) path(t, col('soon'), 1.5); }); path(t, col('blue'), 3);
+    T.forEach((t, n) => { if (n !== one) path(t, land ? '#ffffffb3' : col('soon'), 1.5); }); if (land) { path(t, '#fff', 5.5); path(t, '#0a60c9', 3); } else path(t, col('blue'), 3);
     const e = t.path.at(-1), a = sx(e[1]), b = sz(e[3]), o = N.gate && [sx(N.gate[0]), sz(N.gate[2])];
     // 終點在門的右邊就把門的字放左邊，才不會疊在一起
     const box = (a, b, s, left) => { x.fillStyle = col('ink'); x.strokeStyle = col('land'); x.lineWidth = 3; x.beginPath(); x.rect(a - 6, b - 8, 12, 16); x.stroke(); x.fill(); word(s, a, b, left); };
     if (o) box(...o, '傳送門', a > o[0] && a - o[0] < 110); if (N.fort) box(sx(N.fort[0]), sz(N.fort[2]), '要塞');
     if (died(t)) { cross(a, b); word('死在這裡', a, b + 14); } else if (!o || Math.hypot(a - o[0], b - o[1]) > 24) { dot(a, b, col('blue')); word('這趟走到這裡', a, b); }
   };
-  return html`<${Map_} name="她在地獄走過的路線" paint=${paint} spots=${spots} fresh="nether" foot=${0} />
-    <p className="where"><span><i></i>選到的這趟</span><span><i className="later"></i>其他趟</span><span>深色格子是找要塞時看過的地方</span></p>
+  return html`<${Map_} name="她在地獄走過的路線" paint=${paint} spots=${spots} fresh="nether" foot=${0} tools=${have && html`<${Icon} name="底圖" d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" on=${map} onClick=${() => setMap(!map)} />`} />
+    <p className=${`where${land ? ' on land' : ''}`}><span><i></i>選到的這趟</span><span><i className="later"></i>其他趟</span><span>深色格子是找要塞時看過的地方</span>${!have ? html`<span>還沒有地圖，她下次進地獄就會開始記</span>` : land && html`<span>${day ? `這趟出發的地方是 ${day} 的樣子` : '這趟出發的地方還沒有地圖'}</span>`}</p>
     <aside className="side card"><div className="top">${tabs}</div>
       <div className="now"><h1>${N.fort ? '找到要塞了' : '還沒找到要塞'}</h1><${Facts} all=${[['進去過', `${T.filter(t => !rest(t)).length} 趟`], ['一共待了', span(T.reduce((a, t) => a + took(t), 0))], ['看過的地方', `${N.seen.length} 個區塊`], N.fort && ['要塞在', N.fort.join(' / ')], ['死在那裡', `${T.filter(died).length} 次`]]} /></div>
       <div className="scroll"><h2>每一趟</h2><ul>${T.map((t, k) => html`<li key=${k}><button className=${`row num${k === one ? ' at' : ''}${died(t) ? ' bad' : ''}`} aria-pressed=${k === one} onClick=${() => setOne(k)}><time>${date(t.start + t.path[0][0])}</time><span>${died(t) ? '⚠ ' : ''}${ended(t)}<span className="sub">待了 ${span(took(t))}，離門最遠 ${far(t)} 格，血最低 ${low(t)}</span></span></button></li>`)}</ul>

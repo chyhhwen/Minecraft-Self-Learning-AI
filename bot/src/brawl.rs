@@ -124,6 +124,12 @@ fn hole(bot: &Client) -> azalea::Result<bool> {
 static ON: AtomicU32 = AtomicU32::new(0);
 /// 上次說敢打的時候有幾隻精英怪
 static COUNT: AtomicUsize = AtomicUsize::new(0);
+/// 上次算出來不打是第幾 tick，那時候的精英怪各有幾滴血
+static SHY: Mutex<(u32, Vec<f64>)> = Mutex::new((0, vec![]));
+/// 說了不打，這麼多 tick 內不改變主意
+const FIRM: u32 = 200;
+/// 剛說過不打的話，少看到一隻也當成還在。真的發生過：第三隻在邊邊走進走出，打、不打、打、不打換了六次
+fn wary(now: &[f64], shy: &[f64], ago: u32) -> Vec<f64> { if ago < FIRM && !now.is_empty() && shy.len() > now.len() { shy.to_vec() } else { now.to_vec() } }
 /// 附近有精英怪，而且敢打
 pub fn nerve(bot: &Client) -> azalea::Result<bool> {
     let me = see::block_at(bot.position()?);
@@ -142,7 +148,13 @@ pub fn nerve(bot: &Client) -> azalea::Result<bool> {
     let (last, tick) = (ON.load(Relaxed), crate::TICKS.load(Relaxed).max(1));
     let was = last > 0 && tick.saturating_sub(last) < 200;
     o.grew = was && o.elites.len() > COUNT.load(Relaxed);
-    let now = dares(&o, was);
+    let mut now = dares(&o, was);
+    {
+        let mut shy = SHY.lock().unwrap();
+        let ago = tick.saturating_sub(shy.0);
+        if now && !was { now = dares(&Odds { elites: wary(&o.elites, &shy.1, ago), ..o.clone() }, false); }
+        else if !now && !o.elites.is_empty() && (ago >= FIRM || o.elites.len() >= shy.1.len()) { *shy = (tick, o.elites.clone()); }
+    }
     if now { COUNT.store(o.elites.len(), Relaxed); }
     ON.store(if now { tick } else { 0 }, Relaxed);
     if now != was { if now { println!("        敢打：精英怪 {} 隻，血一共 {:.0}，普通怪 {} 隻，我 {:.1}，一秒打 {:.0}", o.elites.len(), o.elites.iter().sum::<f64>(), o.pack, o.hp, o.dps); } else if !o.elites.is_empty() { println!("        不打了{}：精英怪 {} 隻，普通怪 {} 隻，血 {:.1}", if o.grew { "，又多來了精英怪" } else { "" }, o.elites.len(), o.pack, o.hp); } }
@@ -332,6 +344,9 @@ mod tests {
         assert!(!dares(&two, true) && !dares(&Odds { hp: 46., ..two.clone() }, true), "多來一隻就打不贏，趁血還多就走");
         assert!(!dares(&Odds { grew: false, ..two.clone() }, false), "走了以後不會又回頭開打");
         assert!(dares(&Odds { elites: vec![20., 20.], ..two.clone() }, true), "兩隻都快倒了就打完");
+        let (shy, few) = ([90., 90., 90.], [90., 90.]);
+        assert_eq!((wary(&few, &shy, 20).len(), wary(&few, &shy, FIRM).len()), (3, 2), "剛說過不打，少看到一隻也先不改變主意，過十秒才重新想");
+        assert_eq!((wary(&[90.; 4], &shy, 20).len(), wary(&[], &shy, 20).len()), (4, 0), "變多了照算，都走了就沒事");
         assert!(dares(&Odds { hp: 46., elites: vec![60.], ..o }, true), "沒有多來的，照樣打完");
     }
     /// 血、食物、裝備、武器、精英怪幾隻多少血、普通怪幾隻的每一種組合：圍攻和沒裝備一定不打，

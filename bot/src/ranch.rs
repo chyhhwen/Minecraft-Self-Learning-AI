@@ -170,10 +170,13 @@ fn grope(b: &mut (BlockPos, u32), to: BlockPos) -> bool { *b = if b.0 == to { (t
 /// 往 to 走幾步。太遠的話一次找不到路，先往那邊的半路走，正前方不通就偏一點
 pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: i32) -> Try {
     let me = see::block_at(bot.position()?);
-    if far(me, to) <= 20 && go::hop_by(bot, fence, to, most, by).await.is_ok() { return Ok(()); }
+    // 有路，可是這一步走不動：記著為什麼，等一下只再試兩個方向，不要每個方向都試。真的發生過：在門口試了 65 秒，還說成找不到路
+    let mut stiff = None;
+    if far(me, to) <= 20 { match go::hop_by(bot, fence, to, most, by).await { Ok(()) => return Ok(()), Err(e) => stiff = Some(e.to_string()).filter(|e| e != "找不到路") } }
     // 看整片地圖找一條完整的路，繞得過城牆。沒有的話，多半是那邊還沒載入，才一段一段試
     if go::hop_wide(bot, fence, to, most, by).await? { BLIND.lock().unwrap().1 = 0; return Ok(()); }
-    let lost = || format!("從 {} {} {} 到 {} {} {} 找不到路", me.x, me.y, me.z, to.x, to.y, to.z);
+    let lost = || format!("從 {} {} {} 到 {} {} {} {}", me.x, me.y, me.z, to.x, to.y, to.z, stiff.as_deref().unwrap_or("找不到路"));
+    let mut turns = if stiff.is_some() { 2 } else { usize::MAX };
     if bot.world()?.read().get_block_state(to).is_some() && !grope(&mut BLIND.lock().unwrap(), to) { return Err(lost().into()); }
     let long = if far(me, to) <= 20 { 7. } else { 14. };
     let turn = ((to.z - me.z) as f64).atan2((to.x - me.x) as f64);
@@ -187,7 +190,7 @@ pub async fn toward(bot: &Client, fence: &Fence, to: BlockPos, most: usize, by: 
             let firm = |p: BlockPos| world.get_block_state(p).is_some_and(|s| s.is_collision_shape_full());
             (0..=8).flat_map(|n| [n, -n]).map(|y| me + BlockPos::new(a.round() as i32, y, b.round() as i32)).find(|&p| clear(p) && clear(p.up(1)) && firm(p.down(1)))
         }.filter(|&m| aside(crate::build::enclosed, me, to, m));
-        if let Some(mid) = mid && go::hop_mid(bot, fence, mid, most, huts).await.is_ok() { return Ok(()); }
+        if let Some(mid) = mid { if turns == 0 { break; } turns -= 1; if go::hop_mid(bot, fence, mid, most, huts).await.is_ok() { return Ok(()); } }
     }
     Err(lost().into())
 }

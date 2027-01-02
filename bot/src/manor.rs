@@ -362,11 +362,21 @@ pub async fn craft(bot: &Client, need: &Pile) -> Try {
     for (k, n) in plan.make { if let Err(e) = stock::make(bot, k, n).await { println!("        {k} 沒做夠：{e}"); } }
     Ok(())
 }
-/// 這幾個熔爐各放什麼、放幾個。一爐最多 64 個，要 8 個煤；缺最多的先燒，材料和煤不夠就少放
+/// 可以燒成木炭的，各至少留這麼多蓋房子
+const LOGS: [&str; 2] = ["oak_log", "birch_log"];
+const TIMBER: i32 = 128;
+/// 這幾個熔爐各放什麼、放幾個。一爐最多 64 個，要 8 個煤；缺最多的先燒，材料和煤不夠就少放。
+/// 煤不夠燒完的話，先拿多的原木燒木炭，8 個煤變 64 個。真的發生過：箱子裡只剩 8 個煤，還有一千多個石頭要燒
 fn loads(lack: &Pile, have: &Pile, free: usize) -> Vec<(&'static str, i32)> {
     let of = |k: &str| have.get(k).copied().unwrap_or(0);
     let (mut coal, mut out) = (of("coal"), vec![]);
     let mut left: Vec<(&'static str, i32)> = stock::SMELT.iter().map(|&(to, from)| (from, lack.get(to).copied().unwrap_or(0).min(of(from)))).filter(|a| a.1 > 0).collect();
+    let want: i32 = left.iter().map(|a| a.1).sum();
+    let log = LOGS.iter().filter(|k| !lack.contains_key(**k)).map(|&k| (k, of(k) - TIMBER)).max_by_key(|a| a.1);
+    if free > 0 && coal * 8 < want && let Some((k, n)) = log.map(|(k, n)| (k, n.min(64).min(coal * 8))).filter(|a| a.1 >= 8) {
+        coal -= (n + 7) / 8;
+        out.push((k, n));
+    }
     while out.len() < free && let Some(a) = left.iter_mut().max_by_key(|a| a.1).filter(|a| a.1 > 0) {
         let n = a.1.min(64).min(coal * 8);
         if n < 1 { break; }
@@ -377,11 +387,12 @@ fn loads(lack: &Pile, have: &Pile, free: usize) -> Vec<(&'static str, i32)> {
     out
 }
 /// 這趟要走去哪幾個熔爐：full 是裡面有東西要拿的，一定去；還有要放的，再挑離 me 近的空爐子。
-/// 真的發生過：只有 4 個金礦要燒，家裡放好了，還是把鐵匠鋪的也走一趟，來回花了 100 秒
+/// 真的發生過：只有 4 個金礦要燒，家裡放好了，還是把鐵匠鋪的也走一趟，來回花了 100 秒。
+/// 有東西的那幾個可能還沒燒完、放不進去，所以空的也排上，都放完了就不用去
 fn stops(mut idle: Vec<azalea::BlockPos>, full: impl Fn(azalea::BlockPos) -> bool, loads: usize, me: azalea::BlockPos) -> Vec<azalea::BlockPos> {
     let must = idle.iter().filter(|p| full(**p)).count();
     idle.sort_by_key(|&p| (!full(p), p.distance_squared_to(me)));
-    idle.truncate(must.max(loads));
+    idle.truncate(must + loads);
     idle
 }
 /// 用家裡和鐵匠鋪的熔爐燒玻璃、石頭、鐵錠和金錠：每個熔爐放一爐，下次回家再拿，人不用等
@@ -394,21 +405,27 @@ async fn kiln(bot: &Client, lack: &Pile) -> Try {
         let Ok(s) = act::block(bot, at) else { continue };
         if BlockKind::from(s) == BlockKind::Furnace && !s.to_trait().property_map().get("lit").is_some_and(|v| *v == "true") { idle.push(at); }
     }
-    let have = stock::with(&stock::bag(bot)?, &boxes::all());
+    let mut have = stock::with(&stock::bag(bot)?, &boxes::all());
+    // 裡面可能還有沒燒完的，每個熔爐留一個煤去補
+    let spark = (idle.iter().filter(|p| baking.contains(&key(**p))).count() as i32).min(have.get("coal").copied().unwrap_or(0));
+    if let Some(c) = have.get_mut("coal") { *c -= spark; }
     let mut todo = loads(lack, &have, idle.len());
     // 什麼都沒在燒、也沒有要燒的，就不用過去
     if todo.is_empty() && baking.is_empty() { return Ok(()); }
     let idle = stops(idle, |p| baking.contains(&key(p)), todo.len(), see::block_at(bot.position()?));
     let mut need = Pile::new();
     for (k, n) in &todo { *need.entry(k.to_string()).or_default() += n; *need.entry("coal".to_string()).or_default() += (n + 7) / 8; }
+    if spark > 0 { *need.entry("coal".to_string()).or_default() += spark; }
     if !need.is_empty() { boxes::get(bot, &stores(bot).await?, &need).await?; }
     todo.reverse();
-    let mut now: Vec<String> = baking.into_iter().filter(|b| !idle.iter().any(|p| key(*p) == *b)).collect();
+    let mut now: Vec<String> = baking.iter().filter(|b| !idle.iter().any(|p| key(*p) == **b)).cloned().collect();
     for at in idle {
+        if todo.is_empty() && !baking.contains(&key(at)) { break; }
         go_to(bot, at).await?;
-        let (k, n) = todo.pop().unwrap_or(("sand", 0));
-        let left = act::bake(bot, at, k.parse().map_err(|_| "沒有這種東西")?, n, (n + 7) / 8).await?;
-        if left > 0 { now.push(key(at)); println!("        放了 {left} 個 {k} 進熔爐，下次回家再拿"); }
+        let (k, n) = todo.last().copied().unwrap_or(("sand", 0));
+        let (left, fresh) = act::bake(bot, at, k.parse().map_err(|_| "沒有這種東西")?, n, (n + 7) / 8).await?;
+        if fresh { todo.pop(); }
+        if left > 0 { now.push(key(at)); println!("        {}", if fresh { format!("放了 {left} 個 {k} 進熔爐，下次回家再拿") } else { format!("熔爐裡還有 {left} 個沒燒完，補了煤") }); }
     }
     if now.is_empty() { let _ = crate::trial::remove(BAKING); } else { crate::trial::save(BAKING, now.join("\n") + "\n")?; }
     Ok(())
@@ -566,6 +583,11 @@ mod tests {
         assert_eq!(loads(&lack, &pile(&[("cobblestone", 999), ("sand", 5), ("coal", 64)]), 5), [("cobblestone", 64), ("cobblestone", 64), ("cobblestone", 64), ("cobblestone", 8), ("sand", 5)]);
         assert_eq!(loads(&lack, &pile(&[("cobblestone", 999), ("coal", 2)]), 5), [("cobblestone", 16)]);
         assert!(loads(&lack, &pile(&[("cobblestone", 999)]), 5).is_empty(), "沒有煤");
+        let logs = |coal, oak| pile(&[("cobblestone", 272), ("coal", coal), ("oak_log", oak), ("birch_log", 100)]);
+        assert_eq!(loads(&lack, &logs(8, 639), 5), [("oak_log", 64)], "煤只夠一爐，先燒木炭");
+        assert_eq!(loads(&lack, &logs(12, 639), 5), [("oak_log", 64), ("cobblestone", 32)], "剩的煤照樣燒石頭");
+        assert_eq!(loads(&lack, &logs(64, 639), 5)[0], ("cobblestone", 64), "煤夠就不燒木頭");
+        assert_eq!(loads(&lack, &logs(8, 130), 5), [("cobblestone", 64)], "原木不多就留著蓋房子");
         assert_eq!(bales(20, 200, 20), (0, 0), "不多就留著");
         assert_eq!(bales(0, 7000, 20), (640, 71));
         assert_eq!(bales(0, 7000, 3), (0, 0), "沒位子就不拿");
@@ -579,8 +601,8 @@ mod tests {
         let [home, smith, far] = [(0, 0), (35, 30), (60, 30)].map(|(x, z)| azalea::BlockPos::new(x, 64, z));
         let go = |full: Option<azalea::BlockPos>, loads| stops(vec![far, smith, home], |p| full == Some(p), loads, home.south(1));
         assert_eq!(go(None, 1), [home]);
-        assert_eq!(go(Some(smith), 1), [smith], "去拿的時候順便放");
-        assert_eq!(go(Some(smith), 2), [smith, home]);
+        assert_eq!(go(Some(smith), 1), [smith, home], "先去拿的時候順便放，放不進去才去空的");
+        assert_eq!(go(Some(smith), 2), [smith, home, far]);
         assert_eq!(go(Some(smith), 0), [smith], "只拿不放");
         assert_eq!(go(None, 3).len(), 3);
     }
