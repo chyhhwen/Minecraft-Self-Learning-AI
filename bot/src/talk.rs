@@ -55,6 +55,8 @@ const WAIT: Duration = Duration::from_secs(300);
 const OPEN: [u64; 4] = [0, WAIT.as_secs(), 900, 1800];
 /// 幾秒沒看到，下次遇到才重新打招呼
 const AWAY: u64 = 1800;
+/// 幾秒沒看到，下次遇到就再蹲一輪。比打招呼短，蹲蹲不會洗版
+const GONE: u64 = 60;
 /// 這麼近才算遇到：水平幾格、上下幾格。不然在地底也會跟地面上的人打招呼
 const MEET: (f64, f64) = (20., 6.);
 /// 遇到過的認識的人：上次看到、上次開口（1970 年起的秒數）、這次遇到以後開口過幾次、蹲過了沒
@@ -67,9 +69,9 @@ fn read(all: &str) -> Vec<Met> {
 }
 fn write(all: &[Met]) -> String { all.iter().map(|m| format!("{} {} {} {} {}\n", m.who, m.seen, m.said, m.times, m.bowed as u8)).collect() }
 impl Met {
-    /// 又看到他了。太久沒看到就重新算一次
+    /// 又看到他了。一分鐘沒看到就再蹲一輪，太久沒看到才重新打招呼
     fn again(old: Option<Met>, who: &str, now: u64) -> Met {
-        old.filter(|m| now.saturating_sub(m.seen) < AWAY).map_or_else(|| Met { who: who.into(), seen: now, said: now, times: 0, bowed: false }, |m| Met { seen: now, ..m })
+        old.filter(|m| now.saturating_sub(m.seen) < AWAY).map_or_else(|| Met { who: who.into(), seen: now, said: now, times: 0, bowed: false }, |m| Met { bowed: m.bowed && now.saturating_sub(m.seen) < GONE, seen: now, ..m })
     }
     /// 輪到蹲了嗎。問過就算蹲過了，同一次遇到只有第一次是 true
     fn bow(&mut self) -> bool { !std::mem::replace(&mut self.bowed, true) }
@@ -266,12 +268,14 @@ mod tests {
         let m = Met { said: 1000, times: 1, bowed: true, ..m };
         assert_eq!(read(&write(&[m.clone()])), [m.clone()], "重連以後讀回來一樣");
         assert!(!m.due(1299) && m.due(1300) && !Met { times: 2, ..m.clone() }.due(1300) && Met { times: 3, ..m.clone() }.due(2800) && !Met { times: 4, ..m.clone() }.due(99999));
-        assert_eq!(Met::again(Some(m.clone()), "Aa", 2799), Met { seen: 2799, ..m.clone() }, "剛剛才看到，不重新打招呼，也不再蹲一次");
+        assert_eq!(Met::again(Some(m.clone()), "Aa", 1059), Met { seen: 1059, ..m.clone() }, "剛剛才看到，不重新打招呼，也不再蹲一次");
+        assert_eq!(Met::again(Some(m.clone()), "Aa", 1060), Met { seen: 1060, bowed: false, ..m.clone() }, "一分鐘沒看到就再蹲一輪，可是不重新打招呼");
+        assert_eq!(Met::again(Some(m.clone()), "Aa", 2799), Met { seen: 2799, bowed: false, ..m.clone() });
         assert_eq!(Met::again(Some(m), "Aa", 2800), Met::again(None, "Aa", 2800), "三十分鐘沒看到就重新算");
         // 蹲的時候 meet 每 2 秒還會再看一次，不能又叫她蹲
         let mut m = Met::again(None, "Aa", 1000);
         let times = (0..30).filter(|i| { m = Met::again(Some(m.clone()), "Aa", 1000 + i * 2); m.bow() }).count();
-        assert_eq!((times, Met::again(Some(m), "Aa", 9999).bow()), (1, true), "一次遇到只蹲一輪，下次遇到再蹲");
+        assert_eq!((times, Met::again(Some(m.clone()), "Aa", m.seen + 59).bow(), Met::again(Some(m.clone()), "Aa", m.seen + 60).bow()), (1, false, true), "一次遇到只蹲一輪，離開一分鐘再遇到才再蹲");
         assert!(read("壞掉的\nAa 1 2\nAa x 2 3 1").is_empty());
         assert!(OPEN[1] >= WAIT.as_secs() && OVER < WAIT, "還在等他回答的時候不再開口");
         assert_eq!((call("嘿嘿，謝謝".into(), "阿明", 2), call("嘿嘿，謝謝".into(), "阿明", 3), call("嗨 阿明！".into(), "阿明", 2)), ("阿明，嘿嘿，謝謝".into(), "嘿嘿，謝謝".into(), "嗨 阿明！".into()));

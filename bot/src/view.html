@@ -48,7 +48,7 @@ ul,ol{list-style:none;margin:0;padding:0}#info p{margin:0}.tip{font-size:13px;co
 #bag .slots+h2,#bag ul+h2{margin-top:14px}
 #wear{font-size:13px;line-height:1.35;display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;margin-top:6px}#wear li{display:flex;align-items:center;gap:8px}#wear .slot{flex:none}#wear small{color:var(--dim);font-size:12px}
 #bag:empty,#hud:has(#bar:empty){display:none}
-/* 收起全部的介面，只剩遊戲畫面，和下面正中間她的 OS。滑鼠動一下才看得到放回來的按鈕，不動就淡掉；不在線上的那句話還是會寫 */
+/* 一打開就是收起來的。收起全部的介面，只剩遊戲畫面，和下面正中間她的 OS。滑鼠動一下才看得到放回來的按鈕，不動就淡掉；不在線上的那句話還是會寫 */
 #back{display:none;bottom:16px;right:16px;min-height:44px;padding:0 18px;border-radius:22px;font-weight:600;transition:opacity .25s}
 .bare #left,.bare #ai,.bare #life,.bare #bar,.bare #tags,.bare #hud:has(#mind:empty){display:none}
 .bare #hud{left:50%;bottom:24px;max-width:calc(100vw - 32px);padding:10px 20px}.bare #mind{margin:0}.bare #back{display:block}
@@ -58,7 +58,7 @@ ul,ol{list-style:none;margin:0;padding:0}#info p{margin:0}.tip{font-size:13px;co
 button,select{font:inherit;color:inherit;border:0;background:var(--fill);border-radius:10px;min-height:32px;padding:0 12px;cursor:pointer;touch-action:manipulation}select option{background:var(--solid);color:var(--ink)}
 button:active{background:var(--press)}button:disabled{opacity:.4;cursor:default}:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
 @media(max-width:760px){#ai{display:none}#left{top:12px;left:12px;bottom:auto;max-height:42dvh;width:auto;right:12px;max-width:none}#hud{left:50%;bottom:12px;max-width:calc(100vw - 24px);padding:12px}.slots{grid-template-columns:repeat(9,34px)}.slot{width:34px;height:34px}#life{font-size:13px}#life i{width:12px;height:12px;margin-right:0}button{min-height:44px}.seg button{min-height:40px}}
-</style></head><body>
+</style></head><body class="bare">
 <canvas id="gl"></canvas><canvas id="tags"></canvas>
 <div id="left"><div class="box" id="info"><div id="stat"></div><div id="rpg"></div><div id="level"></div><div id="save"></div><div id="store"></div><div id="plans"></div><div id="nether"></div>
  <div id="ctl"><div class="seg" role="group" aria-label="從哪裡看"><button id="side" class="on" aria-pressed="true">從旁邊看</button><button id="eyes" aria-pressed="false">她的眼睛</button></div><button id="open" class="on" aria-pressed="true">背包</button><button id="hide" title="也可以按 H">隱藏所有介面</button></div>
@@ -660,14 +660,17 @@ function sight(key, make) {
   return looks.get(key);
 }
 function drawActors(at, close, t) {
-  const place = (faces, to, [yaw, pitch], size, pose) => {
+  // low 是蹲多低，0 是站著、1 是蹲到底，照原版的蹲姿：上身往前傾，頭、身體和手降低，腿往後
+  const place = (faces, to, [yaw, pitch], size, pose, low = 0) => {
     const [X, Y, Z] = to.map((v, i) => v - at[i]), c = Math.cos(yaw * RAD), s = Math.sin(yaw * RAD), nod = Math.cos(pitch * RAD), dip = Math.sin(pitch * RAD);
     for (const f of faces) {
       const v = Array(12);
       for (let i = 0; i < 12; i += 3) {
         let x = f.v[i], y = f.v[i + 1], z = f.v[i + 2];
-        if (pose && f.part > 1) { const h = f.part < 4 ? 1.375 : .75, a = pose[f.part] * RAD, up = y - h; y = h + up * Math.cos(a) - z * Math.sin(a); z = up * Math.sin(a) + z * Math.cos(a); } // 手繞著肩膀、腳繞著腰轉
+        if (f.part === 1 && low) { const a = 28.6 * low * RAD, up = y - 1.5; y = 1.5 + up * Math.cos(a) - z * Math.sin(a); z = up * Math.sin(a) + z * Math.cos(a); }
+        if ((pose || low) && f.part > 1) { const h = f.part < 4 ? 1.375 : .75, a = ((pose?.[f.part] ?? 0) + (f.part < 4 ? 23 * low : 0)) * RAD, up = y - h; y = h + up * Math.cos(a) - z * Math.sin(a); z = up * Math.sin(a) + z * Math.cos(a); } // 手繞著肩膀、腳繞著腰轉
         if (f.neck) { const [, h, d] = f.neck, up = y - h, out = z - d; y = h + up * nod - out * dip; z = d + up * dip + out * nod; } // 頭另外上下轉
+        if (low) { if (f.part > 3) z -= .25 * low; else y -= (f.neck ? .2625 : .2) * low; y -= .125 * low; }
         v[i] = (x * c - z * s) * size; v[i + 1] = y * size; v[i + 2] = (x * s + z * c) * size;
       }
       actors.add(f, X, Y, Z, v);
@@ -678,7 +681,7 @@ function drawActors(at, close, t) {
     // 自己：走路擺手擺腳，挖和打的時候揮右手，等武器冷卻時舉盾牌
     const step = Math.sin(walk.at * 2.4) * 45 * walk.go, off = now.worn[4]?.id, block = off === 'shield' && now.busy === 'hit';
     const swing = now.busy === 'dig' ? -50 - 35 * Math.sin(t / 70) : t - walk.hit < 300 ? -80 * Math.sin((t - walk.hit) / 300 * Math.PI) : null;
-    const pose = [0, 0, swing ?? -step - 8, block ? -50 : step, step, -step], put = faces => place(faces, me.at, me.look, .9375, pose);
+    const pose = [0, 0, swing ?? -step - 8, block ? -50 : step, step, -step], put = faces => place(faces, me.at, me.look, .9375, pose, walk.low);
     put(sight('player ' + now.skin, () => person(now.skin)));
     now.worn.slice(0, 4).forEach((w, n) => w && put(sight(`armor ${n} ${alike(w)}`, () => armor(w, n))));
     const hand = now.bag[27 + now.held];
@@ -686,7 +689,7 @@ function drawActors(at, close, t) {
     if (off === 'shield') put(sight('shield ' + block, () => shield(block)));
   }
   for (const m of now.mobs) {
-    if (m.kind === 'player') place(sight('player ' + m.skin, () => person(m.skin)), m.at, m.look, .9375);
+    if (m.kind === 'player') place(sight('player ' + m.skin, () => person(m.skin)), m.at, m.look, .9375, null, m.tall < 1.6 ? 1 : 0); // 蹲下的玩家比較矮
     else if (m.item) place(sight('item ' + alike(m.look_of ?? { id: m.item }), () => dropped(m.look_of ?? { id: m.item })), m.at, [t / 20, 0], 1);
     else place(sight(m.kind + m.baby, () => animal(m.kind, m.baby)), m.at, m.look, m.size ?? 1);
   }
@@ -707,7 +710,7 @@ function drawActors(at, close, t) {
 
 // ---------- 視角：角度跟遊戲一樣，yaw 0 看南邊、順時針增加，pitch 正的是往下看
 let now = null, me = null, eyes = false, last = 0;
-const walk = { at: 0, go: 0, hit: -1e9 }; // 走了多遠、擺動多大、上次出手的時間
+const walk = { at: 0, go: 0, hit: -1e9, low: 0 }; // 走了多遠、擺動多大、上次出手的時間、蹲多低
 const cam = { yaw: null, pitch: 30, far: 7 };
 const ahead = (yaw, pitch) => [-Math.sin(yaw * RAD) * Math.cos(pitch * RAD), -Math.sin(pitch * RAD), Math.cos(yaw * RAD) * Math.cos(pitch * RAD)];
 function matrix(e, yaw, pitch, aspect) {
@@ -728,11 +731,12 @@ function frame(t) {
   me = { at: me.at.map((v, i) => v + (now.at[i] - v) * k), look: [me.look[0] + ((now.look[0] - me.look[0] + 540) % 360 + 360) % 360 * k - 180 * k, me.look[1] + (now.look[1] - me.look[1]) * k] };
   const gone = k === 1 ? 0 : Math.hypot(me.at[0] - was[0], me.at[2] - was[2]);
   walk.at += gone; walk.go += (Math.min(1, gone / Math.max(dt, .001) / 3) - walk.go) * Math.min(1, dt * 8);
+  walk.low += ((now.low ? 1 : 0) - walk.low) * Math.min(1, dt * 18); // 0.1 秒左右蹲下去，不是用跳的
   cam.yaw ??= me.look[0] + 25;
 
   const c = $('gl'), tags = $('tags'), W = c.clientWidth * devicePixelRatio | 0, H = c.clientHeight * devicePixelRatio | 0;
   if (c.width !== W || c.height !== H) { c.width = tags.width = W; c.height = tags.height = H; }
-  let close = eyes, e = me.at.map((v, i) => v - world.at[i] + (i === 1 ? 1.62 : 0)), [yaw, pitch] = me.look;
+  let close = eyes, e = me.at.map((v, i) => v - world.at[i] + (i === 1 ? eyes ? 1.62 - .35 * walk.low : 1.62 : 0)), [yaw, pitch] = me.look;
   if (!eyes) {
     [yaw, pitch] = [cam.yaw, cam.pitch];
     const f = ahead(yaw, pitch); let d = 0;
@@ -895,6 +899,7 @@ function strip(on) {
   if (had) $(on ? 'back' : 'hide').focus({ preventScroll: true }); // 用鍵盤按的，焦點不能掉
   stir();
 }
+stir(); // 剛打開先讓人看到放回來的按鈕在哪裡
 $('hide').onclick = () => strip(true); $('back').onclick = () => strip(false);
 for (const k of ['pointermove', 'pointerdown', 'keydown']) addEventListener(k, stir, { passive: true });
 addEventListener('keydown', e => { if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return; if (e.key === 'h' || e.key === 'H') strip(!bare()); else if (e.key === 'Escape') strip(false); });
