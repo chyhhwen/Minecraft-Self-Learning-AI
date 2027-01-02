@@ -520,7 +520,7 @@ pub fn keep(k: ItemKind) -> bool {
     use ItemKind::*;
     let s = k.to_str();
     act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS)
-        || matches!(k, GoldenApple | EnchantedGoldenApple | Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | WheatSeeds | Wheat | Carrot | Potato | CraftingTable | Furnace | Emerald)
+        || matches!(k, GoldenApple | EnchantedGoldenApple | Cobblestone | Dirt | Stick | Torch | Coal | Charcoal | IronIngot | RawIron | Diamond | Bucket | WaterBucket | FlintAndSteel | Shield | Mace | Trident | Bow | Crossbow | Arrow | Shears | Potion | SplashPotion | PumpkinPie | WheatSeeds | Wheat | Carrot | Potato | CraftingTable | Furnace | Emerald)
         || ["_log", "_planks", "_sword", "_axe", "_pickaxe", "_hoe", "_shovel", "_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|e| s.ends_with(e))
 }
 /// 站在家裡，把用不到的放進箱子

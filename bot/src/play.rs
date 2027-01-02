@@ -555,7 +555,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
             (roamed, no, all) = (true, 0, crate::bag(bot)?);
             continue;
         }
-        if free && (ledger.idle || ledger.lack.contains_key("sugar_cane")) && healthy && w.ticks >= seeking && crate::forage::seek(&ledger.lack, act::count(bot, &ItemKind::Shears.into())? > 0) {
+        if free && (ledger.idle || ledger.lack.contains_key("sugar_cane") || crate::feast::game(&ledger.lack)) && healthy && w.ticks >= seeking && crate::forage::seek(&ledger.lack, act::count(bot, &ItemKind::Shears.into())? > 0) {
             println!("        出門找缺的花和甘蔗這些");
             (seek, job) = (true, Some((WANDER, task::limit(WANDER))));
             bot.wait_ticks(1).await;

@@ -2,7 +2,7 @@
 //! 整路都在石頭裡走，寧可多挖也不走進洞穴、不挖破洞穴的牆；破了就馬上補，走過的地方也堵起來，怪物才過不來。
 //! 不透視：岩漿露在空氣裡會冒泡，遊戲裡 16 格內都聽得到，聽到了才往那邊挖
 use crate::{act::{self, Try}, boxes, go::{self, Move, Rules, Way}, nether::{self, Bank, FRAME}, see::{self, Fence}};
-use azalea::{BlockPos, block::BlockState, prelude::*, registry::builtin::{BlockKind, ItemKind}};
+use azalea::{BlockPos, block::BlockState, prelude::*, registry::builtin::{BlockKind, ItemKind, MobEffect}};
 use mc_self_learn::world::{Block, DIRS};
 use std::{collections::{HashMap, HashSet}, slice::from_ref, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
@@ -20,6 +20,8 @@ const CAVE: u32 = 30;
 const MOUTH: u32 = 80;
 /// 看得到人的怪物在幾格內就停手，先把自己封起來
 const ALERT: f64 = 12.;
+/// 還要挖這麼多個以上，才吃一個挖得快的
+const FEAST: i32 = 64;
 /// 離現在的位置幾格以內可以挖
 const WIDE: i32 = 12;
 /// 一趟最多幾 tick，20 分鐘
@@ -172,6 +174,8 @@ impl Trip {
             if act::full(bot)? { act::tidy(bot, self.way, me).await?; }
             if act::full(bot)? { return Err("背包滿了".into()); }
             crate::trek::picks(bot, me).await?;
+            // 要挖的還多，就吃一個挖得快的
+            if self.need >= FEAST && let Err(e) = crate::feast::perk(bot, MobEffect::Haste).await { println!("        {e}"); }
         }
         let next = {
             let world = bot.world()?;

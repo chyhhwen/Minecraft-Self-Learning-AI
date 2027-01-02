@@ -126,6 +126,7 @@ pub async fn settle(bot: &Client) -> Try {
             if bread > 0 { match build::make(bot, "bread", bread).await { Ok(()) => println!("        做好 {bread} 個麵包"), Err(e) => println!("        麵包沒做成：{e}") } }
             if let Err(e) = act::upgrade(bot, table).await { println!("        鑽石裝沒做成：{e}"); }
             match crate::nether::tools(bot).await { Ok(did) if did.is_empty() => {} Ok(did) => println!("        做好{}", did.join("、")), Err(e) => println!("        進地獄的工具沒做成：{e}") }
+            if let Err(e) = crate::feast::cook(bot).await { println!("        料理沒做：{e}"); }
         }
     }
     if let Err(e) = crate::smith::work(bot).await { println!("        獄髓裝和金蘋果：{e}"); }
@@ -496,6 +497,8 @@ impl Ledger {
         for (k, n) in crate::trek::short(&have) { let old = lack.entry(k.to_string()).or_default(); *old = n.max(*old); }
         // 甘蔗要先有第一根才種得起來。真的發生過：現在蓋的東西用不到就不算缺，一直沒去拿
         if home.is_some() && self.fallow && have.get("sugar_cane").is_none_or(|&n| n == 0) { lack.insert("sugar_cane".into(), SPROUTS); }
+        // 料理缺的肉和牛奶，出門順路找
+        if home.is_some() { for (k, n) in crate::feast::note(&crate::feast::larder(bot, &self.boxes)?) { lack.insert(k, n); } }
         // 背包滿了也不要把還缺的丟掉
         *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::saving())).collect();
         let mut most: Vec<(String, i32)> = lack.iter().filter(|a| *a.1 > 0).map(|(k, n)| (k.clone(), *n)).collect();

@@ -231,6 +231,27 @@ const DEEP: i32 = 16;
 fn crowded(bot: &Client, m: &Mob) -> azalea::Result<bool> { Ok(mobs(bot, 24.)?.iter().any(|z| z.kind == EntityKind::ZombifiedPiglin && !see::angry(&z.who) && z.body.distance_to(m.body) < 4.)) }
 /// 打得贏的近戰怪物走到這麼近才理牠，離得更遠就繼續趕路
 const DUEL: f64 = 5.;
+/// 精英怪和頭目要離多遠、看過以後記多久
+const WIDE: i32 = 32;
+const KEEP: Duration = Duration::from_secs(180);
+/// 走到 p 會不會太靠近記得的精英怪。已經在 32 格內的話，只能往外走。
+/// 真的發生過：繞開頭目五次，因為沒記住牠在哪，又走回牠旁邊，只好回家
+fn shy(lords: &[BlockPos], me: BlockPos, p: BlockPos) -> bool { lords.iter().any(|l| l.distance_squared_to(p) < l.distance_squared_to(me).min(WIDE * WIDE)) }
+/// 從 me 出發，哪幾個方向一百格內會靠近記得的精英怪。old 是現在的方向，跟 way 看的是同樣 16 個
+fn shady(lords: &[BlockPos], me: BlockPos, old: f64) -> Vec<(BlockPos, f64)> {
+    (0..16).map(|k| (old + k as f64 * 22.5) % 360.).filter(|&w| (1..=20).any(|n| shy(lords, me, leg(me, w, n as f64 * 5.)))).map(|w| (me, w)).collect()
+}
+/// 看得到的精英怪，編號和站在哪裡。很近又過得來的，看不到也算
+fn lords(bot: &Client) -> azalea::Result<Vec<(i32, BlockPos)>> {
+    let all: Vec<EntityRef> = see::foes(bot)?.into_iter().map(|f| f.0).filter(see::named).collect();
+    if all.is_empty() { return Ok(vec![]); }
+    let (me, eye, near, world) = (bot.position()?, bot.eye_position()?, act::menace(bot, act::WARY)?, chunks(bot)?);
+    Ok(all.into_iter().filter_map(|e| {
+        let (feet, size, id) = (e.position().ok()?, e.dimensions().ok()?, e.minecraft_id().ok()?);
+        let at = see::block_at(feet);
+        (near.contains(&at) || feet.distance_to(me) < 48. && magic::clear(|p| world.get_block_state(p), eye, feet.up(size.height as f64 / 2.))).then_some((id.0, at))
+    }).collect())
+}
 /// 手打得到多遠，從眼睛到身體中間
 const HAND: f64 = 3.2;
 /// 先不理的怪物：編號、不理到什麼時候、那時候的血
@@ -327,6 +348,8 @@ struct Quest<'a> {
     hides: u32, fails: u32,
     /// 先不理的怪物、在哪隻身上白花了多少力氣、火球打到幾次和沒打到幾次、在哪裡躲過
     calm: Vec<Calm>, waste: Vec<(i32, u32)>, cast: (u32, u32), stops: Vec<BlockPos>,
+    /// 看過的精英怪：編號、最後在哪裡、記到什麼時候
+    lords: Vec<(i32, BlockPos, Instant)>,
     /// 繞開了幾次，和從哪裡開始算
     slips: u32, base: BlockPos,
     /// 堡壘遺跡，有一堆豬布林，不靠近
@@ -339,7 +362,26 @@ struct Quest<'a> {
     doors: Vec<BlockPos>,
 }
 impl<'a> Quest<'a> {
-    fn new(bot: &'a Client, goal: Goal) -> Self { Quest { bot, goal, notes: Notes::load(goal), way: 0., shut: vec![], hides: 0, fails: 0, calm: vec![], waste: vec![], cast: (0, 0), stops: vec![], slips: 0, base: BlockPos::new(0, 0, 0), bad: vec![], skip: vec![], rest: Instant::now(), doors: vec![] } }
+    fn new(bot: &'a Client, goal: Goal) -> Self { Quest { bot, goal, notes: Notes::load(goal), way: 0., shut: vec![], hides: 0, fails: 0, calm: vec![], waste: vec![], cast: (0, 0), stops: vec![], lords: vec![], slips: 0, base: BlockPos::new(0, 0, 0), bad: vec![], skip: vec![], rest: Instant::now(), doors: vec![] } }
+    /// 記住看到的精英怪在哪裡，太久沒看到的忘掉
+    fn watch(&mut self) -> Try {
+        let now = Instant::now();
+        self.lords.retain(|l| l.2 > now);
+        for (id, at) in lords(self.bot)? {
+            if !self.lords.iter().any(|l| l.0 == id) { println!("        {} {} {} 有精英怪，記下來，離牠 {WIDE} 格", at.x, at.y, at.z); }
+            self.lords.retain(|l| l.0 != id);
+            self.lords.push((id, at, now + KEEP));
+        }
+        Ok(())
+    }
+    /// 記得的精英怪在哪裡
+    fn haunts(&self) -> Vec<BlockPos> { self.lords.iter().map(|l| l.1).collect() }
+    /// 32 格內有精英怪，而且不在記得的地方：要重新找路
+    fn surprised(&self) -> azalea::Result<bool> {
+        if self.goal == Goal::Gate { return Ok(false); }
+        let me = here(self.bot)?;
+        Ok(lords(self.bot)?.iter().any(|(id, at)| at.distance_squared_to(me) < WIDE * WIDE && !self.lords.iter().any(|l| l.0 == *id && l.1.distance_squared_to(*at) < 64)))
+    }
     /// 做一件事：先保命，再撿棒子、打烈焰人、逛要塞、找要塞
     async fn turn(&mut self) -> Try {
         let bot = self.bot;
@@ -347,6 +389,7 @@ impl<'a> Quest<'a> {
         if (bot.physics()?.is_in_lava() || crate::nether::burning(bot)) && let Err(e) = potion::sip(bot, Plight { hot: true, ..Default::default() }).await { println!("        {e}"); }
         if bot.physics()?.is_in_lava() { return climb(bot).await; }
         if let Err(e) = act::ward(bot).await { println!("        {e}"); }
+        self.watch()?;
         let near = foes(bot, self.goal, &self.calm)?;
         if !near.is_empty() && let Some((m, hand, fire)) = self.rival()? { return self.duel(m, hand, fire).await; }
         if !near.is_empty() || bot.health()? < most() * 0.6 { return self.hide(&near).await; }
@@ -421,7 +464,10 @@ impl<'a> Quest<'a> {
     /// 沒去過的地方走一段
     async fn search(&mut self) -> Try {
         let me = here(self.bot)?;
-        let Some(w) = self.notes.way(me, self.way, &self.shut, matches!(self.goal, Goal::Rods | Goal::Loot)) else { self.shut.clear(); return Err("四面都走不出去".into()) };
+        // 先挑不會靠近精英怪的方向，都不行才照原本的挑，走路的時候還是會繞開牠
+        let shut: Vec<_> = self.shut.iter().copied().chain(shady(&self.haunts(), me, self.way)).collect();
+        let grid = matches!(self.goal, Goal::Rods | Goal::Loot);
+        let Some(w) = self.notes.way(me, self.way, &shut, grid).or_else(|| self.notes.way(me, self.way, &self.shut, grid)) else { self.shut.clear(); return Err("四面都走不出去".into()) };
         self.way = w;
         // 邊走邊存。真的發生過：走了 414 格後斷線，看過哪裡全沒記到
         self.notes.save(self.goal);
@@ -465,10 +511,11 @@ impl<'a> Quest<'a> {
             built.retain(|&p| at(p).is_some_and(|s| { let k = BlockKind::from(s).to_str(); !k.contains("nether_brick") && !(self.goal == Goal::Loot && ["blackstone", "gold_block", "lantern", "chest"].iter().any(|w| k.contains(w))) }));
             let gilt = act::gilded(bot)?;
             let foes: Vec<BlockPos> = mobs(bot, 32.)?.into_iter().filter(|m| wary(m.kind, self.goal, gilt) > 0. && m.kind != EntityKind::Ghast && !skips(&self.calm, m, hp)).map(|m| m.at).collect();
-            let shun = |p: BlockPos| p != me && (foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3) || self.bad.iter().any(|b| apart(*b, p) < 20));
+            let lords = self.haunts();
+            let shun = |p: BlockPos| p != me && (shy(&lords, me, p) || foes.iter().any(|f| apart(*f, p) <= 4 && (f.y - p.y).abs() <= 3) || self.bad.iter().any(|b| apart(*b, p) < 20));
             trek::plan(at, me, aim, done, &Rules { blocks: trek::blocks(bot)?.saturating_sub(BLOCKS / 2), keep: &|p| see::close(p, &built), shun: &shun, low: self.goal.low(), high: trek::HIGH, soft: self.goal.soft() }).ok_or("這邊沒有路")?
         };
-        let watch = || -> Try { if bot.health()? < hp - 2.5 || !foes(bot, self.goal, &self.calm)?.is_empty() || bot.health()? > 0. && (blazes(bot, 20.)?.iter().any(|b| b.clear) || self.goal == Goal::Gate && biter(bot)?.is_some()) { Err(SPOTTED.into()) } else { Ok(()) } };
+        let watch = || -> Try { if bot.health()? < hp - 2.5 || self.surprised()? || !foes(bot, self.goal, &self.calm)?.is_empty() || bot.health()? > 0. && (blazes(bot, 20.)?.iter().any(|b| b.clear) || self.goal == Goal::Gate && biter(bot)?.is_some()) { Err(SPOTTED.into()) } else { Ok(()) } };
         trek::follow(bot, &path, &watch).await
     }
     /// 掉在附近的烈焰棒
@@ -1000,7 +1047,7 @@ pub fn kit(k: ItemKind, goal: Goal) -> bool {
     if matches!(k, EnderEye | Bow | Crossbow | Arrow | SpectralArrow) { return goal == Goal::Gate; }
     if matches!(k, GoldenBoots | GoldenHelmet) { return goal != Goal::Gate; }
     if matches!(k, DiamondPickaxe | NetheritePickaxe) { return goal == Goal::Debris; }
-    matches!(k, TotemOfUndying | GoldenApple | Stick | OakPlanks | CraftingTable | Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | Bread | BakedPotato | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
+    matches!(k, TotemOfUndying | GoldenApple | Stick | OakPlanks | CraftingTable | Dirt | CoarseDirt | Cobblestone | CobbledDeepslate | StonePickaxe | IronPickaxe | IronSword | IronAxe | StoneAxe | FlintAndSteel | Shield | Potion | SplashPotion | PumpkinPie | Bread | BakedPotato | CookedBeef | CookedPorkchop | CookedMutton | CookedChicken)
 }
 /// 帶的東西夠不夠
 pub fn ready(bot: &Client) -> Try {
@@ -1072,6 +1119,31 @@ mod tests {
         assert!(post(pole, me, body(4., 65.), Goal::Rods).is_none());
         let lake = |p: BlockPos| Some(if p.y >= 60 { Air } else if p.y == 59 && p.x >= 5 { Lava } else { Netherrack }.into());
         assert!(post(lake, me, body(5., 60.), Goal::Rods).is_none_or(|p| p.last().is_none_or(|s| s.to.x < 2)), "不停在岩漿旁邊");
+    }
+    /// 真的發生過：19:32 在 -235 57 23 碰到頭目，繞開五次又走回去。記住牠在哪，就繞一大圈過去，不會再靠近
+    #[test]
+    fn walks_around_a_boss() {
+        let (boss, flat) = (BlockPos::new(0, 60, 0), |p: BlockPos| Some(if p.y < 60 { Netherrack } else { Air }.into()));
+        let far = |p: BlockPos| (p.distance_squared_to(boss) as f64).sqrt();
+        let (from, to) = (BlockPos::new(-40, 60, 3), BlockPos::new(40, 60, 0));
+        let go = |lords: &[BlockPos]| trek::plan(flat, from, to, |p| apart(p, to) <= 2, &Rules { blocks: 0, keep: &|_| true, shun: &|p| p != from && shy(lords, from, p), low: 6, high: trek::HIGH, soft: trek::soft }).unwrap();
+        assert!(go(&[]).iter().any(|s| far(s.to) < 5.), "不記得就直直走過去");
+        assert!(go(&[boss]).iter().all(|s| far(s.to) >= WIDE as f64));
+        // 從牠旁邊 15 格開始找要塞：每一段都離牠更遠或在 32 格外，走得出去
+        let (mut n, mut me, mut way) = (Notes::default(), BlockPos::new(-15, 60, 0), 0.);
+        for _ in 0..8 {
+            let shut = shady(&[boss], me, way);
+            assert!(!shut.is_empty() && shut.len() < 16 || far(me) > 100., "{} 個方向不能走", shut.len());
+            way = n.way(me, way, &shut, true).unwrap();
+            let was = far(me).min(WIDE as f64);
+            for k in 1..=6 { assert!(far(leg(me, way, k as f64 * 5.)) >= was - 0.5, "往 {way} 度走近了"); }
+            me = leg(me, way, 30.);
+            n.mark(me, 3);
+        }
+        assert!(far(me) > 60., "還在附近：{me:?}");
+        // 四面都是精英怪，shady 全部關起來也還能照原本的挑
+        let ring = [(-10, 0), (10, 0), (0, -10), (0, 10)].map(|(x, z)| BlockPos::new(x, 60, z));
+        assert_eq!(shady(&ring, boss, 0.).len(), 16);
     }
     /// 同一個地方躲兩次就換方向，不會一直往同一邊走
     #[test]

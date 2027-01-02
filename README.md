@@ -124,6 +124,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/smith.rs`：金蘋果和獄髓裝，算還缺多少金子和遠古遺骸
 - `bot/src/bow.rs`：射箭，算要抬多高、先瞄前面多少、會不會撞到東西
 - `bot/src/potion.rs`：喝藥水、釀藥水
+- `bot/src/feast.rs`：伺服器的四道料理，自己做，打硬的和挖石頭以前吃
 - `bot/src/enchant.rs`：附魔，走進走出附魔區
 - `bot/src/anvil.rs`：用鐵砧補鑽石裝、合附魔書
 - `bot/src/bed.rs`：天黑躺一下

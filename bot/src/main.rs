@@ -24,6 +24,7 @@ mod dragon;
 mod enchant;
 mod end;
 mod farm;
+mod feast;
 mod fish;
 mod fell;
 mod forage;

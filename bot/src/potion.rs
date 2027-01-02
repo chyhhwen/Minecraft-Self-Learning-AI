@@ -1,6 +1,6 @@
 //! 藥水：打架、著火、掉進岩漿的時候喝身上有的；有地獄疙瘩的話，在附魔區的釀造台自己釀。
-//! 補血藥水在 act.rs 的 drink，這裡管其他的
-use crate::{act::{self, Try}, boxes, build, enchant, home, see::{self, Fence}, stock};
+//! 補血藥水在 act.rs 的 drink，這裡管其他的。有料理（feast.rs）就先吃料理，藥水比較難做
+use crate::{act::{self, Try}, boxes, build, enchant, feast, hell, home, see::{self, Fence}, stock};
 use azalea::entity::ActiveEffects;
 use azalea::inventory::Menu;
 use azalea::prelude::*;
@@ -32,13 +32,17 @@ fn pick(have: &[MobEffect], on: &[MobEffect], p: Plight) -> Option<MobEffect> {
     [(FireResistance, p.hot), (SlowFalling, p.falling), (Regeneration, p.weak), (Resistance, p.weak && p.tough), (Strength, p.tough), (Speed, p.weak && p.tough)]
         .into_iter().filter(|a| a.1).map(|a| a.0).find(|e| have.contains(e) && !on.contains(e))
 }
-/// 照現在的情況喝一瓶。回傳喝了什麼
+/// 照現在的情況吃一個料理或喝一瓶。回傳有了什麼效果
 pub async fn sip(bot: &Client, p: Plight) -> Try<Option<MobEffect>> {
     let menu = bot.menu()?;
-    let have: Vec<MobEffect> = menu.player_slots_range().filter_map(|n| effect(menu.slot(n)?)).collect();
+    let mut have: Vec<MobEffect> = menu.player_slots_range().filter_map(|n| effect(menu.slot(n)?)).collect();
+    // 平常在地面燒到一下不值得吃掉一份
+    let food = if p.tough || hell::inside(bot)? || bot.physics()?.is_in_lava() { feast::held(bot)? } else { vec![] };
+    have.extend(food.iter().flat_map(|d| d.gives));
     if have.is_empty() { return Ok(None); }
     let on: Vec<MobEffect> = bot.component::<ActiveEffects>()?.0.keys().copied().collect();
     let Some(e) = pick(&have, &on, p) else { return Ok(None) };
+    if let Some(d) = food.iter().find(|d| d.gives.contains(&e)) { feast::taste(bot, d).await?; return Ok(Some(e)); }
     act::quaff(bot, |i| effect(i) == Some(e)).await?;
     println!("        喝了藥水：{e:?}，血 {:.1}", bot.health()?);
     Ok(Some(e))

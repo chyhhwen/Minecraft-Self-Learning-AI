@@ -72,6 +72,10 @@ fn decide(pens: &[Vec<EntityKind>], ready: &[bool], wild: &[EntityKind], feeds: 
     })
 }
 
+/// p 在不在哪一格柵欄裡。gates 是每一格的門
+pub fn penned(gates: &[BlockPos], p: BlockPos) -> bool { gates.iter().any(|&g| Pen(g, 0).holds(p)) }
+/// 離柵欄夠近，會去引進來養的
+pub fn local(gates: &[BlockPos], p: BlockPos) -> bool { gates.first().is_some_and(|&g| far(g, p) <= REACH) }
 /// 柵欄裡現在有什麼、各幾隻，小的也算。給畫面看的
 pub fn kept(bot: &Client) -> azalea::Result<Vec<(String, usize)>> {
     let pens = build::gates(bot)?;

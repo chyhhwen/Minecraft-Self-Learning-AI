@@ -1707,8 +1707,17 @@ pub async fn bench(bot: &Client, me: BlockPos) -> Try<BlockPos> {
     for _ in 0..40 { bot.wait_ticks(1).await; if BlockKind::from(block(bot, at)?) == BlockKind::CraftingTable { return Ok(at); } }
     Err("工作台放不下去".into())
 }
-/// 身上有幾塊生肉
-pub fn raw(bot: &Client) -> azalea::Result<i32> { count(bot, &RAW.map(|r| r.0).to_vec().into()) }
+/// 身上每種生肉有幾塊可以煮。做料理要用的先留著，沒有別的可以吃才一起煮
+fn spare(bot: &Client) -> azalea::Result<[i32; RAW.len()]> {
+    let mut ready = vec![ItemKind::Bread, ItemKind::BakedPotato];
+    ready.extend(RAW.map(|r| r.1));
+    let fed = count(bot, &ready.into())? >= 4;
+    let mut all = [0; RAW.len()];
+    for (n, r) in all.iter_mut().zip(RAW) { *n = (count(bot, &r.0.into())? - if fed { crate::feast::saved(r.0) } else { 0 }).max(0); }
+    Ok(all)
+}
+/// 身上有幾塊生肉要煮
+pub fn raw(bot: &Client) -> azalea::Result<i32> { Ok(spare(bot)?.iter().sum()) }
 /// 煮 n 塊要放什麼燃料、放幾個：煤一個煮 8 塊，木板和原木一個煮 1 塊半
 fn fuel(inv: &[u32; ITEMS], n: i32) -> Option<(Kinds, i32)> {
     let wood = (n * 2 + 2) / 3;
@@ -1741,7 +1750,7 @@ pub fn can_char(w: &World) -> bool {
 /// 用身邊的熔爐煮肉，回傳煮熟幾塊。有怪物來就把東西拿回來，先不煮
 pub async fn cook(bot: &Client, w: &World, me: BlockPos, at: BlockPos) -> Try<i32> {
     let (mut kind, mut n) = (RAW[0], 0);
-    for r in RAW { let c = count(bot, &r.0.into())?; if c > n { (kind, n) = (r, c); } }
+    for (r, c) in RAW.into_iter().zip(spare(bot)?) { if c > n { (kind, n) = (r, c); } }
     burn(bot, w, me, at, kind.0.into(), kind.1, n.min(BATCH)).await
 }
 /// 用身邊的熔爐把原木燒成炭

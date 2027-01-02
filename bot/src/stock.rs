@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 pub type Pile = BTreeMap<String, i32>;
 
 /// 做什麼、一次做出幾個、怎麼排（一列一列，用 / 隔開）、每個字母是什麼
-type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
+pub type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
 /// 排在後面的只用得到前面的，所以照這個順序做就對了
-const RECIPES: [Recipe; 66] = [
+const RECIPES: [Recipe; 67] = [
     ("oak_planks", 4, "L", &[('L', "oak_log")]),
     ("stick", 4, "P/P", &[('P', "oak_planks")]),
     ("torch", 4, "C/S", &[('C', "coal"), ('S', "stick")]),
@@ -22,6 +22,7 @@ const RECIPES: [Recipe; 66] = [
     ("ladder", 3, "S S/SSS/S S", &[('S', "stick")]),
     ("chest", 1, "PPP/P P/PPP", &[('P', "oak_planks")]),
     ("barrel", 1, "PHP/P P/PHP", &[('P', "oak_planks"), ('H', "oak_slab")]),
+    ("bowl", 4, "P P/ P ", &[('P', "oak_planks")]),
     ("furnace", 1, "CCC/C C/CCC", &[('C', "cobblestone")]),
     ("cobblestone_slab", 6, "CCC", &[('C', "cobblestone")]),
     ("cobblestone_stairs", 4, "C  /CC /CCC", &[('C', "cobblestone")]),
@@ -179,8 +180,10 @@ pub async fn make(bot: &Client, what: &str, n: i32) -> Try {
     Ok(())
 }
 const SHORT: &str = "材料不夠";
-async fn batch(bot: &Client, r: &Recipe, k: ItemKind, times: i32) -> Try {
-    let before = act::count(bot, &vec![k].into())?;
+async fn batch(bot: &Client, r: &Recipe, k: ItemKind, times: i32) -> Try { serve(bot, r, times, || act::count(bot, &vec![k].into())).await }
+/// 照 r 排好做 times 份。of 是身上有幾個成品，變多了才算做好
+pub async fn serve(bot: &Client, r: &Recipe, times: i32, of: impl Fn() -> azalea::Result<i32>) -> Try {
+    let before = of()?;
     let small = r.2.split('/').count() <= 2 && r.2.split('/').all(|row| row.len() <= 2);
     let did = if small {
         let bag = bot.open_inventory()?;
@@ -195,7 +198,7 @@ async fn batch(bot: &Client, r: &Recipe, k: ItemKind, times: i32) -> Try {
     while bot.get_container()?.id() != 0 { bot.get_container()?.send_close(); bot.wait_ticks(1).await; }
     bot.wait_ticks(3).await;
     did?;
-    for _ in 0..20 { if act::count(bot, &vec![k].into())? > before { return Ok(()); } bot.wait_ticks(1).await; }
+    for _ in 0..20 { if of()? > before { return Ok(()); } bot.wait_ticks(1).await; }
     Err("做好的東西沒進背包".into())
 }
 /// 把材料一個一個點進格子，再一次全部拿出來。wide 是格子幾格寬，first 是第一格，out 是成品那格

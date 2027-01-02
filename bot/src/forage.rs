@@ -1,6 +1,7 @@
 //! 順路找材料：探險的時候看到蓋東西缺的花、甘蔗、南瓜、樹葉、草和羊毛，就過去拿。
-//! 只拿野外的，別人蓋的東西旁邊和自己家裡的都不碰。甘蔗留最底下一格，會再長。不為了皮革殺野外的動物
-use crate::{act::{self, Try}, build, go, nether, ranch, see::{self, Fence}, stock::Pile};
+//! 只拿野外的，別人蓋的東西旁邊和自己家裡的都不碰。甘蔗留最底下一格，會再長。
+//! 做料理要的肉和牛奶也在這裡找，見 feast.rs。不為了皮革殺野外的動物
+use crate::{act::{self, Try}, boxes, build, feast, go, nether, ranch, see::{self, Fence}, stock::Pile};
 use azalea::block::BlockState;
 use azalea::entity::metadata::SheepSheared;
 use azalea::{BlockPos, EntityRef, prelude::*};
@@ -31,11 +32,13 @@ static SEEN: Mutex<Option<BlockPos>> = Mutex::new(None);
 const MANY: usize = 24;
 /// 這場拿不到的，不再試
 static BAD: Mutex<Vec<BlockPos>> = Mutex::new(vec![]);
+/// 這場追不到的動物
+static LOST: Mutex<Vec<i32>> = Mutex::new(vec![]);
 
 /// 缺的東西裡有沒有要用剪刀的
 pub fn sheary(lack: &Pile) -> bool { SHEARY.iter().any(|k| lack.contains_key(*k)) }
 /// 缺的東西裡有沒有出門找得到的。皮革是殺自己養的牛來的；沒有剪刀就拿不到要剪的
-pub fn seek(lack: &Pile, shears: bool) -> bool { WILD.iter().any(|k| *k != "leather" && (shears || !SHEARY.contains(k)) && lack.contains_key(*k)) }
+pub fn seek(lack: &Pile, shears: bool) -> bool { feast::game(lack) || WILD.iter().any(|k| *k != "leather" && (shears || !SHEARY.contains(k)) && lack.contains_key(*k)) }
 /// wide 格內可以拿的，近的在前面：在哪裡、拿來做什麼、怎麼拿
 fn spots(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, wide: i32, lack: &Pile, shears: bool, no: impl Fn(BlockPos) -> bool) -> Vec<(BlockPos, &'static str, How)> {
     let want: Vec<_> = PLANTS.iter().filter(|p| lack.get(p.0).is_some_and(|&n| n > 0) && (shears || !matches!(p.2, How::Shear | How::Carve))).collect();
@@ -103,7 +106,51 @@ pub async fn step(bot: &Client, fence: &Fence, lack: &Pile) -> Try<bool> {
             return Ok(true);
         }
     }
+    if feast::game(lack) { graze(bot, fence).await } else { Ok(false) }
+}
+/// 料理要的肉和牛奶：看到野外的牛、豬、羊就過去。柵欄裡的、有名字的、別人蓋的東西旁邊的都不碰。回傳有沒有做
+async fn graze(bot: &Client, fence: &Fence) -> Try<bool> {
+    let (me, gates) = (see::block_at(bot.position()?), build::gates(bot)?);
+    let all: Vec<(EntityRef, EntityKind, BlockPos)> = see::animals(bot)?.into_iter().filter_map(|e| { let (k, p) = (e.kind().ok()?, see::block_at(e.position().ok()?)); Some((e, k, p)) }).filter(|a| !ranch::penned(&gates, a.2)).collect();
+    if all.is_empty() || !act::menace(bot, act::WARY)?.is_empty() { return Ok(false); }
+    let short = feast::short(&feast::larder(bot, &boxes::all())?);
+    let bucket = act::count(bot, &ItemKind::Bucket.into())? > 0;
+    for (i, milk) in feast::prey(&all.iter().map(|a| (a.1, ranch::local(&gates, a.2))).collect::<Vec<_>>(), &short, bucket) {
+        let (e, k, p) = &all[i];
+        let id = e.minecraft_id()?.0;
+        if nether::apart(*p, me) > FAR || (p.y - me.y).abs() > 12 || fence.out(*p) || fence.farms.iter().any(|f| f.has(*p) || f.has(p.down(1))) || LOST.lock().unwrap().contains(&id) { continue; }
+        let built = { let world = bot.world()?; let world = world.read(); nether::others(|q| world.get_block_state(q), *p, 0, fence) };
+        if see::close(*p, &built) { continue; }
+        let name = match k { EntityKind::Cow => "牛", EntityKind::Pig => "豬", _ => "羊" };
+        println!("        找材料：看到{name}，在 {} 格外，過去{}", nether::apart(*p, me), if milk { "擠牛奶" } else { "打來做料理" });
+        let did = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            ranch::near(bot, fence, e).await?;
+            if milk { return milk_from(bot, e).await; }
+            act::hunt(bot, fence, see::block_at(e.position().map_err(|_| "動物不見了")?)).await?;
+            // 一隻會掉好幾塊
+            for _ in 0..30 { act::fetch(bot, fence, |k| feast::GAME.iter().any(|g| k.to_str().trim_start_matches("minecraft:") == g.0) || k == ItemKind::Leather)?; bot.wait_ticks(1).await; }
+            Ok(())
+        }).await.unwrap_or_else(|_| Err("追太久了".into()));
+        act::press(bot, (None, false));
+        match did {
+            Ok(()) => { let left = feast::short(&feast::larder(bot, &boxes::all())?); println!("        找材料：拿到了，{}", if left.is_empty() { "料理要的都齊了".into() } else { "還缺 ".to_string() + & left.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join("、") }); }
+            Err(e) => { println!("        {name}沒拿成：{e}"); LOST.lock().unwrap().push(id); }
+        }
+        return Ok(true);
+    }
     Ok(false)
+}
+/// 站在牛旁邊，拿空桶子擠一桶
+async fn milk_from(bot: &Client, cow: &EntityRef) -> Try {
+    let of = || act::count(bot, &vec![ItemKind::MilkBucket].into());
+    let had = of()?;
+    bot.hold(ItemKind::Bucket)?;
+    for _ in 0..3 {
+        act::face(bot, cow.position().map_err(|_| "牛不見了")?.up(0.9)).await?;
+        cow.interact();
+        for _ in 0..10 { bot.wait_ticks(1).await; if of()? > had { return Ok(()); } }
+    }
+    Err("擠不到牛奶".into())
 }
 /// 近的沒有就往遠處看，看到就走過去拿。每一種缺的都一樣找，不用先知道在哪裡。回傳有沒有做。
 /// 真的發生過：領地北邊外面 8 格就有甘蔗，只看 14 格內，路過好幾天都沒拿
