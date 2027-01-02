@@ -126,7 +126,7 @@ fn shout(s: &Scene, before: f32, n: usize) -> Option<String> {
 }
 
 /// 同一句換了數字也算講過
-fn plain(l: &str) -> String { l.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect::<String>().replace("##", "#").replace("##", "#") }
+pub fn plain(l: &str) -> String { l.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect::<String>().replace("##", "#").replace("##", "#") }
 /// 想到什麼。doing 是「為什麼：做什麼」，n 用來換話題，used 是最近講過的，event 是剛才發生的事
 fn thought(doing: &str, s: &Scene, n: usize, used: &[String], event: Option<Mood>) -> String {
     let (why, what) = doing.split_once('：').unwrap_or((doing, ""));

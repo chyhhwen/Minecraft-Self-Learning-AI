@@ -58,7 +58,7 @@ cargo test --release                   # 不用連伺服器
 
 ## 看畫面
 
-- **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、蓋到哪裡和還缺什麼、存了多少錢、開過的工單。只有這台電腦連得到，只能看。按「隱藏所有介面」（或 H 鍵）就只剩遊戲畫面，再按 H、Esc 或動一下滑鼠按「顯示介面」就回來。
+- **即時**：bot 開著時用瀏覽器開 <http://127.0.0.1:8264>。看得到四周、裝備、背包、OS、蓋到哪裡和還缺什麼、存了多少錢、開過的工單。只有這台電腦連得到，只能看。按「隱藏所有介面」（或 H 鍵）就只剩遊戲畫面和下面正中間她的 OS，再按 H、Esc 或動一下滑鼠按「顯示介面」就回來。
 - **重播**：開 `docs/index.html`，或看 [GitHub Pages](https://chyhhwen.github.io/Minecraft-Self-Learning-AI/)。推上去網站才會更新。底圖是從上面看下來的方塊：網站用代表色；想在自己的電腦看真的材質，跑一次 `node tip/tiles.js`（材質圖有版權，不進 git）。
 - **程式關聯圖**：開 `tip/graph.html`，或重播網頁的「程式關聯圖」。重點在 [GRAPH_REPORT.md](tip/GRAPH_REPORT.md)，程式改了用 `node tip/graph.js` 更新。
 - **迷你世界重播**：`runs/replay.html`。
@@ -117,7 +117,8 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/loft.rs`：角樓的樓板和梯子，爬上去站在樓上蓋
 - `bot/src/mood.rs`：把想法和心情寫進聊天室，什麼時候講
 - `bot/src/words.rs`：她會講的句子，要加就加在這裡
-- `bot/src/talk.rs`：跟玩家聊天
+- `bot/src/talk.rs`：跟玩家聊天，什麼時候講、跟誰講，遇到朋友蹲蹲
+- `bot/src/gab.rs`：玩家說了什麼、要回什麼句子
 - `bot/src/trial.rs`：在本機測試伺服器上自己試 30 項
 - `bot/src/brawl.rs`：近身打架的腳步，和敢不敢打精英怪
 - `bot/src/smith.rs`：金蘋果和獄髓裝，算還缺多少金子和遠古遺骸
@@ -134,7 +135,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/go.rs`：走到指定的座標、游泳、掉進水裡游上岸
 - `bot/src/scenes.rs`：檢查轉換用的 10 種場景
 - `bot/src/web.rs`：把 bot 的狀態和四周的方塊送給瀏覽器
-- `bot/src/view.html`：看畫面的網頁
+- `bot/src/view.html`：看畫面的網頁，改了重新整理就看得到，不用重新建置
 - `bot/src/pack.rs`：下載伺服器的材質包給網頁用
 - `bot/src/trace.rs`：記錄真伺服器的場次，做成重播
 - `bot/src/chart.rs`：記錄重播的底圖，存在 `docs/map/`

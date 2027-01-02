@@ -237,6 +237,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         if w.index(w.x, w.y).is_none() && !far { return Err("一下子跑到很遠的地方，可能是被傳送了".into()); }
         let (dx, dz) = w.follow();
         (home.x, home.z) = (home.x + dx, home.z + dz);
+        crate::talk::bob(bot, &fence).await?;
         see::update(bot, &fence, &mut w)?;
         // 不需要肉就當作沒看到動物，才不會看到就殺
         let hunt = task::wants_meat(&w, act::count(bot, &act::food())?);

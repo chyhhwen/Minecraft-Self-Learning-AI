@@ -27,6 +27,7 @@ mod farm;
 mod fish;
 mod fell;
 mod forage;
+mod gab;
 mod go;
 mod grave;
 mod grove;
@@ -198,6 +199,7 @@ async fn handle(bot: Client, event: Event, state: State) {
             ClientboundGamePacket::MerchantOffers(m) => *villager::OFFERS.lock().unwrap() = Some(m.offers.clone()),
             ClientboundGamePacket::GameEvent(e) => match e.event { EventType::StartRaining => mood::RAIN.store(true, Relaxed), EventType::StopRaining => mood::RAIN.store(false, Relaxed), _ => {} },
             ClientboundGamePacket::ShowDialog(d) => ticket::shown(d),
+            ClientboundGamePacket::SetEntityData(d) if bot.minecraft_id().is_ok_and(|me| me == d.id) => for i in &d.packed_items.0 { if let azalea::entity::EntityDataValue::Pose(p) = &i.value { talk::posed(*p); } },
             ClientboundGamePacket::TabList(t) => coin::hear(&format!("{}\n{}", t.header, t.footer)),
             ClientboundGamePacket::SetActionBarText(t) => *magic::BAR.lock().unwrap() = t.text.to_string(),
             ClientboundGamePacket::BossEvent(e) => match &e.operation {

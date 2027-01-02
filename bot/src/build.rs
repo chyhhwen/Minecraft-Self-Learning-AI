@@ -2101,6 +2101,8 @@ async fn stint(bot: &Client, secs: u64, shun: &[BlockPos]) -> Try<usize> {
         if spot.is_some() && spot != post { println!("        去補{}角樓", ["西北", "東北", "東南", "西南"][spot.unwrap()]); }
         post = spot.or(post);
         let before = did;
+        // 換地方以前還站在地上，有朋友就先去找他
+        if loft::on(from, see::block_at(bot.position()?)).is_none() { crate::talk::bob(bot, &fence).await?; }
         let went = async {
             attend(bot, &fence, from, perch.base).await?;
             for _ in 0..perch.high { act::up(bot).await?; }
