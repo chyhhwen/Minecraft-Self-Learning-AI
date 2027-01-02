@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 73 個程式檔、1884 個函式、108 個型別、95 節文件。測試不算。
-- 5,771 條找到的關係（程式或文件裡真的寫著），500 條推測的（用名字或用字猜的，可能錯）。
+- 73 個程式檔、1891 個函式、108 個型別、96 節文件。測試不算。
+- 5,792 條找到的關係（程式或文件裡真的寫著），500 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -12,7 +12,7 @@
 | 檔案 | 連到幾個檔 | 做什麼 |
 |---|--:|---|
 | `act` | 54 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
-| `see` | 52 | 把真的方塊分成迷你世界的種類 |
+| `see` | 53 | 把真的方塊分成迷你世界的種類 |
 | `build` | 41 | 量地、整地、照設計圖蓋、驗收 |
 | `trial` | 39 | 在本機測試伺服器上自己試 30 項 |
 | `play` | 36 | 讓 AI 玩一場，每一步印「任務：動作」 |
@@ -39,12 +39,13 @@
 
 呼叫越多的檔案越會分在同一群，群名是裡面連最多的三個檔。
 
-- **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`beacon`、`bed`、`talk`、`words`、`again`
-- **menu、coin、trace**：`menu`、`coin`、`trace`、`web`、`claim`、`lucky`、`ticket`、`deed`、`points`、`chart`、`daily`、`pack`
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
-- **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
+- **manor、boxes、stock**：`manor`、`boxes`、`stock`、`smith`、`potion`、`bloom`、`enchant`、`anvil`、`beacon`、`bed`
+- **menu、coin、trace**：`menu`、`coin`、`trace`、`claim`、`lucky`、`ticket`、`deed`、`points`、`chart`、`daily`
 - **act、home、farm**：`act`、`home`、`farm`、`grove`、`brawl`、`soil`、`light`、`fell`、`grave`
+- **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`will`、`bow`
 - **go、nether、dig**：`go`、`nether`、`dig`、`magic`、`hunt`、`reclaim`、`swim`
+- **mood、web、main**：`mood`、`web`、`main`、`talk`、`words`、`again`、`pack`
 - **see、ranch、forage**：`see`、`ranch`、`forage`、`fish`、`villager`
 - **build、estate、loft**：`build`、`estate`、`loft`
 - **單獨的檔案**：`lib`、`scenes`
@@ -56,11 +57,11 @@
 - `manor::settle` → `daily::claim`：站在家裡：時間到了就領今天的獎勵
 - `brawl::track` → `words::beast`：怪物的中文名字，不認得就說「那個東西」
 - `wings::plugin` → `swim::paddle`：每個 tick 在移動之前：該趴平游就設成衝刺，照看的方向上浮或下潛
+- `trace::record` → `talk::meet`：遇到認識的人就主動找他聊。打怪、快死、正在跟人聊的時候先等
 - `fell::seedlings` → `smith::hungry`：有金子卻沒蘋果，砍橡樹的時候多打一點樹葉
 - `play::game` → `villager::step`：附近有沒看過的村民就過去換一次。lack 是蓋東西缺的原料，need 是設計圖上還沒放的每一塊。回傳有沒有做，做了的話人會移動
+- `web::now` → `deed::count`：給畫面看：有幾個領地
 - `web::now` → `reclaim::left`：地面上和地底各還有幾個沒收回來
-- `boxes::put` → `lucky::needed`：這把鑰匙在家裡用得到，不要收進箱子。看不到抽獎箱的時候先當成用得到
-- `manor::Ledger::look` → `grove::fallow`：一叢甘蔗都還沒種。這時候箱子裡也沒有的話，要出門找第一根
 
 ## 互相呼叫的檔案
 
@@ -87,7 +88,7 @@
 - 地獄和終界：`blaze`
 - 種田：`farm`
 - 帝國：`build`、`coin`、`act`
-- OS 和心情：`mood`、`talk`
+- OS 和心情：`talk`、`mood`
 - 走路和游泳：`go`
 - 還做不到的事：`pack`
 - 一場怎麼算：`chart`

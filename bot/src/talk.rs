@@ -1,7 +1,7 @@
 //! 跟玩家聊天：聽懂在問什麼、記得剛剛聊到哪、會反問。照寫好的規則回，不是 AI 自己想的。
 //! 只聊天，不聽命令，不講家的座標，被問就承認自己是 bot
 use crate::mood::{self, Scene};
-use azalea::prelude::*;
+use azalea::{ecs::query::Without, entity::LocalEntity, player::GameProfileComponent, prelude::*, registry::builtin::EntityKind};
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering::Relaxed}};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,74 @@ const REST: Duration = Duration::from_secs(180);
 /// 幾秒內不連回兩句；同一分鐘最多回這麼多句，免得洗版
 const TALK: (Duration, usize) = (Duration::from_secs(3), 8);
 fn may_talk(ago: &[Duration]) -> bool { ago.iter().all(|&a| a >= TALK.0) && ago.iter().filter(|a| a.as_secs() < 60).count() < TALK.1 }
+/// 最近講話的時間，回話和主動開口一起算
+static TIMES: Mutex<Vec<Instant>> = Mutex::new(vec![]);
+/// 認識的玩家，一行一個：帳號、空一格、要叫他什麼。沒寫就叫帳號。放在 runs/，名字才不會公開
+const FRIENDS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../runs/friends.txt");
+fn listed(all: &str, who: &str) -> Option<String> {
+    all.lines().find_map(|l| { let (name, nick) = l.trim().split_once(char::is_whitespace).unwrap_or((l.trim(), "")); (!who.is_empty() && name == who).then(|| if nick.trim().is_empty() { name } else { nick.trim() }.to_string()) })
+}
+/// 認識這個玩家的話，要叫他什麼。帳號要完全一樣
+pub fn friend(who: &str) -> Option<String> { listed(&std::fs::read_to_string(FRIENDS).ok()?, who) }
+/// 認識的人不一定馬上回，等他久一點
+const WAIT: Duration = Duration::from_secs(300);
+/// 遇到認識的人主動開口，最多這幾次，每次要離上次多久。他不理就越隔越久，講完就不吵他了
+const OPEN: [Duration; 4] = [Duration::ZERO, WAIT, Duration::from_secs(900), Duration::from_secs(1800)];
+/// 這麼久沒看到，下次遇到才重新打招呼
+const AWAY: Duration = Duration::from_secs(1800);
+/// 這麼近才算遇到：水平幾格、上下幾格。不然在地底也會跟地面上的人打招呼
+const MEET: (f64, f64) = (20., 6.);
+fn due(times: usize, ago: Duration) -> bool { OPEN.get(times).is_some_and(|w| ago >= *w) }
+/// 主動開口的第一句，一定叫名字。times 是這次遇到以後開口過幾次
+fn open(who: &str, doing: &str, times: usize, n: usize) -> (String, Option<Ask>) {
+    let doing = doing.split('：').next().filter(|d| !d.is_empty()).unwrap_or("發呆");
+    let all: &[(&str, Option<Ask>)] = if times == 0 {
+        &[("嗨 {who}！你來看我蓋房子嗎？", None), ("{who} 你好呀，今天在忙什麼？", Some(Ask::Doing)), ("哇，是 {who}！最近在蓋什麼？", Some(Ask::Build)), ("{who} 安安～我在{doing}，你呢？", Some(Ask::Doing))]
+    } else {
+        &[("{who}，你覺得我的城牆好看嗎？", None), ("{who}，你平常最喜歡玩什麼？", Some(Ask::Fun)), ("{who}，你最多有過幾顆鑽石？", Some(Ask::Gems)), ("{who} 在掛網嗎？我在{doing}，你呢？", Some(Ask::Doing)), ("{who}，你想蓋什麼樣的房子？", Some(Ask::Build))]
+    };
+    let (line, ask) = all[n % all.len()];
+    (line.replace("{who}", who).replace("{doing}", doing), ask)
+}
+/// 跟認識的人聊天，隔一句叫一次名字
+fn call(line: String, who: &str, turns: usize) -> String { if turns % 2 == 1 || line.contains(who) { line } else { format!("{who}，{line}") } }
+/// 太久沒講話的重新開始算。聊滿了的要休息久一點
+fn forget(pals: &mut Vec<Pal>) { pals.retain(|p| p.last.elapsed() < if p.turns >= MANY { REST } else if friend(&p.who).is_some() { WAIT } else { OVER }); }
+/// 旁邊最近的認識的人：帳號，和要叫他什麼
+fn beside(bot: &Client) -> azalea::Result<Option<(String, String)>> {
+    let me = bot.position()?;
+    for e in crate::see::near::<Without<LocalEntity>>(bot)? {
+        let at = e.position()?;
+        if (at.x - me.x).hypot(at.z - me.z) > MEET.0 || (at.y - me.y).abs() > MEET.1 || e.kind()? != EntityKind::Player { continue; }
+        if let Ok(who) = e.query_self::<&GameProfileComponent, _>(|p| p.0.name.clone()) && let Some(nick) = friend(&who) && real(bot, &who) { return Ok(Some((who, nick))); }
+    }
+    Ok(None)
+}
+/// 遇到認識的人就主動找他聊。打怪、快死、正在跟人聊的時候先等
+pub fn meet(bot: &Client, doing: &str) {
+    /// 誰、上次看到、上次開口、開口過幾次
+    static MET: Mutex<Vec<(String, Instant, Instant, usize)>> = Mutex::new(vec![]);
+    if !crate::playing() { return; }
+    let Ok(Some((who, nick))) = beside(bot) else { return };
+    let mut met = MET.lock().unwrap();
+    met.retain(|m| m.1.elapsed() < AWAY);
+    let i = met.iter().position(|m| m.0 == who).unwrap_or_else(|| { met.push((who.clone(), Instant::now(), Instant::now(), 0)); met.len() - 1 });
+    met[i].1 = Instant::now();
+    if !due(met[i].3, met[i].2.elapsed()) { return; }
+    if !mood::scene(bot).is_ok_and(|s| s.hp > 10. && s.foe.is_none_or(|d| d > 8)) { return; }
+    let mut pals = PALS.lock().unwrap();
+    forget(&mut pals);
+    let mut times = TIMES.lock().unwrap();
+    if !pals.is_empty() || !may_talk(&times.iter().map(|t| t.elapsed()).collect::<Vec<_>>()) { return; }
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as usize);
+    let (line, ask) = open(&nick, doing, met[i].3, n);
+    (met[i].2, met[i].3) = (Instant::now(), met[i].3 + 1);
+    pals.push(Pal { who: who.clone(), last: Instant::now(), turns: 1, ask });
+    times.push(Instant::now());
+    println!("        找人聊：{line}");
+    mood::spoke(shown("跟玩家說", &[&who, &nick], &line));
+    bot.chat(line);
+}
 /// 正在跟人聊天，OS 先不要插嘴
 pub fn busy() -> bool { PALS.lock().unwrap().iter().any(|p| p.turns > 0 && p.last.elapsed() < Duration::from_secs(25)) }
 
@@ -106,7 +174,8 @@ fn reply(text: &str, who: &str, s: &Scene, doing: &str, mood: &str, was: Option<
     if any(&["奇怪", "怪怪"]) { return of(&["哪裡怪？跟我說", "我也覺得怪怪的"]); }
     if any(&["怪", "打架", "練等", "精英", "殭屍", "苦力怕", "骷髏", "boss"]) { return of(&["我會邊退邊打，厲害吧", "精英怪要先看打不打得贏", "你都怎麼打精英怪的"]); }
     if any(&["交易", "買", "賣", "多少錢", "金幣"]) { return of(&["我只賣石頭給商店", "錢都拿去買地了"]); }
-    if any(&["加油", "厲害", "好棒", "可愛", "讚", "強", "nice", "gj"]) { return of(&["嘿嘿，謝謝", "你人真好", "有你這句夠了", "你也很棒"]); }
+    if any(&["不好看", "難看", "好醜", "很醜"]) { return of(&["嗚…那我再改改", "還沒蓋完啦，蓋好再看一次"]); }
+    if any(&["加油", "厲害", "好棒", "可愛", "讚", "強", "好看", "漂亮", "nice", "gj"]) { return of(&["嘿嘿，謝謝", "你人真好", "有你這句夠了", "你也很棒"]); }
     if any(&["笨", "爛", "白癡", "廢", "noob"]) { return of(&["嗚…我在學了", "不要這樣啦", "下次會更好"]); }
     if any(&["對不起", "抱歉", "sorry"]) { return of(&["沒關係啦", "沒事沒事"]); }
     if any(&["謝", "thanks", "thx", "ty"]) { return of(&["不客氣～", "小事小事"]); }
@@ -130,18 +199,16 @@ fn note(text: &str) {
 /// 線上真的有這個玩家嗎。伺服器的公告有時候長得像有人在講話
 pub fn real(bot: &Client, who: &str) -> bool { bot.tab_list().is_ok_and(|l| l.values().any(|p| p.profile.name == who)) }
 /// 回了什麼，給畫面和重播看的。重播會公開，所以對方的名字換掉，回話裡面的也要
-fn shown(who: &str, line: &str) -> String { format!("回玩家：{}", line.replace(who, "玩家")) }
+fn shown(how: &str, names: &[&str], line: &str) -> String { format!("{how}：{}", names.iter().fold(line.to_string(), |l, n| l.replace(n, "玩家"))) }
 /// 聊天室有人講話。伺服器的公告和自己講的不理；悄悄話就用悄悄話回
 pub fn hear(bot: &Client, who: &str, text: &str, doing: &str, whisper: bool) {
-    static TIMES: Mutex<Vec<Instant>> = Mutex::new(vec![]);
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let me = bot.query_self::<&azalea::player::GameProfileComponent, _>(|p| p.name.clone()).unwrap_or_default();
     let Ok(list) = bot.tab_list() else { return };
     if !crate::playing() || who == me || text.starts_with("OS：") || !real(bot, who) { return; }
     println!("        {who} 說：{text}");
     let mut pals = PALS.lock().unwrap();
-    // 太久沒講話的重新開始算。聊滿了的要休息久一點
-    pals.retain(|p| p.last.elapsed() < if p.turns >= MANY { REST } else { OVER });
+    forget(&mut pals);
     let old = pals.iter().position(|p| p.who == who);
     if old.is_some_and(|i| pals[i].turns >= MANY) { return; }
     if !whisper && !mine(&text.to_lowercase(), &me, old.is_some(), list.len() <= 2) { return; }
@@ -151,15 +218,17 @@ pub fn hear(bot: &Client, who: &str, text: &str, doing: &str, whisper: bool) {
     let i = old.unwrap_or_else(|| { pals.push(Pal { who: who.into(), last: Instant::now(), turns: 0, ask: None }); pals.len() - 1 });
     let pal = &mut pals[i];
     let n = COUNT.fetch_add(1, Relaxed);
+    let nick = friend(who).unwrap_or_else(|| who.into());
     let (line, ask) = if pal.turns + 1 >= MANY { ("我先去忙囉，等等再聊～".to_string(), None) }
         else if s.foe.is_some_and(|d| d <= 6) { ("等一下，我在打怪！".to_string(), pal.ask) }
-        else { reply(text, who, &s, doing, mood::feeling(bot), pal.ask, n).unwrap_or_else(|| { note(text); let (l, a) = LOST[n % LOST.len()]; (l.into(), a) }) };
+        else { reply(text, &nick, &s, doing, mood::feeling(bot), pal.ask, n).unwrap_or_else(|| { note(text); let (l, a) = LOST[n % LOST.len()]; (l.into(), a) }) };
+    let line = if friend(who).is_some() { call(line, &nick, pal.turns) } else { line };
     (pal.last, pal.turns, pal.ask) = (Instant::now(), pal.turns + 1, ask);
     times.retain(|t| t.elapsed().as_secs() < 60);
     times.push(Instant::now());
     println!("        回話：{line}");
     if whisper { bot.chat(format!("/msg {who} {line}")); return; } // 悄悄話不寫進重播
-    mood::spoke(shown(who, &line));
+    mood::spoke(shown("回玩家", &[who, &nick], &line));
     bot.chat(line);
 }
 
@@ -200,6 +269,25 @@ mod tests {
         let ask = say("我在蓋城堡", None, 0).unwrap().1;
         assert_eq!((ask, say("100x100", ask, 0).unwrap().0), (Some(Ask::Build), "也太大了吧！".into()));
         assert_eq!(say("在種田", Some(Ask::Doing), 0).unwrap().0, "聽起來滿好玩的");
+    }
+    /// 遇到認識的人：每一句都叫名字，問了什麼就等那個回答；他不理就越隔越久，四次以後不再吵他
+    #[test]
+    fn greets_friends_by_name() {
+        let all = "Aa 阿明\r\n\n Bb \nCc  小 明 ";
+        assert_eq!(["Aa", "Bb", "Cc"].map(|w| listed(all, w).unwrap()), ["阿明", "Bb", "小 明"]);
+        assert!(["", "A", "aa", "阿明", "Aab"].iter().all(|w| listed(all, w).is_none()) && listed("", "Aa").is_none());
+        for times in 0..4 { for n in 0..20 { for doing in ["蓋莊園：往右", "", "回收工作台和熔爐"] {
+            let (l, ask) = open("阿明", doing, times, n);
+            assert!(l.contains("阿明") && !l.contains('{') && !l.starts_with('/') && l.chars().count() < 32, "{l}");
+            assert!(ask.is_none() || l.ends_with('？'), "{l}");
+            let s = shown("跟玩家說", &["Aa", "阿明"], &l);
+            assert!(s.contains("玩家") && !s.contains("阿明"), "重播會公開：{s}");
+        } } }
+        let s = Duration::from_secs;
+        assert!(due(0, s(0)) && !due(1, s(299)) && due(1, s(300)) && !due(2, s(300)) && due(3, s(1800)) && !due(4, s(99999)));
+        assert!(OPEN[1] >= WAIT && OVER < WAIT, "還在等他回答的時候不再開口");
+        assert_eq!((call("嘿嘿，謝謝".into(), "阿明", 2), call("嘿嘿，謝謝".into(), "阿明", 3), call("嗨 阿明！".into(), "阿明", 2)), ("阿明，嘿嘿，謝謝".into(), "嘿嘿，謝謝".into(), "嗨 阿明！".into()));
+        assert!(line("好看", 0).contains("謝謝") && line("不好看", 0).contains("改"));
     }
     /// 英文要整個字才算；別人互相聊天不插嘴；不會跟另一個 bot 聊不完
     #[test]
