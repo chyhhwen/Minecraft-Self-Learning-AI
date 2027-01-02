@@ -200,10 +200,13 @@ impl Desk for Server<'_> {
     }
     fn save(&mut self, all: &[Deed]) -> Try { Ok(crate::trial::save(FILE, write(all))?) }
 }
-/// 看得到別的玩家嗎。外掛的假人不在玩家名單裡，不算
+/// 這個玩家信得過嗎：環境變數 FRIENDS 裡有名字的，用逗號隔開。名字要完全一樣
+fn friend(all: &str, who: &str) -> bool { all.split(',').any(|n| !who.is_empty() && n.trim() == who) }
+/// 看得到信不過的玩家嗎。外掛的假人不在玩家名單裡，不算
 fn others(bot: &Client) -> azalea::Result<bool> {
+    let known = std::env::var("FRIENDS").unwrap_or_default();
     for e in crate::see::near::<Without<LocalEntity>>(bot)? {
-        if e.kind()? == EntityKind::Player && e.query_self::<&GameProfileComponent, _>(|p| p.0.name.clone()).is_ok_and(|n| crate::talk::real(bot, &n)) { return Ok(true); }
+        if e.kind()? == EntityKind::Player && e.query_self::<&GameProfileComponent, _>(|p| p.0.name.clone()).is_ok_and(|n| crate::talk::real(bot, &n) && !friend(&known, &n)) { return Ok(true); }
     }
     Ok(false)
 }
@@ -307,6 +310,11 @@ mod tests {
         assert!(t.windows(2).all(|w| (0..3).filter(|&k| w[0][k] != w[1][k]).count() == 1), "每一塊都接著上一塊");
         assert!(t.iter().all(|a| size(a) == 64 * 64 * 44) && t.iter().map(size).sum::<i32>() == size(&TO));
         assert_eq!(read(&write(&Fake::had())), Fake::had());
+    }
+    #[test]
+    fn trusts_only_the_named_ones() {
+        assert!(friend("Aa, Bb", "Bb") && friend("Aa", "Aa"));
+        assert!(!friend("", "Aa") && !friend("Aa,", "") && !friend("Aab", "Aa") && !friend("aa", "Aa"));
     }
     /// 伺服器的規矩有幾種可能，都要併得成，付的錢不超過整塊的價錢
     #[test]
