@@ -130,8 +130,8 @@ pub fn meet(bot: &Client, doing: &str) {
 
 /// 遇到了認識的人，還沒跟他蹲蹲
 static HELLO: AtomicBool = AtomicBool::new(false);
-/// 蹲下、站起來幾次，每個動作幾個 tick。真的發生過：每個動作只有 5 個 tick，朋友說看不出來有蹲下
-const BOBS: (usize, usize) = (10, 10);
+/// 蹲下、站起來幾次，每個動作幾個 tick。真的發生過：站在 17 格外、每個動作 5 個 tick，朋友說看不出來有蹲下；站到面前、10 個 tick 又太慢
+const BOBS: (usize, usize) = (10, 6);
 /// 伺服器回報她蹲下幾次。別人看到的就是這個
 static SQUATS: AtomicUsize = AtomicUsize::new(0);
 /// 伺服器說她換了姿勢
@@ -280,12 +280,12 @@ mod tests {
         assert!(OPEN[1] >= WAIT.as_secs() && OVER < WAIT, "還在等他回答的時候不再開口");
         assert_eq!((call("嘿嘿，謝謝".into(), "阿明", 2), call("嘿嘿，謝謝".into(), "阿明", 3), call("嗨 阿明！".into(), "阿明", 2)), ("阿明，嘿嘿，謝謝".into(), "嘿嘿，謝謝".into(), "嗨 阿明！".into()));
     }
-    /// 蹲下、起立剛好十次，最後是站著的，十秒左右做完，每次至少蹲半秒才看得出來
+    /// 蹲下、起立剛好十次，最後是站著的，六秒左右做完，每次至少蹲 0.3 秒才看得出來
     #[test]
     fn bobs_ten_times() {
         let all = bobs();
         assert!(all.iter().filter(|d| **d).count() == 10 && all.windows(2).all(|w| w[0] != w[1]) && all.last() == Some(&false));
-        assert!((160..=240).contains(&(all.len() * BOBS.1)) && BOBS.1 >= 10);
+        assert!((100..=140).contains(&(all.len() * BOBS.1)) && BOBS.1 >= 6);
     }
     /// 走到他面前：他面向哪邊就繞到哪邊，不從他身上走過去，隔著牆就走到看得到的那一邊，被圍起來就不去
     #[test]

@@ -2,7 +2,7 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 74 個程式檔、1911 個函式、110 個型別、100 節文件。測試不算。
+- 74 個程式檔、1911 個函式、110 個型別、101 節文件。測試不算。
 - 5,846 條找到的關係（程式或文件裡真的寫著），502 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
