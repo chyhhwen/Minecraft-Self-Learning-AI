@@ -983,9 +983,21 @@ pub async fn break_block(bot: &Client, at: BlockPos) -> Try {
         if t > 20 && (bot.health()? < hp || close(bot)?.is_some() || bomb(bot)?) { return Err(DISTURBED.into()); }
     }
     bot.wait_ticks(4).await; // 伺服器不同意的話，方塊會變回來
+    // 頭在水裡要挖五倍久，Azalea 沒算這個，會以為早就挖好了。伺服器會自己接著挖完，在旁邊等就好。
+    // 真的發生過：在水裡挖黏土，六塊都說伺服器沒讓它挖掉，其實過一下就碎了，人已經走開
+    let eye = bot.eye_position()?; // 要在拿地圖之前問，不然會互等鎖死
+    if block(bot, at)? == before && { let world = bot.world()?; let world = world.read(); crate::swim::under(|p| world.get_block_state(p), eye) } {
+        for _ in 0..soak(t) {
+            bot.wait_ticks(1).await;
+            if block(bot, at)? != before { return Ok(()); }
+            if bot.health()? < hp || close(bot)?.is_some() || bomb(bot)? { return Err(DISTURBED.into()); }
+        }
+    }
     if block(bot, at)? == before { Err(DENIED.into()) } else { Ok(()) }
 }
 
+/// 在水裡挖，自己算花了 t 個 tick，伺服器還要多久：一共是五倍。最多等 12 秒，氣有 15 秒
+fn soak(t: u32) -> u32 { (t * 4 + 10).min(240) }
 /// 用鏟子挖比較快的
 fn tag_soil(s: BlockState) -> bool { matches!(BlockKind::from(s), BlockKind::Dirt | BlockKind::GrassBlock | BlockKind::CoarseDirt | BlockKind::Podzol | BlockKind::Sand | BlockKind::RedSand | BlockKind::Gravel | BlockKind::Clay) }
 
@@ -2209,6 +2221,7 @@ pub mod tests {
         let junk = |bag: &[(ItemKind, i32)], named: bool| rubbish(&bag.iter().map(|&(k, n)| (k, n, named)).collect::<Vec<_>>(), &[]);
         assert_eq!(junk(&bag, false), [1, 2, 15, 16], "安山岩留一組鋪路");
         // 伺服器的特殊素材是用打火石、羽毛、腐肉當外觀，只看種類會丟掉
+        assert_eq!((soak(2), soak(22), soak(500)), (18, 98, 240), "水裡挖黏土，浮著用石鏟自己算 22 tick，伺服器 112");
         assert!(junk(&bag, true).is_empty() && junk(&[(Feather, 3), (RottenFlesh, 2), (Sand, 1)], true).is_empty());
         assert_eq!(junk(&[(Feather, 3), (RottenFlesh, 2), (Sand, 1), (Feather, 64), (Feather, 5)], false), [1, 2, 4], "羽毛留一些做箭");
         bag.extend([(Air, 0); ROOM]);

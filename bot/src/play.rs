@@ -551,6 +551,13 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         // 能去挖石頭嗎。剛回家清完背包、補好鎬要去挖的，別的都先等
         let mine = w.ticks >= mason && ledger.rock().is_some() && miner.unfit(bot, w.ticks)?.is_none();
         let free = done && !weak && !(mine && packed) && job.is_none() && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks);
+        // 挖黏土和沙子是傳送回屋裡的，先走到門外再找下一件事。真的發生過：挖完黏土直接要去找牛，
+        // 在屋裡說四面都走不出去，又從頭回家一趟
+        if free && crate::build::indoors(see::block_at(bot.position()?)) {
+            if let Err(e) = crate::home::leave(bot).await { println!("        走不出門：{e}"); }
+            (roamed, all) = (true, crate::bag(bot)?);
+            if !crate::build::indoors(see::block_at(bot.position()?)) { no = 0; continue; }
+        }
         // 蓋東西缺的先去拿，再來才是賺錢。排在釣魚和挖石頭後面的話，會一直輪不到。
         // 真的量過：有找材料這條規則以後玩了 44 小時，沙子一次都沒挖，在附近探險只有 5 分鐘
         if free && aim.is_none() && w.ticks >= sandy && (ledger.lack.contains_key("glass") || ledger.lack.contains_key("sand")) && crate::boxes::holds("sand") == 0 && act::count(bot, &ItemKind::Sand.into())? == 0 && act::menace(bot, act::WARY)?.is_empty() {
