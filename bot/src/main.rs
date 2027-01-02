@@ -18,6 +18,7 @@ mod chart;
 mod claim;
 mod coin;
 mod daily;
+mod deed;
 mod dig;
 mod dragon;
 mod enchant;

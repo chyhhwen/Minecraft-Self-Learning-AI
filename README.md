@@ -48,7 +48,7 @@ cargo test --release                   # 不用連伺服器
 | `stone:200`、`slate:200` | 去地底挖鵝卵石、深板岩 |
 | `hunt:10` | 地底狩獵 10 分鐘 |
 | `raze visit` | 拆掉莊園、整平、重蓋。**拆了就回不去** |
-| `merge:2` | 把 `estate2` 併進 `estate`，不退錢 |
+| `whole:x,y,z,x,y,z` | 把全部的領地併成這兩個角中間的一塊，**會花金幣**，中途停了再下一次會接著做 |
 | `rods:60`、`pearls:60`、`debris:20`、`loot:60` | 去地獄拿烈焰棒、珍珠、遠古遺骸、模板（未驗） |
 | `end:90`、`dragon:120`、`wings:120` | 找終界傳送門、打終界龍、去終界城拿鞘翅（未驗） |
 | `/指令 數字` | 開伺服器的選單再點第幾格，**可能會花錢**，見 [classes.md](tip/classes.md) |
@@ -110,6 +110,7 @@ cargo test --release                   # 不用連伺服器
 - `bot/src/boxes.rs`：新家的分類箱，放東西和拿東西
 - `bot/src/stock.rs`：配方表，算出要拿什麼、先做什麼、還缺什麼原料
 - `bot/src/claim.rs`：自己畫領地，會花金幣
+- `bot/src/deed.rs`：把全部的領地併成一個
 - `bot/src/fish.rs`：釣魚，釣到的賣掉
 - `bot/src/coin.rs`：賣石頭、魚、肉和多的農作物存金幣，用來買地和神話套裝
 - `bot/src/build.rs`：量地、整地、照設計圖蓋、驗收

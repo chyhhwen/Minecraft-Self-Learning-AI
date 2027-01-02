@@ -17,11 +17,11 @@ fn read(s: &str) -> Vec<Area> { s.lines().filter_map(|l| l.split_whitespace().fi
 /// 剛好包住這些格子
 fn hull(all: &[At]) -> Area { all.iter().fold([i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN], |a, &(x, y, z)| [a[0].min(x), a[1].min(y), a[2].min(z), a[3].max(x), a[4].max(y), a[5].max(z)]) }
 fn both(a: &Area, b: &Area) -> Area { [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2]), a[3].max(b[3]), a[4].max(b[4]), a[5].max(b[5])] }
-fn meet(a: &Area, b: &Area) -> bool { (0..3).all(|k| a[k] <= b[k + 3] && b[k] <= a[k + 3]) }
+pub fn meet(a: &Area, b: &Area) -> bool { (0..3).all(|k| a[k] <= b[k + 3] && b[k] <= a[k + 3]) }
 /// 伺服器規定一個人最多幾塊領地
 const LIMIT: usize = 10;
 /// 一塊領地每一邊最多幾格。2026-12-28 想畫 94 格長的，伺服器說要 64 以下
-const SIDE: i32 = 64;
+pub const SIDE: i32 = 64;
 fn long(a: &Area, k: usize) -> bool { a[k + 3] - a[k] + 1 > SIDE }
 /// 已經有 have 這幾塊，還要再畫哪幾塊才包得住 cells，不能跟自己的疊在一起。
 /// 先用最少的塊數包住全部，再一刀一刀切掉空的地方，每次切最省的一刀，切到 room 塊為止
@@ -61,7 +61,7 @@ fn split(have: &[Area], cells: &[At], room: usize) -> Vec<Area> {
     best.unwrap_or_default()
 }
 /// a 扣掉 b 以後剩下的，照 order 的順序切成幾塊
-fn cut_by(a: Area, b: &Area, order: [usize; 3]) -> Vec<Area> {
+pub fn cut_by(a: Area, b: &Area, order: [usize; 3]) -> Vec<Area> {
     if !meet(&a, b) { return vec![a]; }
     let (mut left, mut all) = (a, vec![]);
     for k in order {
@@ -71,7 +71,7 @@ fn cut_by(a: Area, b: &Area, order: [usize; 3]) -> Vec<Area> {
     all
 }
 /// 一格幾金幣
-const PRICE: f64 = 0.01;
+pub const PRICE: f64 = 0.01;
 /// 沒畫成過一次，這場就先不再試。只是錢不夠的不算
 static OFF: AtomicBool = AtomicBool::new(false);
 
@@ -82,7 +82,7 @@ pub fn hear(line: String) { if let Some(all) = &mut *HEARD.lock().unwrap() { all
 pub fn listen() { *HEARD.lock().unwrap() = Some(vec![]); }
 pub fn heard() -> Vec<String> { HEARD.lock().unwrap().take().unwrap_or_default() }
 /// 下指令，等 2 秒，回傳伺服器說了什麼
-async fn ask(bot: &Client, what: &str) -> Vec<String> {
+pub async fn ask(bot: &Client, what: &str) -> Vec<String> {
     *HEARD.lock().unwrap() = Some(vec![]);
     println!("        {what}");
     crate::ticket::run(bot, what);
@@ -101,9 +101,11 @@ fn priced(said: &[String], cells: i32) -> bool { let want = cells as f64 * PRICE
 fn described(said: &[String], a: &Area) -> bool { let all: Vec<f64> = said.iter().flat_map(|l| numbers(l)).collect(); a.iter().all(|&n| all.contains(&(n as f64))) }
 
 /// 這個名字的領地以前就畫好了嗎。/res info 不寫座標，只能比名字和大小；每次分出來的都一樣，所以夠用
-fn known(said: &[String], a: &Area, name: &str) -> bool {
-    said.iter().any(|l| l.split_once("領地：").is_some_and(|r| r.1.split_whitespace().next() == Some(name)))
-        && said.iter().any(|l| l.contains("總計尺寸") && numbers(l).first() == Some(&(size(a) as f64)))
+fn known(said: &[String], a: &Area, name: &str) -> bool { sized(said, name) == Some(size(a)) }
+/// /res info 說 name 這個領地一共幾格。沒有這個領地就是 None
+pub fn sized(said: &[String], name: &str) -> Option<i32> {
+    said.iter().any(|l| l.split_once("領地：").is_some_and(|r| r.1.split_whitespace().next() == Some(name))).then_some(())?;
+    said.iter().filter(|l| l.contains("總計尺寸")).find_map(|l| numbers(&l.replace(',', "")).first().map(|&n| n as i32))
 }
 /// 面對 way（0 到 5 是西、下、北、東、上、南），下跟方向有關的指令
 async fn towards(bot: &Client, way: usize, what: &str) -> Try<Vec<String>> {
@@ -140,7 +142,7 @@ pub async fn aim(bot: &Client, a: &Area) -> Try {
 }
 /// 帝國只有一個領地，每一塊都是它底下的一個區域。
 /// 伺服器一個人最多 10 個領地，舊家佔一個，一塊一個領地的話最後會差一個名額
-const MAIN: &str = "estate";
+pub const MAIN: &str = "estate";
 /// 伺服器說區域加好了嗎
 fn joined(said: &[String], id: &str) -> bool { said.iter().any(|l| l.split_once("已建立領地區域").is_some_and(|r| r.1.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == id))) }
 /// 帝國底下已經有這個區域了嗎
@@ -148,37 +150,13 @@ async fn listed(bot: &Client, id: &str) -> bool { ask(bot, &format!("/res area l
 /// 照現在選的範圍加一個區域
 async fn join(bot: &Client, id: &str) -> bool { joined(&ask(bot, &format!("/res area add {MAIN} {id}")).await, id) || listed(bot, id).await }
 /// 選好 a，座標和價錢都要對，錢也要夠
-async fn ready(bot: &Client, a: &Area) -> Try {
+pub async fn ready(bot: &Client, a: &Area) -> Try {
     let said = select(bot, a).await?;
     if !described(&said, a) { return Err("選到的不是要的那塊".into()); }
     let cost = size(a) as f64 * PRICE;
     if !priced(&said, size(a)) { return Err(format!("看不到價錢是 {cost:.2} 金幣").into()); }
     if crate::coin::have().is_none_or(|n| n < cost + 1.) { return Err(format!("金幣不夠 {cost:.2}").into()); }
     Ok(())
-}
-/// 把已經畫好的第 n 塊（從 1 數，第 1 塊就是 MAIN）併進帝國的領地。刪掉不退錢。
-/// 不能先加再刪，會疊在一起。所以刪以前先真的加一格試試，確定加得進去、錢也夠，選好範圍才刪，刪完馬上加；加不回去就用原本的名字畫回來
-pub async fn merge(bot: &Client, n: usize) -> Try {
-    let name = format!("{MAIN}{n}");
-    let a = *load().get(n.wrapping_sub(1)).filter(|_| n >= 2).ok_or("沒有這一塊")?;
-    if listed(bot, &name).await { println!("        {name} 已經併進來了"); return Ok(()); }
-    if !known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { return Err(format!("{name} 的大小跟紀錄不一樣，不動").into()); }
-    // 比哪一塊領地都高。真的試過：選取一次最多移 100 格，太高選不到
-    let one = [a[0], 120, a[2], a[0], 120, a[2]];
-    ready(bot, &one).await?;
-    if !join(bot, "probe").await { return Err("伺服器不給再加區域，一塊都不刪".into()); }
-    ask(bot, &format!("/res area remove {MAIN} probe")).await;
-    if listed(bot, "probe").await { return Err("試加的那一格刪不掉，先停".into()); }
-    ready(bot, &a).await?;
-    ask(bot, &format!("/res remove {name}")).await;
-    if known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { ask(bot, "/res confirm").await; }
-    for _ in 0..3 {
-        if join(bot, &name).await { println!("        {name} 併進 {MAIN} 了，剩 {:?} 金幣", crate::coin::have()); return Ok(()); }
-        if known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { return Err(format!("{name} 沒刪成，還在原本的地方").into()); }
-        if let Err(e) = ready(bot, &a).await { println!("        {e}"); }
-    }
-    ask(bot, &format!("/res create {name}")).await;
-    if known(&ask(bot, &format!("/res info {name}")).await, &a, &name) { Err(format!("加不進去，{name} 照原樣畫回來了").into()) } else { Err(format!("{name} 刪掉了但加不回來，現在沒有保護：{a:?}").into()) }
 }
 /// 畫一塊。先看是不是以前就畫好了；座標和價錢都對了才付錢；伺服器說建立好了才算
 async fn draw(bot: &Client, a: &Area, name: &str) -> Try {
@@ -208,6 +186,9 @@ fn wants(have: &[Area], all: &[At], cells: &[At]) -> Vec<Area> {
 pub async fn cover(bot: &Client, from: BlockPos, all: &[At], cells: &[At]) -> Try {
     if OFF.load(Relaxed) { return Err("這場試過了，沒畫成".into()); }
     let real = |all: &[At]| all.iter().map(|&(x, y, z)| (x + from.x, y + from.y, z + from.z)).collect::<Vec<At>>();
+    // 已經併成一個了，名額都用完，不能再畫。超出去的先不蓋
+    let town = crate::deed::town();
+    if !town.is_empty() { return if real(cells).iter().all(|&c| town.iter().any(|a| has(a, c))) { Ok(()) } else { Err("超出併好的領地".into()) }; }
     let new = wants(&load(), &real(all), &real(cells));
     if new.is_empty() && !real(cells).iter().all(|&c| load().iter().any(|a| has(a, c))) { OFF.store(true, Relaxed); return Err(format!("{LIMIT} 塊領地分不下").into()); }
     let cost = new.iter().map(size).sum::<i32>();

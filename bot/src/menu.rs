@@ -128,8 +128,12 @@ async fn look(bot: &Client, todo: &[String]) -> Try {
             crate::claim::aim(bot, &n.try_into().map_err(|_| "要六個數字")?).await?;
             continue;
         }
-        // merge:2 是把 estate2 併進 estate，會刪掉再加回來，刪掉不退錢
-        if let Some(n) = what.strip_prefix("merge:") { println!("  {:?}", crate::claim::merge(bot, n.parse()?).await.map_err(|e| e.to_string())); continue; }
+        // whole:小的角落和大的角落，是把全部的領地併成這一塊，會花金幣，舊的不退錢
+        if let Some(n) = what.strip_prefix("whole:") {
+            let n: Vec<i32> = n.split(',').map(|n| n.trim().parse()).collect::<Result<_, _>>()?;
+            println!("  併領地：{:?}", crate::deed::whole(bot, &n.try_into().map_err(|_| "要六個數字")?).await.map_err(|e| e.to_string()));
+            continue;
+        }
         // 從家往地底挖狩獵點，躲在石頭裡用火球打普通怪練等級，最多幾分鐘
         if let Some(m) = what.strip_prefix("hunt:") {
             let exp = || crate::menu::RPG.lock().unwrap().lines.join("　");

@@ -2,8 +2,8 @@
 
 由 `node tip/graph.js` 產生，不要手改。可以點的圖用瀏覽器開 [graph.html](graph.html)，資料在 [graph.json](graph.json)。格式參考 [graphify](https://github.com/Graphify-Labs/graphify)。
 
-- 72 個程式檔、1852 個函式、104 個型別、94 節文件。測試不算。
-- 5,688 條找到的關係（程式或文件裡真的寫著），500 條推測的（用名字或用字猜的，可能錯）。
+- 73 個程式檔、1883 個函式、108 個型別、95 節文件。測試不算。
+- 5,770 條找到的關係（程式或文件裡真的寫著），500 條推測的（用名字或用字猜的，可能錯）。
 
 ## 大家都靠它
 
@@ -11,14 +11,14 @@
 
 | 檔案 | 連到幾個檔 | 做什麼 |
 |---|--:|---|
-| `act` | 53 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
-| `see` | 51 | 把真的方塊分成迷你世界的種類 |
+| `act` | 54 | 把動作做出來：走路、挖、往下挖、墊高、封住頭頂、打怪、合成、做裝備、放東西、燒、打動物 |
+| `see` | 52 | 把真的方塊分成迷你世界的種類 |
 | `build` | 41 | 量地、整地、照設計圖蓋、驗收 |
-| `trial` | 38 | 在本機測試伺服器上自己試 30 項 |
+| `trial` | 39 | 在本機測試伺服器上自己試 30 項 |
 | `play` | 36 | 讓 AI 玩一場，每一步印「任務：動作」 |
 | `boxes` | 32 | 新家的分類箱，放東西和拿東西 |
 | `go` | 30 | 走到指定的座標、游泳、掉進水裡游上岸 |
-| `manor` | 30 | 回新家要做的事：看房子、備料、加蓋 |
+| `menu` | 30 | 讀伺服器外掛的選單，筆記在 classes.md |
 
 | 函式 | 幾個檔在用 | 做什麼 |
 |---|--:|---|
@@ -28,7 +28,7 @@
 | `act::halt` | 24 | 還在動就回到 me 的正中央停好 |
 | `act::break_block` | 21 | 挖掉一個方塊 |
 | `act::face` | 20 | （沒寫說明） |
-| `trial::save` | 18 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
+| `trial::save` | 19 | 存 runs/ 裡的紀錄。測試的時候不存，免得弄髒真伺服器的。 |
 | `act::aim` | 18 | 從現在的位置看得到那個方塊的哪一點，太遠或被擋住就沒有。top 是一定要點在頂面 |
 | `see::solid` | 17 | 真的方塊算迷你世界的哪一種，身體可以穿過去就是 None。找路一次要問幾百萬遍，所以先全部算好 |
 | `boxes::holds` | 17 | 照上次的紀錄，箱子裡有幾個這種東西 |
@@ -40,8 +40,8 @@
 呼叫越多的檔案越會分在同一群，群名是裡面連最多的三個檔。
 
 - **manor、boxes、mood**：`manor`、`boxes`、`mood`、`stock`、`smith`、`bloom`、`enchant`、`anvil`、`main`、`beacon`、`bed`、`talk`、`words`、`again`
+- **menu、coin、trace**：`menu`、`coin`、`trace`、`web`、`claim`、`lucky`、`ticket`、`deed`、`points`、`chart`、`daily`、`pack`
 - **play、world、task**：`play`、`world`、`task`、`ppo`、`rng`、`net`、`gpu/src/main.rs`、`life`、`src/main.rs`、`video`、`pace`
-- **menu、coin、web**：`menu`、`coin`、`web`、`trace`、`claim`、`lucky`、`ticket`、`points`、`chart`、`daily`、`pack`
 - **trial、hell、blaze**：`trial`、`hell`、`blaze`、`end`、`trek`、`wings`、`dragon`、`potion`、`will`、`bow`
 - **act、home、farm**：`act`、`home`、`farm`、`grove`、`brawl`、`soil`、`light`、`fell`、`grave`
 - **go、nether、dig**：`go`、`nether`、`dig`、`magic`、`hunt`、`reclaim`、`swim`
@@ -64,7 +64,7 @@
 
 ## 互相呼叫的檔案
 
-兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 72 對。
+兩邊都用到對方，改一邊要看另一邊。連最多的六對，一共 73 對。
 
 - `act` 和 `see`：66 條
 - `act` 和 `build`：63 條
@@ -94,9 +94,9 @@
 
 ## 可以問的問題
 
-1. 為什麼 `act` 連到 53 個檔？要不要拆開？
+1. 為什麼 `act` 連到 54 個檔？要不要拆開？
 2. `act` 和 `see` 互相呼叫，能不能只留一個方向？
 3. `manor::settle` 為什麼要用 `daily::claim`？
 4. `play::game`、`act::block`、`menu::look` 很多地方在用，但沒寫說明，它們做什麼？
-5. 有 152 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
+5. 有 160 個函式找不到誰在用（可能是函式庫呼叫的，或用我認不出的寫法），像 `life::Yard::left_blocks`、`life::Yard::best`、`life::Yard::danger`，還需要嗎？
 6. `again`、`anvil`、`beacon`、`bed`、`bloom` 對不到規則的哪一節，規則漏寫了嗎？

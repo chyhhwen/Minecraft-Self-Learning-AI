@@ -56,7 +56,7 @@ for (const x of files) {
   const top = x.src.split('\n').filter(l => l.startsWith('//!')).map(l => l.slice(3).trim()).join('\n');
   add({ id: x.f, kind: 'file', name: x.mod, file: x.f, line: 1, about: say.get(x.f) ?? top.split('\n')[0] ?? '', lines: x.src.split('\n').length });
   const line = at => x.src.slice(0, at).split('\n').length;
-  x.impls = [...x.code.matchAll(/^\s*impl\b(?:<[^{]*?>)?\s+(?:[\w:<>,' ]+\s+for\s+)?&?(?:'\w+\s+)?(\w+)[^{;]*\{/gm)].map(m => ({ at: m.index, end: close(x.code, m.index + m[0].length - 1), type: m[1] }));
+  x.impls = [...x.code.matchAll(/^\s*impl\b(?:<[^{]*?>)?\s+(?:[\w:<>,' ]+\s+for\s+)?&?(?:'\w+\s+)?(\w+)[^{;]*\{/gm), ...x.code.matchAll(/^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+(\w+)[^{;]*\{/gm)].map(m => ({ at: m.index, end: close(x.code, m.index + m[0].length - 1), type: m[1] }));
   x.fns = [...x.code.matchAll(/^[ \t]*(pub(?:\([^)]*\))? )?((?:const |async |unsafe )*)fn (\w+)/gm)].map(m => {
     let i = m.index + m[0].length, d = 0; for (; i < x.code.length; i++) { const c = x.code[i]; if ('(['.includes(c)) d++; if (')]'.includes(c)) d--; if (!d && (c === '{' || c === ';')) break; }
     const head = x.code.slice(m.index + m[0].length, i), own = x.impls.filter(p => p.at < m.index && m.index < p.end).at(-1)?.type;
