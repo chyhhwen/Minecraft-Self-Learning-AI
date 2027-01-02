@@ -188,6 +188,7 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
     let mut scout = crate::nether::Scout::load(); // 順便留意岩漿在哪裡
     let (mut barred, mut fetch, mut emptied) = (String::new(), 0, 0); // 上次為什麼沒去地底挖石頭，和多久以後才能再為了這個回家
     let mut sandy = 0; // 附近找不到沙子的話，過一個小時再找
+    let mut muddy = 0; // 黏土也一樣
     let (mut seeking, mut seek) = (0, false); // 缺花和甘蔗這些，什麼時候要專程出門找，和這趟探險是不是去找的
     let mut ledger = crate::manor::Ledger::new(); // 家和田的近況，AI 選下一件事要看
     let mut tidying = crate::reclaim::EVERY / 4; // 第幾 tick 之後才專程去收以前留下的工作台和熔爐
@@ -549,9 +550,17 @@ async fn game(bot: &Client, state: &State) -> Result<(), Box<dyn std::error::Err
         let free = done && !weak && !(mine && packed) && job.is_none() && bench.is_none() && w.mouth.is_none() && w.foes.is_empty() && float.is_none() && !miner.busy(w.ticks);
         // 蓋東西缺的先去拿，再來才是賺錢。排在釣魚和挖石頭後面的話，會一直輪不到。
         // 真的量過：有找材料這條規則以後玩了 44 小時，沙子一次都沒挖，在附近探險只有 5 分鐘
-        if free && aim.is_none() && w.ticks >= sandy && ledger.lack.contains_key("glass") && crate::boxes::holds("sand") == 0 && act::count(bot, &ItemKind::Sand.into())? == 0 && act::menace(bot, act::WARY)?.is_empty() {
+        if free && aim.is_none() && w.ticks >= sandy && (ledger.lack.contains_key("glass") || ledger.lack.contains_key("sand")) && crate::boxes::holds("sand") == 0 && act::count(bot, &ItemKind::Sand.into())? == 0 && act::menace(bot, act::WARY)?.is_empty() {
             state.0.lock().unwrap().doing = "挖沙子".into();
             if let Err(e) = crate::manor::sand(bot).await { println!("        沒挖成沙子：{e}"); sandy = w.ticks + HOUR; }
+            (roamed, no, all) = (true, 0, crate::bag(bot)?);
+            continue;
+        }
+        // 紅磚要的黏土。家裡還有一堆沒燒的就先不去
+        if free && aim.is_none() && healthy && w.ticks >= muddy && let Some(&n) = ledger.lack.get("clay_ball") && crate::boxes::holds("clay_ball") < crate::clay::PILE && act::menace(bot, act::WARY)?.is_empty() {
+            state.0.lock().unwrap().doing = "挖黏土".into();
+            muddy = w.ticks + HOUR / 4;
+            if let Err(e) = crate::clay::haul(bot, n).await { println!("        沒挖成黏土：{e}"); muddy = w.ticks + HOUR; }
             (roamed, no, all) = (true, 0, crate::bag(bot)?);
             continue;
         }

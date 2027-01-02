@@ -12,7 +12,7 @@ pub const LAND: i32 = 96;
 pub const CORE: (i32, i32) = (29, 26);
 /// 正中間那條線，大道、城門、宮殿都對著它
 const AXIS: i32 = 48;
-type At = (i32, i32, i32);
+pub type At = (i32, i32, i32);
 /// 每個位置該是什麼方塊。寫法跟即時畫面一樣，例如「oak_log axis=y」。air 是要清空
 pub type Build = BTreeMap<At, String>;
 
@@ -192,11 +192,11 @@ pub fn plan(t: &Taste, done: &[Part], look: u8) -> Build {
     std::mem::take(b)
 }
 
-fn set(b: &mut Build, at: At, what: &str) { b.insert(at, what.to_string()); }
-fn log(kind: &str, axis: char) -> String { format!("{kind} axis={axis}") }
+pub fn set(b: &mut Build, at: At, what: &str) { b.insert(at, what.to_string()); }
+pub fn log(kind: &str, axis: char) -> String { format!("{kind} axis={axis}") }
 fn stairs(kind: &str, facing: &str) -> String { format!("{kind} facing={facing},half=bottom,shape=straight,waterlogged=false") }
-fn slab(kind: &str) -> String { format!("{kind} type=bottom,waterlogged=false") }
-fn door(b: &mut Build, (x, y, z): At, facing: &str) {
+pub fn slab(kind: &str) -> String { format!("{kind} type=bottom,waterlogged=false") }
+pub fn door(b: &mut Build, (x, y, z): At, facing: &str) {
     for (n, half) in ["lower", "upper"].into_iter().enumerate() { b.insert((x, y + n as i32, z), format!("oak_door facing={facing},half={half},hinge=left,open=false,powered=false")); }
 }
 /// 籬笆或玻璃片：看旁邊有沒有接得上的
@@ -473,10 +473,10 @@ fn hut(t: &Taste, b: &mut Build, (x, z): (i32, i32), (w, d): (i32, i32), n: usiz
     for (a, c) in [(x + 1, z + 1), (x + w - 2, z + 1)] { b.insert((a, 0, c), "torch ".into()); }
 }
 /// 屋頂兩種：紅磚和深板岩
-const RED: &str = "brick";
-const SLATE: &str = "cobbled_deepslate";
+pub const RED: &str = "brick";
+pub const SLATE: &str = "cobbled_deepslate";
 /// 蓋 make 說的東西，light 就把石頭換成淺色的。top 以上的深板岩是屋頂，換成 roof
-fn stone(b: &mut Build, light: bool, top: i32, roof: &str, make: impl FnOnce(&mut Build)) {
+pub fn stone(b: &mut Build, light: bool, top: i32, roof: &str, make: impl FnOnce(&mut Build)) {
     if !light { return make(b); }
     let mut new = Build::new();
     make(&mut new);
@@ -494,7 +494,7 @@ fn stone(b: &mut Build, light: bool, top: i32, roof: &str, make: impl FnOnce(&mu
     }
 }
 /// 一間木樑屋：西北角、寬和深、幾層樓、屋脊是不是東西向、屋頂
-type Home = ((i32, i32), (i32, i32), i32, bool, &'static str);
+pub type Home = ((i32, i32), (i32, i32), i32, bool, &'static str);
 /// 原本五間小屋的位置，加上城裡還空著的四塊。山牆輪流朝不同邊，才不會像排隊
 const HOMES: [Home; 9] = [
     ((11, 69), (7, 7), 2, false, RED), ((21, 69), (7, 7), 2, true, RED), ((31, 69), (7, 7), 2, false, SLATE),
@@ -502,7 +502,7 @@ const HOMES: [Home; 9] = [
     ((13, 78), (5, 9), 2, false, RED), ((58, 82), (13, 7), 2, true, RED), ((76, 7), (7, 7), 2, false, RED), ((13, 7), (7, 5), 1, true, RED),
 ];
 /// 木樑屋：石頭牆腳，白牆露出橡木的柱子和橫樑，陡屋頂，角落一根煙囪
-fn home(t: &Taste, b: &mut Build, ((x, z), (w, d), floors, flat, roof): Home) {
+pub fn home(t: &Taste, b: &mut Build, ((x, z), (w, d), floors, flat, roof): Home) {
     let x = t.at(x, w);
     let (top, mut panes) = (floors * 4, vec![]);
     for a in x..x + w { for c in z..z + d {
@@ -625,7 +625,7 @@ fn wall(b: &mut Build, side: i32) {
     }
 }
 /// 圓塔：外牆、每六格一層樓、窗縫、城垛，上面一個尖頂
-fn tower(b: &mut Build, (x, z): (i32, i32), r: i32, tall: i32, body: &str, out: (i32, i32)) {
+pub fn tower(b: &mut Build, (x, z): (i32, i32), r: i32, tall: i32, body: &str, out: (i32, i32)) {
     let far = |a: i32, c: i32| ((a * a + c * c) as f32).sqrt();
     let edge = r as f32 + 0.3;
     for a in -r..=r { for c in -r..=r {

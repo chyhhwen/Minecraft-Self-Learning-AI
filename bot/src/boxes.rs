@@ -22,7 +22,7 @@ pub fn sort(k: ItemKind) -> usize {
     if act::food().contains(k, &azalea::registry::holder::default::VANILLA_TAGS) || ends(&["_seeds", "_sapling"]) || is(&["wheat", "carrot", "potato", "poisonous_potato", "egg", "sugar_cane", "cocoa_beans", "bone_meal", "hay_block", "rotten_flesh"]) { return 3; }
     if ends(&["_ingot", "_nugget", "_ore"]) || s.starts_with("raw_") || is(&["diamond", "emerald", "coal", "charcoal", "redstone", "lapis_lazuli", "quartz", "amethyst_shard", "flint", "netherite_scrap"]) { return 0; }
     if ends(&["_log", "_wood", "_planks"]) || ["oak_", "birch_", "spruce_", "dark_oak_", "acacia_", "jungle_", "cherry_", "mangrove_"].iter().any(|w| s.starts_with(w)) && !ends(&["_leaves"]) || is(&["stick"]) { return 2; }
-    if ["stone", "cobble", "granite", "diorite", "andesite", "deepslate", "tuff", "calcite", "brick", "sandstone", "obsidian"].iter().any(|w| s.contains(w)) || is(&["dirt", "gravel", "sand", "clay", "coarse_dirt"]) { return 1; }
+    if ["stone", "cobble", "granite", "diorite", "andesite", "deepslate", "tuff", "calcite", "brick", "sandstone", "obsidian"].iter().any(|w| s.contains(w)) || is(&["dirt", "gravel", "sand", "clay", "clay_ball", "smooth_basalt", "coarse_dirt"]) { return 1; }
     5
 }
 

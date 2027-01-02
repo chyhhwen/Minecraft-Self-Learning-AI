@@ -54,6 +54,7 @@ pub async fn settle(bot: &Client) -> Try {
     // 拆的時候每次都要裝很多土和石頭，用不到的先放好
     // 背包快滿的時候也放。真的發生過：滿著出門，木棒沒地方放，24 次都白等 8 秒
     // 整地要挖很多土，背包也要空
+    build::swap_side(bot)?;
     let wide = build::grades(bot)?.0 >= 100;
     if (build::razing() || wide || act::room(bot)? < 6) && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     // 東西都放好了，背包空出來才領得到
@@ -80,6 +81,15 @@ pub async fn settle(bot: &Client) -> Try {
         // 高的地方都挖完了還有洞，就到外面挖土回來填。真的發生過：排在蓋房子前面，
         // 出門清背包把備好的樓梯和木板放回箱子，屋頂拆了蓋不回去；舊屋頂要拆的也不能算成整地要挖的
         // 沒有土就先拿箱子裡的鵝卵石填，留一些蓋房子
+        // 外城的深坑先拿箱子裡的地獄石填，反正看不到
+        let pit = build::pits(bot)?.min(boxes::holds("netherrack")).min(448);
+        if pit >= 32 && high < 32 && home::warp(bot).await? {
+            if act::room(bot)? < 12 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
+            println!("        拿 {pit} 個地獄石填外城的坑");
+            let had = act::count(bot, &ItemKind::Netherrack.into())?;
+            match craft(bot, &[("netherrack".to_string(), had + pit)].into()).await { Ok(()) => if let Err(e) = build::work(bot, RAZE).await { println!("        填到一半：{e}"); }, Err(e) => println!("        地獄石沒拿到：{e}") }
+            build::remember(bot)?;
+        }
         let holes = build::grades(bot)?.1;
         let spare = (boxes::holds("cobblestone") - KEPT).min(holes as i32 + 64).min(448);
         let bare = act::count(bot, &act::dirt())? + boxes::holds("dirt") < 64;
@@ -106,6 +116,7 @@ pub async fn settle(bot: &Client) -> Try {
     if act::room(bot)? < 6 && let Err(e) = boxes::lighten(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        背包沒清空：{e}"); }
     let have = stock::with(&stock::bag(bot)?, &boxes::all());
     let mut lack = tally(&build::todo_now(bot)?, &have).2;
+    plan_ahead(&mut lack, &have);
     // 挖回來的金子和遠古遺骸也順便燒
     for (k, n) in crate::smith::smelts(&have) { let old = lack.entry(k).or_default(); *old = n.max(*old); }
     // 種得有剩的馬鈴薯燒來吃
@@ -453,7 +464,7 @@ pub async fn chop(bot: &Client, n: i32) -> Try {
 pub async fn sand(bot: &Client) -> Try {
     let fence = Fence { lit: crate::light::load(), farms: crate::farm::load(), ..Default::default() };
     let want = act::count(bot, &vec![ItemKind::Sand].into())? + SAND;
-    println!("        挖沙子，要燒玻璃");
+    println!("        挖沙子，要燒玻璃或做砂岩");
     let did = tokio::time::timeout(Duration::from_secs(CHOP.0), home::gather(bot, &fence, BlockKind::Sand, ItemKind::Sand, want)).await;
     bot.walk(WalkDirection::None);
     bot.set_jumping(false);
@@ -491,6 +502,7 @@ impl Ledger {
         if home.is_some() && far <= life::NEAR && !miner.busy(now) { self.look(bot, farmer)?; }
         let have = stock::with(&stock::bag(bot)?, &self.boxes);
         let (left, ready, mut lack) = tally(&self.need, &have);
+        plan_ahead(&mut lack, &have);
         let more = thin(&have);
         if more > 0 { *lack.entry("cobblestone".into()).or_default() += more; }
         // 出遠門要帶材料路上做鎬，家裡不夠就先挖、先砍
@@ -500,7 +512,7 @@ impl Ledger {
         // 料理缺的肉和牛奶，出門順路找
         if home.is_some() { for (k, n) in crate::feast::note(&crate::feast::larder(bot, &self.boxes)?) { lack.insert(k, n); } }
         // 背包滿了也不要把還缺的丟掉
-        *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| if k == "glass" { "sand" } else { k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::saving())).collect();
+        *stock::WANT.lock().unwrap() = lack.keys().filter_map(|k| match k.as_str() { "glass" => "sand", "brick" => "clay_ball", k => k }.parse().ok()).chain(crate::coin::GOODS.into_iter().filter(|_| crate::coin::saving())).collect();
         let mut most: Vec<(String, i32)> = lack.iter().filter(|a| *a.1 > 0).map(|(k, n)| (k.clone(), *n)).collect();
         most.sort_by_key(|a| -a.1);
         *LACK.lock().unwrap() = most;
@@ -531,10 +543,17 @@ pub fn tally(need: &[String], have: &Pile) -> (u32, u32, Pile) {
     // 窗戶要的玻璃和填地的土也留意，沒有也不擋著蓋別的
     let more = stock::plan(&rest, have).lack;
     for k in ["glass", "dirt", "stone"].into_iter().chain(crate::forage::WILD) { if let Some(&n) = more.get(k) { lack.insert(k.into(), n); } }
+    // 紅磚是黏土燒的，方解石只有晶洞有。這兩種沒有也不擋著蓋別的
+    for k in ["brick", "calcite", "sand"] { if let Some(&n) = more.get(k) { lack.insert(k.into(), n); } }
     // 石頭是鵝卵石燒的
     if let Some(&n) = lack.get("stone") { let n = n - have.get("cobblestone").copied().unwrap_or(0); if n > 0 { *lack.entry("cobblestone".into()).or_default() += n; } }
     let some = stock::afford(need.iter().filter(|k| !stock::common(k)).map(|k| k.as_str()), have, i32::MAX).values().sum::<i32>();
     ((sure.values().sum::<i32>() + some) as u32, ready as u32, lack)
+}
+/// 外城再來幾步要的紅磚、方解石和沙子也算缺，先存起來。紅磚換算成還要挖幾個黏土球
+fn plan_ahead(lack: &mut Pile, have: &Pile) {
+    for (k, n) in build::ahead(have) { let old = lack.entry(k).or_default(); *old = n.max(*old); }
+    if let Some(&n) = lack.get("brick") { let n = n - have.get("clay_ball").copied().unwrap_or(0); if n > 0 { lack.insert("clay_ball".into(), n); } }
 }
 impl Ledger {
     /// 缺得比較多的那種石頭，和缺幾個。缺錢的話去石頭那層，花崗岩和閃長岩都在那裡

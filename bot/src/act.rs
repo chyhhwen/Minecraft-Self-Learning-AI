@@ -586,7 +586,7 @@ fn rubbish(slots: &[(ItemKind, i32, bool)], want: &[ItemKind]) -> Vec<usize> {
         _ if k == OakSapling => { young += n; young - n >= 64 } // 橡樹園要種
         _ if k == Flint => { flint += n; flint - n >= 32 } // 打火石和箭要用燧石
         _ if k == Feather => { plume += n; plume - n >= 32 } // 做箭要用
-        _ => matches!(k, Diorite | Granite | Tuff | Calcite | Gravel | Sand | RedSand | ClayBall | LeafLitter | Egg | Leather
+        _ => matches!(k, Diorite | Granite | Tuff | Calcite | SmoothBasalt | Gravel | Sand | RedSand | ClayBall | LeafLitter | Egg | Leather
             | BirchSapling | SpruceSapling | JungleSapling | AcaciaSapling | DarkOakSapling | CherrySapling | RottenFlesh | PoisonousPotato),
     }).map(|(i, _)| i).collect()
 }

@@ -16,6 +16,7 @@ mod brawl;
 mod build;
 mod chart;
 mod claim;
+mod clay;
 mod coin;
 mod daily;
 mod deed;
@@ -43,6 +44,7 @@ mod manor;
 mod menu;
 mod mood;
 mod nether;
+mod north;
 mod pace;
 mod pack;
 mod play;
@@ -71,6 +73,7 @@ mod words;
 use azalea::prelude::*;
 use azalea::protocol::{address::{ResolvedAddr, ServerAddr}, packets::game::ClientboundGamePacket};
 use azalea::core::attribute_modifier_operation::AttributeModifierOperation;
+use azalea::ecs::{query::Added, system::Query};
 use azalea::registry::builtin::Attribute;
 use azalea::registry::data::WorldClock;
 use azalea::registry::item::components::AttributeModifier;
@@ -85,6 +88,9 @@ use std::time::{Duration, Instant};
 const LOCAL: &str = "127.0.0.1";
 /// 登入以後，這麼久還沒進到遊戲就算連不上
 const ENTER: Duration = Duration::from_secs(90);
+/// 請伺服器送多遠的地圖，單位是 16 格。原本是 8，在家裡看不到外城北邊，不知道蓋好了沒。伺服器給的可能比較少
+const VIEW: u8 = 12;
+fn farther(app: &mut azalea::app::App) { app.add_systems(azalea::app::Update, |mut all: Query<&mut azalea::ClientInformation, Added<azalea::ClientInformation>>| for mut c in &mut all { c.view_distance = VIEW; }); }
 /// 遊戲時鐘走了幾下
 static TICKS: AtomicU32 = AtomicU32::new(0);
 /// 伺服器說的時間：幾點、那時的 TICKS、一 tick 走多少。流速 0 是時間停住了。伺服器還沒說就當成中午
@@ -152,6 +158,7 @@ async fn main() {
         .add_plugins(swim::plugin)
         .add_plugins(wings::plugin)
         .add_plugins(pack::plugin)
+        .add_plugins(farther)
         .set_handler(handle)
         .reconnect_after(None::<Duration>)
         .start(account, &addr)

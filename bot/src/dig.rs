@@ -43,12 +43,14 @@ static HARD: AtomicBool = AtomicBool::new(false);
 static COLD: AtomicBool = AtomicBool::new(false);
 /// 做鐵鎬的鐵不夠多，路上看到的鐵礦也挖
 static RUST: AtomicBool = AtomicBool::new(false);
+/// 蓋白牆缺方解石。它只長在晶洞的殼裡，外面包著一層平滑玄武岩
+static PALE: AtomicBool = AtomicBool::new(false);
 /// 鐵錠和粗鐵不到這麼多就順路挖。一把鐵鎬 3 個，挖 250 塊石頭
 const ORE: i32 = 128;
 /// 煤不到這麼多就順路挖。換淺色石牆要燒三千多塊石頭，一個煤燒 8 塊
 const FUEL: i32 = 512;
 /// 值得特地挖的礦：青金石附魔用，鑽石和金子要鐵鎬，煤和鐵不夠才挖
-fn gem(k: BlockKind) -> bool { prize(k, HARD.load(Relaxed), COLD.load(Relaxed), FINE.load(Relaxed), RUST.load(Relaxed)) }
+fn gem(k: BlockKind) -> bool { prize(k, HARD.load(Relaxed), COLD.load(Relaxed), FINE.load(Relaxed), RUST.load(Relaxed)) || PALE.load(Relaxed) && matches!(k, BlockKind::Calcite | BlockKind::SmoothBasalt) }
 fn prize(k: BlockKind, hard: bool, cold: bool, fine: bool, rust: bool) -> bool {
     use BlockKind::*;
     match k {
@@ -209,6 +211,7 @@ impl Trip {
                 FINE.store(hard || act::count(bot, &vec![ItemKind::IronPickaxe].into())? > 0, Relaxed);
                 COLD.store(act::count(bot, &vec![ItemKind::Coal, ItemKind::Charcoal].into())? + boxes::holds("coal") + boxes::holds("charcoal") < FUEL, Relaxed);
                 RUST.store(act::count(bot, &vec![ItemKind::IronIngot, ItemKind::RawIron].into())? + boxes::holds("iron_ingot") + boxes::holds("raw_iron") < ORE, Relaxed);
+                PALE.store(crate::stock::WANT.lock().unwrap().contains(&ItemKind::Calcite), Relaxed);
                 let wide = self.rock.map(|_| &mut self.dug);
                 let did = tokio::select! { d = bore(bot, &path, wide) => d, d = alarm(bot) => d };
                 PLAIN.store(false, Relaxed);
@@ -304,7 +307,8 @@ fn vein(at: impl Fn(BlockPos) -> Option<BlockState>, me: BlockPos, dug: &HashSet
     let all: HashSet<BlockPos> = dug.iter().filter(|p| p.distance_squared_to(me) <= WIDE * WIDE).flat_map(|p| [p.up(1), p.down(1), p.north(1), p.south(1), p.east(1), p.west(1)])
         .filter(|q| !dug.contains(q) && !went.contains(q) && at(*q).is_some_and(|s| { let k = BlockKind::from(s); gem(k) || coins && matches!(k, BlockKind::Granite | BlockKind::Diorite) })).collect();
     let mut all: Vec<BlockPos> = all.into_iter().collect();
-    all.sort_by_key(|q| (q.distance_squared_to(me), q.x, q.y, q.z));
+    // 平滑玄武岩只是用來找方解石的，看得到別的就先挖別的
+    all.sort_by_key(|q| (at(*q).is_some_and(|s| BlockKind::from(s) == BlockKind::SmoothBasalt), q.distance_squared_to(me), q.x, q.y, q.z));
     all
 }
 /// 站在 to，隧道左右和頭上還可以多挖哪幾格。走到這一步的方向是從 from 來的，dug 是這趟自己挖空的。

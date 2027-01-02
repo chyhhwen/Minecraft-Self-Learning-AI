@@ -9,7 +9,7 @@ pub type Pile = BTreeMap<String, i32>;
 /// 做什麼、一次做出幾個、怎麼排（一列一列，用 / 隔開）、每個字母是什麼
 pub type Recipe = (&'static str, i32, &'static str, &'static [(char, &'static str)]);
 /// 排在後面的只用得到前面的，所以照這個順序做就對了
-const RECIPES: [Recipe; 67] = [
+const RECIPES: [Recipe; 73] = [
     ("oak_planks", 4, "L", &[('L', "oak_log")]),
     ("stick", 4, "P/P", &[('P', "oak_planks")]),
     ("torch", 4, "C/S", &[('C', "coal"), ('S', "stick")]),
@@ -43,6 +43,12 @@ const RECIPES: [Recipe; 67] = [
     ("enchanting_table", 1, " B /DOD/OOO", &[('B', "book"), ('D', "diamond"), ('O', "obsidian")]),
     ("gold_block", 1, "GGG/GGG/GGG", &[('G', "gold_ingot")]),
     ("stone_bricks", 4, "SS/SS", &[('S', "stone")]),
+    ("bricks", 1, "BB/BB", &[('B', "brick")]),
+    ("brick_slab", 6, "BBB", &[('B', "bricks")]),
+    ("brick_stairs", 4, "B  /BB /BBB", &[('B', "bricks")]),
+    ("stone_brick_slab", 6, "BBB", &[('B', "stone_bricks")]),
+    ("stone_brick_stairs", 4, "B  /BB /BBB", &[('B', "stone_bricks")]),
+    ("sandstone", 1, "SS/SS", &[('S', "sand")]),
     ("polished_andesite", 4, "AA/AA", &[('A', "andesite")]),
     ("polished_granite", 4, "AA/AA", &[('A', "granite")]),
     ("raw_copper_block", 1, "CCC/CCC/CCC", &[('C', "raw_copper")]),
@@ -80,7 +86,7 @@ const RECIPES: [Recipe; 67] = [
     ("beacon", 1, "GGG/GNG/OOO", &[('G', "glass"), ('N', "nether_star"), ('O', "obsidian")]),
 ];
 /// 要用熔爐燒的：燒出什麼、拿什麼燒
-pub const SMELT: [(&str, &str); 6] = [("iron_ingot", "raw_iron"), ("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris"), ("baked_potato", "potato")];
+pub const SMELT: [(&str, &str); 7] = [("brick", "clay_ball"), ("iron_ingot", "raw_iron"), ("glass", "sand"), ("stone", "cobblestone"), ("gold_ingot", "raw_gold"), ("netherite_scrap", "ancient_debris"), ("baked_potato", "potato")];
 /// 自己知道去哪裡拿的原料。做得出來、又只要這些的才會等材料；其他的缺了也算蓋好，有了再補
 const FOUND: [&str; 3] = ["oak_log", "cobblestone", "cobbled_deepslate"];
 
