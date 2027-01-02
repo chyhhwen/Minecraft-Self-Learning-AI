@@ -194,6 +194,8 @@ fn again(n: usize) -> bool { !(TOP..100).contains(&n) }
 /// 真的發生過：新春戰盔的外型不是頭盔，被當成雜物收走
 pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
     static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+    // 單獨一件比不過，留在箱子裡的護甲。全部看完再合起來比
+    static LEFT: std::sync::Mutex<Vec<azalea::registry::item::ItemStack>> = std::sync::Mutex::new(vec![]);
     for (b, at) in all.iter().enumerate() {
         let Some(at) = *at else { continue };
         let odd: Vec<String> = there(b).lines().filter_map(|l| l.split_once(' ')).filter(|a| a.1.parse::<ItemKind>().is_err()).map(|a| a.1.to_string()).collect();
@@ -204,13 +206,47 @@ pub async fn dress(bot: &Client, all: &[Option<BlockPos>]) -> Try {
         for i in 0..size {
             let Some(s) = menu.slot(i).filter(|s| s.is_present()) else { continue };
             let Some(title) = crate::menu::title(s) else { continue };
-            if act::prized(bot, s, true)? && act::room(bot)? > 0 { println!("        從箱子拿出 {title}"); chest.shift_click(i); bot.wait_ticks(5).await; } else { SEEN.lock().unwrap().push(title); }
+            if act::prized(bot, s, true)? && act::room(bot)? > 0 { println!("        從箱子拿出 {title}"); chest.shift_click(i); bot.wait_ticks(5).await; } else {
+                let mut left = LEFT.lock().unwrap();
+                if act::armor(s) && !left.contains(s) { println!("        箱子裡的護甲：{}", crate::menu::words(s)); left.push(s.clone()); }
+                SEEN.lock().unwrap().push(title);
+            }
         }
         bot.wait_ticks(10).await;
         note(b, &chest.menu()?.slots()[..size])?;
         chest.close();
         bot.wait_ticks(10).await;
     }
+    // 拆開放在不同箱子的一套也要找得到
+    let has = |b: usize, t: &str| there(b).lines().filter_map(|l| l.split_once(' ')).any(|a| a.1 == t);
+    let named = |i: &azalea::registry::item::ItemStack| crate::menu::title(i).unwrap_or_default();
+    let lot: Vec<_> = LEFT.lock().unwrap().iter().filter(|i| (0..all.len()).any(|b| all[b].is_some() && has(b, &named(i)))).cloned().collect();
+    let mut want: Vec<String> = act::wanted(bot, &lot)?.iter().map(named).collect();
+    if want.is_empty() { return Ok(()); }
+    if act::room(bot)? < want.len() { println!("        箱子裡有更好的一套，背包要空 {} 格才拿得了", want.len()); return Ok(()); }
+    for (b, at) in all.iter().enumerate() {
+        let Some(at) = *at else { continue };
+        if !want.iter().any(|t| has(b, t)) { continue; }
+        let chest = open(bot, at).await?;
+        let menu = chest.menu()?;
+        let size = menu.slots().len() - 36;
+        for i in 0..size {
+            let Some(t) = menu.slot(i).and_then(crate::menu::title) else { continue };
+            let Some(n) = want.iter().position(|w| *w == t) else { continue };
+            println!("        從箱子拿出 {t}，要穿整套");
+            chest.shift_click(i);
+            bot.wait_ticks(5).await;
+            want.remove(n);
+            // 之後又收回箱子的話，要重新看一次
+            SEEN.lock().unwrap().retain(|s| *s != t);
+            LEFT.lock().unwrap().retain(|s| named(s) != t);
+        }
+        bot.wait_ticks(10).await;
+        note(b, &chest.menu()?.slots()[..size])?;
+        chest.close();
+        bot.wait_ticks(10).await;
+    }
+    if !want.is_empty() { println!("        箱子裡沒找到：{}", want.join("、")); }
     Ok(())
 }
 /// 走到前面放一個箱子

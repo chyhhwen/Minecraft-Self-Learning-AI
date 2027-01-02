@@ -159,8 +159,10 @@ const BETTER: f64 = 1.03;
 /// 這次連線換上去以後，伺服器給的數字反而變差的搭配
 static POOR: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(vec![]);
 fn called(i: &ItemStack) -> String { crate::menu::title(i).unwrap_or(crate::boxes::name(i.kind())) }
+/// 要換哪幾件，和換去哪個位置
+type Change = Vec<(ItemKind, ItemStack)>;
 /// 四件護甲怎麼搭配最耐打：現在的分數、最好的分數、要換哪幾件。身上、背包裡的和 more 都算
-fn outfit(bot: &Client, more: Option<&ItemStack>) -> azalea::Result<(f64, f64, Vec<(ItemKind, ItemStack)>)> {
+fn outfit(bot: &Client, more: &[ItemStack]) -> azalea::Result<(f64, f64, Change)> {
     let menu = bot.menu()?;
     let mut all: Vec<(ItemKind, Vec<Option<ItemStack>>)> = vec![];
     for (iron, ..) in GEAR {
@@ -172,20 +174,32 @@ fn outfit(bot: &Client, more: Option<&ItemStack>) -> azalea::Result<(f64, f64, V
         can.truncate(6);
         all.push((iron, can));
     }
-    let body = crate::BODY.lock().unwrap().clone();
+    Ok(mix(&crate::BODY.lock().unwrap().clone(), &all, &POOR.lock().unwrap()))
+}
+/// 每個位置有哪幾件可以選（第一件是身上的），挑最耐打的搭配。poor 是試過會變差的
+fn mix(body: &Body, all: &[(ItemKind, Vec<Option<ItemStack>>)], poor: &[Vec<String>]) -> (f64, f64, Change) {
     let off: Vec<&ItemStack> = all.iter().filter_map(|a| a.1[0].as_ref()).collect();
-    let now = suited(&body, &off, &off);
+    let now = suited(body, &off, &off);
     let mut best = (now, vec![]);
     for n in 1..all.iter().map(|a| a.1.len()).product::<usize>() {
         let mut left = n;
         let pick: Vec<usize> = all.iter().map(|a| { let i = left % a.1.len(); left /= a.1.len(); i }).collect();
         let on: Vec<&ItemStack> = all.iter().zip(&pick).filter_map(|(a, &i)| a.1[i].as_ref()).collect();
         let change = || all.iter().zip(&pick).filter(|(_, i)| **i > 0).filter_map(|(a, &i)| Some((a.0, a.1[i].clone()?))).collect::<Vec<_>>();
-        let good = suited(&body, &off, &on);
+        let good = suited(body, &off, &on);
         // 空著的位置，有得穿就穿
-        if good > best.0 && (good > now * BETTER || off.len() < on.len()) && !POOR.lock().unwrap().contains(&change().iter().map(|c| called(&c.1)).collect()) { best = (good, change()); }
+        if good > best.0 && (good > now * BETTER || off.len() < on.len()) && !poor.contains(&change().iter().map(|c| called(&c.1)).collect()) { best = (good, change()); }
     }
-    Ok((now, best.0, best.1))
+    (now, best.0, best.1)
+}
+/// 是不是護甲
+pub fn armor(i: &ItemStack) -> bool { GEAR.iter().any(|g| g.0 != ItemKind::Shield && worn_as(i, g.0)) }
+/// 箱子裡的護甲合起來看，該拿哪幾件出來穿。身上是完整一套的話，一件一件比永遠都比較差。
+/// 真的發生過：180,400 金幣買的神話套裝，四件都被收進箱子，三個多小時沒穿
+pub fn wanted(bot: &Client, boxed: &[ItemStack]) -> azalea::Result<Vec<ItemStack>> {
+    let menu = bot.menu()?;
+    let mine = |i: &ItemStack| menu.player_slots_range().any(|n| menu.slot(n) == Some(i));
+    Ok(outfit(bot, boxed)?.2.into_iter().map(|c| c.1).filter(|i| !mine(i)).collect())
 }
 /// 只換這一件的話，會不會比現在穿的耐打
 fn beats(bot: &Client, iron: ItemKind, i: &ItemStack) -> azalea::Result<bool> {
@@ -234,7 +248,7 @@ pub fn spares(bot: &Client) -> azalea::Result<Vec<usize>> {
 pub fn prized(bot: &Client, i: &ItemStack, boxed: bool) -> azalea::Result<bool> {
     if !i.is_present() || crate::menu::title(i).is_none() { return Ok(false); }
     let menu = bot.menu()?;
-    if GEAR.iter().any(|g| g.0 != ItemKind::Shield && worn_as(i, g.0)) { return Ok(outfit(bot, Some(i).filter(|_| boxed))?.2.iter().any(|c| c.1 == *i)); }
+    if armor(i) { return Ok(outfit(bot, if boxed { std::slice::from_ref(i) } else { &[] })?.2.iter().any(|c| c.1 == *i)); }
     if !arm(i) { return Ok(picked(i)); }
     let mine = power(i);
     Ok(mine >= GOOD && menu.player_slots_range().filter_map(|n| menu.slot(n)).filter(|a| arm(a) && if boxed { power(*a) >= mine } else { power(*a) > mine }).count() < ARMS)
@@ -445,7 +459,7 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
     let menu = bot.menu()?;
     let mut held = 0;
     if menu.slot(Player::OFFHAND_SLOT).is_some_and(|i| i.is_empty()) && let Some(i) = menu.player_slots_range().filter_map(|n| menu.slot(n)).find(|i| i.kind() == ItemKind::Shield) { held = put_on(bot, me, vec![(ItemKind::Shield, i.clone())]).await?; }
-    let (now, good, change) = outfit(bot, None)?;
+    let (now, good, change) = outfit(bot, &[])?;
     // 每次上線印一次身上每件的數字，才知道要不要換
     static SHOWN: std::sync::Once = std::sync::Once::new();
     SHOWN.call_once(|| {
@@ -464,7 +478,8 @@ pub async fn wear(bot: &Client, me: BlockPos) -> Try<u32> {
     bot.wait_ticks(100).await; // 套裝的加成過一下才會算好
     let then = score();
     println!("        伺服器的數字：{:.0} 變 {:.0}", real(was), real(then));
-    if then >= was || n as usize != change.len() { return Ok(n + held); }
+    // 有幾件穿不上去，整套就散了，也會變差
+    if then >= was { return Ok(n + held); }
     println!("        反而變差，換回來");
     POOR.lock().unwrap().push(change.iter().map(|c| called(&c.1)).collect());
     put_on(bot, me, old).await?;
@@ -2080,6 +2095,26 @@ pub mod tests {
         for k in [BlockKind::WeepingVines, BlockKind::WeepingVinesPlant, BlockKind::TwistingVines, BlockKind::CrimsonFungus] { assert!(tangle(k.into()), "{k:?}"); }
         for k in [BlockKind::Air, BlockKind::Stone, BlockKind::Torch, BlockKind::Wheat, BlockKind::Water, BlockKind::NetherPortal, BlockKind::OakSapling] { assert!(!tangle(k.into()), "{k:?}"); }
         assert!(p(WoodenPickaxe) > 2.1 && p(WoodenHoe) <= 2.1 && p(Dirt) <= 2.1);
+    }
+    /// 身上是整套的時候，箱子裡的另一套要合起來比，一件一件比都會輸
+    #[test]
+    fn takes_a_whole_set_together() {
+        use ItemKind::*;
+        use azalea::registry::item::components::{AttributeModifiersEntry, CustomName, Lore};
+        let piece = |k: ItemKind, name: &str, set: &str, hp: f64| ItemStack::from(k).with_component(CustomName { name: name.into() }).with_component(Lore { lines: vec!["【說明】".into(), set.into()] })
+            .with_component(AttributeModifiers { modifiers: vec![AttributeModifiersEntry { kind: Attribute::MaxHealth, modifier: AttributeModifier { id: format!("a:{name}").as_str().into(), amount: hp, operation: AttributeModifierOperation::AddValue }, slot: EquipmentSlotGroup::Any, display: Default::default() }] });
+        let kinds = [(IronHelmet, NetheriteHelmet), (IronChestplate, NetheriteChestplate), (IronLeggings, NetheriteLeggings), (IronBoots, NetheriteBoots)];
+        let old: Vec<_> = kinds.iter().enumerate().map(|(n, k)| piece(k.1, &format!("新春{n}"), &format!("新春瑞獸套裝 {}／4", n + 1), 8.5)).collect();
+        let new: Vec<_> = kinds.iter().enumerate().map(|(n, k)| piece(k.1, &format!("無極{n}"), "套裝名稱：無極星神鎧四件套（對應 Lv.91～100 終極世界王）", 12.)).collect();
+        let body: Body = [(0., vec![]), (0., vec![]), (20., old.iter().flat_map(|i| adds(i, 2)).collect())];
+        let can = |boxed: &[usize]| kinds.iter().enumerate().map(|(n, k)| (k.0, [Some(old[n].clone())].into_iter().chain(boxed.contains(&n).then(|| Some(new[n].clone()))).collect())).collect::<Vec<_>>();
+        for n in 0..4 { assert!(mix(&body, &can(&[n]), &[]).2.is_empty(), "單獨一件不拆身上的整套"); }
+        assert!(mix(&body, &can(&[0, 1, 2]), &[]).2.is_empty(), "差一件也不拆");
+        let (now, good, change) = mix(&body, &can(&[0, 1, 2, 3]), &[]);
+        assert!(good > now && change.iter().map(|c| c.1.clone()).collect::<Vec<_>>() == new, "{now} {good} {}", change.len());
+        // 試過變差的不再換
+        assert!(mix(&body, &can(&[0, 1, 2, 3]), &[new.iter().map(called).collect()]).2.is_empty());
+        assert!(new.iter().all(armor) && !armor(&ItemStack::from(DiamondSword)) && !armor(&ItemStack::from(Shield)));
     }
     /// 舉盾牌的每一種情況：有地方退就不舉，退不了又還要等才舉，舉了就舉到要打
     #[test]

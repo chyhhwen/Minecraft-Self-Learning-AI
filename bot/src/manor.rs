@@ -45,6 +45,8 @@ pub async fn settle(bot: &Client) -> Try {
     if let Err(e) = litter(bot).await { println!("        落葉沒丟掉：{e}"); }
     // 背包空出來了才拿得到
     if let Err(e) = crate::hell::redeem(bot).await { println!("        寄放的沒拿回來：{e}"); }
+    // 滿著回來的時候，上面那次拿不了整套
+    if let Err(e) = boxes::dress(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        裝備沒找完：{e}"); }
     if let Err(e) = act::wear(bot, see::block_at(bot.position()?)).await { println!("        沒穿好：{e}"); }
     if let Err(e) = boxes::disarm(bot, &build::boxes(bot)?.unwrap_or_default()).await { println!("        多的裝備沒收好：{e}"); }
     // 莊園沒整過地的話，準備好了就自己開始拆掉重蓋
